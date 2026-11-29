@@ -289,7 +289,7 @@ export class Song {
     然后乘上队伍综合力就行
     */
 
-    calcMeta(withFever: boolean, difficultyId: number, scoreUpMaxValue: number = 100, skillDuration: number = 7, accruacy: number = 100): number {
+    calcMeta(withFever: boolean, difficultyId: number, scoreUpMaxValue: number = defaultSongMetaSkill.scoreUp, skillDuration: number = defaultSongMetaSkill.duration, accruacy: number = 100): number {
         if (this.hasMeta == false) {
             return 0
         }
@@ -614,7 +614,14 @@ export interface songInRank {
     meta: number,
     rank: number
 }
-export function getMetaRanking(Fever: boolean, mainServer: Server): songInRank[] {
+export interface SongMetaSkill {
+    scoreUp: number,
+    duration: number
+}
+
+export const defaultSongMetaSkill: Readonly<SongMetaSkill> = { scoreUp: 100, duration: 7 }
+
+export function getMetaRanking(Fever: boolean, mainServer: Server, skill?: SongMetaSkill): songInRank[] {
     var songIdList = Object.keys(mainAPI['meta'])
     var songRankList: songInRank[] = []
     //var currentDateTime = new Date().getTime()
@@ -633,7 +640,7 @@ export function getMetaRanking(Fever: boolean, mainServer: Server): songInRank[]
         //有一些song没有4 difficulty
         for (var j in song.difficulty) {
             var difficulty = parseInt(j)
-            var meta = song.calcMeta(Fever, difficulty)
+            var meta = song.calcMeta(Fever, difficulty, skill?.scoreUp, skill?.duration)
             songRankList.push({
                 songId: song.songId,
                 difficulty: difficulty,

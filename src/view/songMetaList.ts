@@ -1,4 +1,5 @@
-import { Song, getMetaRanking } from "@/types/Song";
+import { Song, getMetaRanking, type SongMetaSkill } from "@/types/Song";
+import { songQueryMetaLabel } from "@/types/SongQueryMeta";
 import { Canvas } from 'skia-canvas'
 import { drawTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
@@ -47,7 +48,7 @@ const difficulties = [
     'special'
 ]
 
-export async function drawSongMetaList(mainServer: Server, compress: boolean,searchCondition?:string,timeOffset:number=30): Promise<Array<Buffer | string>> {
+export async function drawSongMetaList(mainServer: Server, compress: boolean, searchCondition?: string, timeOffset = 30, feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
     let difficultMask = 0b00000
     let isRatioMode = false
     //console.log(searchCondition)
@@ -87,20 +88,10 @@ export async function drawSongMetaList(mainServer: Server, compress: boolean,sea
     //console.log(difficultMask,[0,1,2,3,4].map(x=>{return (difficultMask & (1 << x))} ))
     let fuzzySearchResult: FuzzySearchResult
     fuzzySearchResult = (searchCondition!='')?fuzzySearch(searchCondition):null
-    const feverMode = [true, false]
-    const imageList = []
-    var drawMetaRankListDatablockPromise = []
-
-    for (let i = 0; i < feverMode.length; i++) {
-        const element = feverMode[i];
-        !isRatioMode?drawMetaRankListDatablockPromise.push(limitTask(() => drawMetaRankListDatablock(element, mainServer,fuzzySearchResult,difficultMask)))
-        : drawMetaRankListDatablockPromise.push(limitTask(() => drawMetaTimeRatioRankListDatablock(element, mainServer,fuzzySearchResult,difficultMask)))
-        // imageList.push(await drawMetaRankListDatablock(element, mainServer))
-    }
-    const drawMetaRankListDatablockResult = await Promise.all(drawMetaRankListDatablockPromise)
-    for(var dataRankList of drawMetaRankListDatablockResult){
-        imageList.push(dataRankList)
-    }
+    const drawRanking = isRatioMode ? drawMetaTimeRatioRankListDatablock : drawMetaRankListDatablock
+    const imageList = await Promise.all([true, false].map(withFever =>
+        drawRanking(withFever, mainServer, fuzzySearchResult, difficultMask, timeOffset, withFever ? feverSkill : undefined)
+    ))
 
 
     var all = []
@@ -115,12 +106,12 @@ export async function drawSongMetaList(mainServer: Server, compress: boolean,sea
     return [buffer]
 }
 
-async function drawMetaRankListDatablock(Fever: boolean, mainServer: Server,matches:FuzzySearchResult,difficultyMask=0b11111,timeOffset:number=30): Promise<Canvas> {
+async function drawMetaRankListDatablock(Fever: boolean, mainServer: Server, matches: FuzzySearchResult, difficultyMask = 0b11111, timeOffset = 30, skill?: SongMetaSkill): Promise<Canvas> {
     if (!difficultyMask || difficultyMask == 0b00000)difficultyMask = 0b11111
     
     const tempSongList = matches?matchSongList(matches, [Server.jp]):[]
     let level = (matches && matches['songLevels'])?matches['songLevels']:null
-    const metaRanking = getMetaRanking(Fever, mainServer);
+    const metaRanking = getMetaRanking(Fever, mainServer, skill);
     const maxMeta = metaRanking[0].meta
     const metaTimeRatioRankMap = new Map<string, number>();
     [...metaRanking]
@@ -169,16 +160,16 @@ async function drawMetaRankListDatablock(Fever: boolean, mainServer: Server,matc
     }
 
     list.pop()
-    const topLeftText = Fever ? '有Fever' : '无Fever'
+    const topLeftText = songQueryMetaLabel(Fever, skill)
     return (drawDatablock({ list, topLeftText }))
 }
 
-async function drawMetaTimeRatioRankListDatablock(Fever: boolean, mainServer: Server,matches:FuzzySearchResult,difficultyMask=0b11111,timeOffset:number=30): Promise<Canvas> {
+async function drawMetaTimeRatioRankListDatablock(Fever: boolean, mainServer: Server, matches: FuzzySearchResult, difficultyMask = 0b11111, timeOffset = 30, skill?: SongMetaSkill): Promise<Canvas> {
     if (!difficultyMask || difficultyMask == 0b00000)difficultyMask = 0b11111
     
     const tempSongList = matches?matchSongList(matches, [Server.jp]):[]
     let level = (matches && matches['songLevels'])?matches['songLevels']:null
-    const metaRankingTemp = getMetaRanking(Fever, mainServer);
+    const metaRankingTemp = getMetaRanking(Fever, mainServer, skill);
     const maxMeta = metaRankingTemp[0].meta
     //const metaTimeRatioRankMap = new Map<string, number>();
     const metaRanking = [...metaRankingTemp].sort((a,b)=>getMetaTimeRatio(b.meta,getSongLength(b.songId),timeOffset,1) - getMetaTimeRatio(a.meta,getSongLength(a.songId),timeOffset,1))
@@ -225,7 +216,7 @@ async function drawMetaTimeRatioRankListDatablock(Fever: boolean, mainServer: Se
     }
 
     list.pop()
-    const topLeftText = Fever ? '有Fever' : '无Fever'
+    const topLeftText = songQueryMetaLabel(Fever, skill)
     return (drawDatablock({ list, topLeftText }))
 }
 

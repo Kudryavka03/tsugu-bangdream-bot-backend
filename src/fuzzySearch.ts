@@ -30,6 +30,7 @@ export function manualLoadFuzzyConfig() {
     config = loadConfig();
     cardSearchAliases = getSearchAliases(config, cardSearchAliasTypes);
     eventSearchAliases = getSearchAliases(config, eventSearchAliasTypes);
+    songBandAliases = getSearchAliases(config, ['bandId'], true);
   }
 }
 
@@ -94,8 +95,9 @@ const eventSearchAliasTypes = ['attribute', 'characterId', 'bandId', 'eventType'
 export let config: FuzzySearchConfig = loadConfig();
 let cardSearchAliases = getSearchAliases(config, cardSearchAliasTypes);
 let eventSearchAliases = getSearchAliases(config, eventSearchAliasTypes);
+let songBandAliases = getSearchAliases(config, ['bandId'], true);
 
-function getSearchAliases(settings: FuzzySearchConfig, types: string[]) {
+function getSearchAliases(settings: FuzzySearchConfig, types: string[], allowSpaces = false) {
   const aliases = new Set<string>();
   for (const type of types) {
     for (const values of Object.values(settings[type] ?? {})) {
@@ -104,13 +106,39 @@ function getSearchAliases(settings: FuzzySearchConfig, types: string[]) {
           : Array.isArray(value) ? value
           : typeof value === 'object' && value !== null ? Object.keys(value) : [];
         for (const alias of entries) {
-          if (typeof alias === 'string' && alias && !/\s/.test(alias)) aliases.add(alias);
+          if (typeof alias === 'string' && alias && (allowSpaces || !/\s/.test(alias))) {
+            aliases.add(allowSpaces ? alias.toLowerCase() : alias);
+          }
         }
       }
     }
   }
   const lengths = [...new Set([...aliases].map(alias => alias.length))].sort((a, b) => b - a);
   return { aliases, lengths };
+}
+
+function normalizeSongLevelTokens(tokens: { text: string; quoted: boolean }[]) {
+  const normalized: typeof tokens = [];
+  const { aliases, lengths } = songBandAliases;
+  for (const token of tokens) {
+    const level = !token.quoted && /^\d+$/.test(token.text) ? Number(token.text) : 0;
+    let bandStart = normalized.length;
+    if (level >= 3 && level <= 30) {
+      let phrase = '';
+      for (let start = normalized.length - 1; start >= 0; start--) {
+        phrase = `${normalized[start].text.toLowerCase()}${phrase ? ` ${phrase}` : ''}`;
+        if (phrase.length > (lengths[0] ?? 0)) break;
+        if (aliases.has(phrase)) bandStart = start;
+      }
+    }
+    if (bandStart === normalized.length) {
+      normalized.push(token);
+    } else {
+      const band = normalized.splice(bandStart).map(({ text }) => text).join(' ');
+      normalized.push({ text: band, quoted: false }, { text: `lv${level}`, quoted: false });
+    }
+  }
+  return normalized;
 }
 
 function splitKeyword(token: string, dictionary: { aliases: Set<string>, lengths: number[] }): string[] {
@@ -167,15 +195,29 @@ export function insertSpaceBeforeLastCondition(input: string): string {
   return input.slice(0, lastIndex) + ' ' + input.slice(lastIndex);
 }
 
-// true 使用查卡词典；event 使用活动词典。整段不能完全切开时保持原词。
-export function fuzzySearch(keyword: string, splitKeywords: boolean | 'event' = false): FuzzySearchResult {
+// true 使用查卡词典，event 使用活动词典，song 识别查曲的等级简写和指定难度。
+export function fuzzySearch(keyword: string, splitKeywords: boolean | 'event' | 'song' = false): FuzzySearchResult {
   keyword = insertSpaceBeforeLastCondition(keyword);
-  const dictionary = splitKeywords === 'event' ? eventSearchAliases : splitKeywords ? cardSearchAliases : undefined;
+  const songSearch = splitKeywords === 'song';
+  const dictionary = splitKeywords === 'event' ? eventSearchAliases : splitKeywords === true ? cardSearchAliases : undefined;
   //兼容引号
-  const tokens = [...keyword.matchAll(/["“”『』「」]([^"“”『』「」]+)["“”『』「」]|\S+/g)];
-  const keywordList = combineNoteExpressionTokens(tokens.flatMap(([raw, quoted]) => {
-    const token = raw.replace(/^["“”『』「」]|["“”『』「」]$/g, '');
-    return dictionary && !quoted ? splitKeyword(token, dictionary) : [token];
+  const tokens = Array.from(keyword.matchAll(/["“”『』「」]([^"“”『』「」]+)["“”『』「」]|\S+/g), ([raw, quoted]) => ({
+    text: quoted ?? raw.replace(/^["“”『』「」]|["“”『』「」]$/g, ''),
+    quoted: quoted !== undefined
+  }));
+  const difficultyIds: number[] = [];
+  const searchTokens = songSearch ? normalizeSongLevelTokens(tokens) : tokens;
+  const keywordList = combineNoteExpressionTokens(searchTokens.flatMap(({ text, quoted }) => {
+    if (songSearch && !quoted) {
+      const difficulty = Object.entries(config.difficulty ?? {}).find(([, aliases]) =>
+        aliases.some(alias => typeof alias === 'string' && alias.toLowerCase() === text.toLowerCase())
+      );
+      if (difficulty) {
+        difficultyIds.push(Number(difficulty[0]));
+        return [];
+      }
+    }
+    return dictionary && !quoted ? splitKeyword(text, dictionary) : [text];
   }));
 
   console.log(keywordList)
@@ -244,12 +286,13 @@ export function fuzzySearch(keyword: string, splitKeywords: boolean | 'event' = 
     }
 
     for (const type in config) {
+      if (songSearch && type === 'difficulty') continue;
       const typeConfig = config[type];
       for (const key in typeConfig) {
         const values = typeConfig[key];
         for (const value of values) {
           if (typeof value === 'string') {
-            if (value === keyword) {
+            if (value === keyword || (songSearch && type === 'bandId' && value.toLowerCase() === keyword)) {
               if (!matches[type]) {
                 matches[type] = [];
               }
@@ -288,6 +331,7 @@ export function fuzzySearch(keyword: string, splitKeywords: boolean | 'event' = 
     }
 
   }
+  if (difficultyIds.length > 0) matches.difficulty = difficultyIds;
   console.log(matches + ' fuzzySearch Line178')
   return matches;
 }

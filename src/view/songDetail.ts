@@ -6,19 +6,19 @@ import { drawTimeInList } from '@/components/list/time';
 import { Server } from '@/types/Server';
 import { drawTitle } from '@/components/title'
 import { outputFinalBuffer } from '@/image/output'
-import { Song } from '@/types/Song'
+import { Song, SongMetaSkill } from '@/types/Song'
 import { drawSongDataBlock } from '@/components/dataBlock/song';
 import { Band } from '@/types/Band';
 import { drawEventDatablock } from '@/components/dataBlock/event';
 import { drawSongMetaListDataBlock } from '@/components/dataBlock/songMetaList'
 import { globalDefaultServer, serverNameFullList } from '@/config';
+import { songQueryMetaLabel } from '@/types/SongQueryMeta';
 import { formatSeconds } from '@/components/list/time'
-import { drawDifficulityList } from '@/components/list/difficulty';
-import { drawDifficulity,drawDifficulity2,drawDifficulityListWithNotes } from '@/components/list/difficulty';
+import { drawDifficulityListWithNotes } from '@/components/list/difficulty';
 import { drawText } from '@/image/text';
 import mainAPI from '@/types/_Main';
 
-export async function drawSongDetail(song: Song, displayedServerList: Server[] = globalDefaultServer, compress: boolean): Promise<Array<Buffer | string>> {
+export async function drawSongDetail(song: Song, displayedServerList: Server[] = globalDefaultServer, compress: boolean, mainServer: Server = displayedServerList[0] ?? globalDefaultServer[0], feverSkill?: SongMetaSkill, difficulty?: number): Promise<Array<Buffer | string>> {
     if (song.isExist == false) {
         return ['错误: 歌曲不存在']
     }
@@ -40,12 +40,15 @@ export async function drawSongDetail(song: Song, displayedServerList: Server[] =
         }
     }
 
-    const initData = await Promise.all([
+    const scoreServers = [...new Set([mainServer, ...displayedServerList])]
+    const [drawEventDatablockResult] = await Promise.all([
         Promise.all(drawEventDatablockPromise),
         song.initFull(),
-        song.getSongJacketImage([Server.jp, Server.cn],true)    // 只缓存图片，到时候就可以直接使用缓存图片了，不用担心因CPU处理速度导致song无数据的问题
+        song.getSongJacketImage([Server.jp, Server.cn],true),    // 只缓存图片，到时候就可以直接使用缓存图片了，不用担心因CPU处理速度导致song无数据的问题
     ])
-    const drawEventDatablockResult = initData[0]
+    if (difficulty != null && !song.difficulty?.[difficulty]) {
+        return ['错误: 歌曲没有该难度的谱面']
+    }
     
     var list: Array<Image | Canvas> = []
     //标题
@@ -67,43 +70,20 @@ export async function drawSongDetail(song: Song, displayedServerList: Server[] =
     })
 
     //bpm
-    var bpmList: number[] = []
-    for (let difficulty in song.bpm) {
-        for (let bpmId = 0; bpmId < song.bpm[difficulty].length; bpmId++) {
-            const element = song.bpm[difficulty][bpmId];
-            bpmList.push(element.bpm)
-        }
-    }
-    var bpm = ''
-    var bpmMax = Math.max(...bpmList)
-    var bpmMin = Math.min(...bpmList)
-    if (bpmMax == bpmMin) {
-        bpm = bpmMax.toString()
-    }
-    else {
-        bpm = `${bpmMin} ～ ${bpmMax}`
-    }
+    const chartBpms = difficulty == null ? Object.values(song.bpm ?? {}) : [song.bpm?.[difficulty] ?? []]
+    const bpmList = chartBpms.flatMap(segments => segments.map(({ bpm }) => bpm))
+    const bpmMax = Math.max(...bpmList)
+    const bpmMin = Math.min(...bpmList)
+    const bpm = bpmList.length === 0 ? '?' : bpmMax === bpmMin ? String(bpmMax) : `${bpmMin} ～ ${bpmMax}`
     var bpmData = await drawList({
         key: 'BPM',
         text: bpm
     })
 
-    //歌曲meta数据
-    var ferverStatusList = [true, false]
-
-    var drawSongMetaListDataBlockPromise:Promise<Canvas>[] = []
-    for (let j = 0; j < ferverStatusList.length; j++) {
-        const feverStatus = ferverStatusList[j];
-        // var songMetaListDataBlockImage = await drawSongMetaListDataBlock(feverStatus, song, `${feverStatus ? 'Fever' : '无Fever'}`, displayedServerList)
-        drawSongMetaListDataBlockPromise.push(drawSongMetaListDataBlock(feverStatus, song, `${feverStatus ? 'Fever' : '无Fever'}`, displayedServerList))
-       // all.push(songMetaListDataBlockImage)
-    }
-
-
-    //var drawSongDataBlockPromise:Promise<Canvas>[] = []
-    //顶部歌曲信息框
-    //drawSongDataBlockPromise.push(drawSongDataBlock(song))  // 理论不存在IO等待时间问题
-    const drawSongMetaListDataBlockL = await Promise.all(drawSongMetaListDataBlockPromise);
+    const drawSongMetaListDataBlockL = await Promise.all([
+        drawSongMetaListDataBlock(true, song, songQueryMetaLabel(true, feverSkill), scoreServers, feverSkill, difficulty),
+        drawSongMetaListDataBlock(false, song, songQueryMetaLabel(false), scoreServers, undefined, difficulty)
+    ])
 
 
     list.push(await drawListByServerList(song.musicTitle, '歌曲名称'))
@@ -117,7 +97,7 @@ export async function drawSongDetail(song: Song, displayedServerList: Server[] =
 
     list.push(drawListTextWithImages({
         key: '物量',
-        content: [await drawDifficulityListWithNotes(song)],
+        content: [await drawDifficulityListWithNotes(song, 60, 800, difficulty)],
     }))
     list.push(line)
     //作词
@@ -137,7 +117,7 @@ export async function drawSongDetail(song: Song, displayedServerList: Server[] =
     }, displayedServerList))
 
     //special难度发布时间
-    if (song.difficulty['4']?.publishedAt != undefined) {
+    if ((difficulty == null || difficulty === 4) && song.difficulty['4']?.publishedAt != undefined) {
         list.push(line)
         list.push(await drawTimeInList({
             key: 'SPECIAL难度发布时间',
@@ -155,7 +135,7 @@ export async function drawSongDetail(song: Song, displayedServerList: Server[] =
 
     var all = []
     all.push(await drawTitle('查询', '歌曲'))
-    all.push(await drawSongDataBlock(song))
+    all.push(await drawSongDataBlock(song, undefined, undefined, difficulty))
     var listImage = await drawDatablock({ list })
     //console.log(listImage)
     all.push(listImage)

@@ -1,6 +1,9 @@
-import { Event } from '@/types/Event';
+import { Event, eventSongsUseFever, getEventFeverRuleLines, hasSongRanking } from '@/types/Event';
+import { getEventScoreLeaders, getEventTopTeam, type EventScoreLeader } from '@/types/EventScoreLeader';
 import { Card } from '@/types/Card'
-import { drawList, line, drawListByServerList, drawListMerge } from '@/components/list';
+import { Character } from '@/types/Character';
+import { drawList, line, drawListByServerList, drawListMerge, drawListTextWithImages } from '@/components/list';
+import { drawCardIcon } from '@/components/card';
 import { drawDatablock } from '@/components/dataBlock'
 import { drawGachaDatablock } from '@/components/dataBlock/gacha'
 import { Image, Canvas } from 'skia-canvas'
@@ -12,32 +15,42 @@ import { drawCharacterInList } from '@/components/list/character'
 import { statConfig } from '@/components/list/stat'
 import { drawCardListInList } from '@/components/list/cardIconList'
 import { getPresentGachaList, Gacha } from '@/types/Gacha'
-import { Server } from '@/types/Server';
+import { getServerByPriority, Server, serverList } from '@/types/Server';
 import { drawTitle } from '@/components/title'
 import { outputFinalBuffer } from '@/image/output'
 import { drawDegreeListOfEvent } from '@/components/list/degreeList';
-import { Song, getPresentSongList } from '@/types/Song'
+import { Song, SongMetaSkill, getPresentSongList } from '@/types/Song'
 import { drawSongListDataBlock } from '@/components/dataBlock/songList';
 import { globalDefaultServer, serverNameFullList } from '@/config';
-import { drawSongInList, drawSongInListForQuerySong, drawSongListInList, drawSongListInListWithMoreDetail } from '@/components/list/song';
+import { drawSongInListForQuerySong, drawSongListInListWithMoreDetail } from '@/components/list/song';
+import { getSongMetaReference } from '@/types/SongQueryMeta';
 import { resizeImage } from '@/components/utils';
 import mainAPI from '@/types/_Main';
 import { drawEventTeamIconBlock } from '@/components/dataBlock/eventTeams';
 
-export async function drawEventDetail(eventId: number, displayedServerList: Server[] = globalDefaultServer, useEasyBG: boolean, compress: boolean): Promise<Array<Buffer | string>> {
+export async function drawEventDetail(eventId: number, displayedServerList: Server[] = globalDefaultServer, useEasyBG: boolean, compress: boolean, mainServer?: Server, feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
     const event = new Event(eventId)
     if (!event.isExist) {
         return ['错误: 活动不存在']
     }
+    const summaryStartAt = event.startAt
+    const summaryEndAt = event.endAt
     await event.initFull()
-    let useFever = false
-    let useFeverList = ['story','live_try','mission_live']
-    for (let ufl of useFeverList){
-        if (event.eventType == ufl){
-            useFever = true
-            break
-        }
+    // The cached event detail can lag behind the schedule when a server starts the event.
+    for (const [server, startAt] of summaryStartAt.entries()) {
+        event.startAt[server] ??= startAt
+        event.endAt[server] ??= summaryEndAt[server]
     }
+    const requestedLeaderServer = mainServer ?? displayedServerList[0] ?? globalDefaultServer[0]
+    const hasSchedule = (server: Server) => {
+        const startAt = event.startAt[server]
+        const endAt = event.endAt[server]
+        return Number.isFinite(startAt) && Number.isFinite(endAt) && startAt > 0 && endAt >= startAt
+    }
+    const leaderServer = requestedLeaderServer === Server.cn && !hasSchedule(Server.cn) && hasSchedule(Server.jp)
+        ? Server.jp
+        : requestedLeaderServer
+    const useFever = eventSongsUseFever(event.eventType)
     var list: Array<Image | Canvas> = []
     const bannerImagePromise: Promise<Image>[] = []; 
     const BGImagePromise: Promise<Image>[] = []; 
@@ -97,27 +110,22 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
     drawDegreeListOfEventPromise.push(drawDegreeListOfEvent(event, displayedServerList))
 
 
-    //有歌榜活动的歌榜歌曲
-    const drawSongListInListPromise: Promise<Image | Canvas>[] = []; 
-    const eventTypes: string[] = ['versus', 'challenge', 'medley']
-    let degreeSongs:Song[] = []
-    if (eventTypes.includes(event.eventType) && event.musics != undefined && event.musics.length > 0) {
-        // let songs: Song[] = []
-        let defaultServer = displayedServerList[0]
-        if (!event.musics[displayedServerList[0]]) {
-            defaultServer = Server.jp
-        }
-        for (let i = 0; i < event.musics[defaultServer].length; i++) {
-            degreeSongs.push(new Song(event.musics[defaultServer][i].musicId))
-        }
-        drawSongListInListPromise.push(drawSongListInListWithMoreDetail(degreeSongs,null,null,
-            !event.startAt[displayedServerList[0]]?[Server.jp]:displayedServerList,false))
+    const drawSongListInListPromise: Promise<Image | Canvas>[] = []
+    const songIdsByServer = serverList.map(server => event.getSongIds(server))
+    const rankedServer = getServerByPriority(songIdsByServer.map(ids => ids.length || null), [requestedLeaderServer, ...displayedServerList])
+    const degreeSongs = rankedServer === undefined ? [] : songIdsByServer[rankedServer].map(id => new Song(id)).filter(song => song.isExist)
+    if (degreeSongs.length > 0) {
+        const heading = hasSongRanking(event.eventType) ? '歌榜歌曲' : '活动歌曲'
+        drawSongListInListPromise.push(drawSongListInListWithMoreDetail(
+            degreeSongs, undefined, undefined, [rankedServer], useFever, heading, useFever ? feverSkill : undefined
+        ))
     }
 
     const drawSongListInListMorePromise: Promise<Image | Canvas>[] = []; 
+    const relatedSongMeta = useFever ? getSongMetaReference(true, feverSkill) : undefined
     for (let i = 0; i < displayedServerList.length; i++) {
         const server = displayedServerList[i];
-        if (event.startAt[server] == null) {
+        if (event.startAt[server] == null || event.endAt[server] == null) {
             continue
         }
         const songList: Song[] = getPresentSongList(server, event.startAt[server], event.endAt[server] + 1000 * 60 * 60);
@@ -125,10 +133,11 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         if (songList.length !== 0) {
             const isDuplicate = isSameSongList(degreeSongs,songList)    // 这里使用原本的实现， 节省cpu
 
-            if (!isDuplicate) {
-                // drawCardListInListPromise.push(drawSongListDataBlock(songList, `${serverNameFullList[server]}相关歌曲`))
-                drawSongListInListMorePromise.push(drawSongListDataBlock(songList, `${serverNameFullList[server]}相关歌曲`));
-            }
+            if (isDuplicate) continue
+            const heading = `${serverNameFullList[server]}相关歌曲`
+            drawSongListInListMorePromise.push(drawSongListDataBlock(songList, heading, relatedSongMeta
+                ? song => drawSongInListForQuerySong(song, undefined, undefined, [server], true, undefined, relatedSongMeta)
+                : undefined))
         }
     }
 
@@ -155,7 +164,8 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         cardIdVisible: true,
         skillTypeVisible: true,
         cardTypeVisible: true,
-        trainingStatus: false
+        trainingStatus: false,
+        lineHeight: rewardCardList.length > 5 ? 180 : undefined
     }))
 
     var gachaCardList: Card[] = []
@@ -222,7 +232,8 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         cardIdVisible: true,
         skillTypeVisible: true,
         cardTypeVisible: true,
-        trainingStatus: false
+        trainingStatus: false,
+        lineHeight: gachaCardList.length > 5 ? 180 : undefined
     }))
 
 
@@ -232,6 +243,9 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
 
 
 
+    const eventTeamBlocksPromise: Promise<EventTeamBlocks> = !hasSchedule(leaderServer)
+        ? Promise.resolve({ recommendations: [] })
+        : getEventScoreLeaders(event, leaderServer).then(leaders => drawEventTeamBlocks(event, leaderServer, leaders))
     const results = await Promise.all([
         Promise.all(bannerImagePromise),
         Promise.all(drawCharacterInListPromise),
@@ -243,7 +257,8 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         Promise.all(BGImagePromise),
         Promise.all(drawSongListInListMorePromise),
         Promise.all(getRewardDecoPromise),
-        Promise.all(getTeamIconPromise)
+        Promise.all(getTeamIconPromise),
+        eventTeamBlocksPromise
     ]);
     const [
         bannerImageResult,
@@ -256,7 +271,8 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         BGImageResult,
         drawSongListInListMoreResult,
         getRewardDecoResult,
-        teamIconResult
+        teamIconResult,
+        eventTeamBlocks
     ] = results;
 
     var eventBannerImage = bannerImageResult[0]
@@ -268,6 +284,11 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
     list.push(line)
     list.push(drawListMerge([typeImage, IdImage]))
     list.push(line)
+    const feverRules = getEventFeverRuleLines(event.eventType)
+    if (feverRules.length > 0) {
+        list.push(drawList({ key: 'Fever规则', text: feverRules.join('\n'), textSize: 32 }))
+        list.push(line)
+    }
        //开始时间
        list.push(await drawTimeInList({
         key: '开始时间',
@@ -412,6 +433,9 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         list.pop()
     }
 
+    if (eventTeamBlocks.recommendations.length > 0) {
+        list.push(line, ...eventTeamBlocks.recommendations)
+    }
 
     var listImage = await drawDatablock({ list })
     //创建最终输出数组
@@ -435,6 +459,7 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
     for (let i = 0; i < gachaImageList.length; i++) {
         all.push(gachaImageList[i])
     }
+    if (eventTeamBlocks.topTeam) all.push(eventTeamBlocks.topTeam)
    
     //var BGimage = await event.getEventBGImage()
     var BGimage = BGImageResult[0]
@@ -448,6 +473,65 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
 
     return [buffer];
 }
+
+interface EventTeamBlocks {
+    recommendations: Canvas[]
+    topTeam?: Canvas
+}
+
+async function drawEventTeamBlocks(event: Event, server: Server, leaders: EventScoreLeader[]): Promise<EventTeamBlocks> {
+    if (leaders.length === 0) return { recommendations: [] }
+
+    const serverName = serverNameFullList[server]
+    const showCoopTeam = event.eventType !== 'versus' && event.eventType !== 'medley'
+    const [team, leaderRows] = await Promise.all([
+        showCoopTeam ? getEventTopTeam(event, server, leaders[0]) : undefined,
+        Promise.all(leaders.map(({ card, scoreUp, duration }) => drawEventTeamCardRow(
+            card, server, `ID:${card.cardId} | 得分 +${scoreUp}% | ${duration} 秒`
+        )))
+    ])
+    const recommendations = [
+        drawList({ key: `活动期间推荐队长（${serverName}）` }),
+        ...leaderRows.flatMap((row, index) => index === 0 ? [row] : [line, row])
+    ]
+    if (!team) return { recommendations }
+
+    const teamCards = await drawCardListInList({
+        cardList: team.members.map(({ card }) => card),
+        cardIdVisible: true,
+        trainingStatus: true,
+        lineHeight: 180,
+        leaderCardId: team.leader.card.cardId,
+        server,
+    })
+    const teamSummary = drawList({ text: `总综合（满破＋角色养成＋满级区域道具） ${team.totalPower}`, textSize: 30 })
+    const topTeam = await drawDatablock({
+        topLeftText: `活动期间推荐协力队伍（${serverName}）`,
+        list: [teamSummary, line, teamCards]
+    })
+    return { recommendations, topTeam }
+}
+
+async function drawEventTeamCardRow(card: Card, server: Server, details: string): Promise<Canvas> {
+    const names = new Character(card.characterId).characterName ?? []
+    const characterName = names[getServerByPriority(names, [server])] ?? `角色 ${card.characterId}`
+    const prefixes = card.prefix ?? []
+    const cardName = prefixes[getServerByPriority(prefixes, [server])]
+    const title = cardName ? `${characterName}（${cardName}）` : characterName
+    const icon = await drawCardIcon({ card, trainingStatus: true, server })
+    const description = drawText({
+        text: `${title}\n${details}`,
+        textSize: 28,
+        lineHeight: 34,
+        maxWidth: 690
+    })
+    return drawListTextWithImages({
+        content: [resizeImage({ image: icon, widthMax: 64 }), description],
+        spacing: 14,
+        lineSpacing: 6
+    })
+}
+
 function isSameSongSet(a: Song[], b: Song[]): boolean {     //此实现考虑了内容一致但顺序不一样的清空
     if (a.length !== b.length) return false;
     const setA = new Set(a.map(s => s.songId));

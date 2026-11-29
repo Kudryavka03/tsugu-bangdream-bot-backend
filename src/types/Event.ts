@@ -34,6 +34,30 @@ export function hasSongRanking(eventType: string): boolean {
     return eventType === 'versus' || eventType === 'challenge' || eventType === 'medley';
 }
 
+const coopFeverRule = '普通协力 | 达成条件获得 Fever';
+const eventFeverRules = new Map([
+    ['story', [coopFeverRule, '活动演出 | 自由LIVE无 Fever']],
+    ['live_try', [coopFeverRule, 'LIVE试炼 | 自由LIVE无 Fever']],
+    ['mission_live', [coopFeverRule]],
+    ['festival', ['团队LIVE Fes | 有 Fever']],
+    ['versus', ['活动歌榜（对邦） | 无 Fever']],
+    ['challenge', [
+        coopFeverRule,
+        '活动歌榜（挑战LIVE） | 无 Fever'
+    ]],
+    ['medley', ['活动歌榜（组曲LIVE） | 无 Fever']]
+]);
+
+const eventModesWithFeverSongs = new Set(['story', 'live_try', 'mission_live', 'festival'])
+
+export function eventSongsUseFever(eventType: string): boolean {
+    return eventModesWithFeverSongs.has(eventType)
+}
+
+export function getEventFeverRuleLines(eventType: string): string[] {
+    return [...(eventFeverRules.get(eventType) ?? [])];
+}
+
 function getEventSongIds(songs: unknown): number[] {
     if (!Array.isArray(songs)) return [];
 

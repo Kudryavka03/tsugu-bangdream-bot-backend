@@ -135,20 +135,21 @@ export async function drawDifficulity2(difficultyType: number, playLevel: number
     return (tempcanv)
 }
 
-export async function drawDifficulityListWithNotes(song: Song, imageHeight: number = 60, maxWidth = 800): Promise<Canvas> {
-    var difficultyCount = Object.keys(song.difficulty).length
+export async function drawDifficulityListWithNotes(song: Song, imageHeight: number = 60, maxWidth = 800, difficulty?: number): Promise<Canvas> {
+    const difficultyIds = difficulty == null ? Object.keys(song.difficulty).map(Number) : [difficulty]
+    const difficultyCount = difficultyIds.length
     var canvas = new Canvas(maxWidth, imageHeight * 2)
     let spacing = (maxWidth - difficultyCount * imageHeight) / difficultyCount
     var ctx = canvas.getContext("2d")
-    for (var d in song.difficulty) {
-        let i = parseInt(d)
-        ctx.drawImage(await drawDifficulity(i, song.difficulty[i].playLevel, imageHeight), i * (imageHeight + spacing) + imageHeight / 2, 0)
+    for (const difficultyId of difficultyIds) {
+        const x = difficulty == null ? difficultyId * (imageHeight + spacing) : 0
+        ctx.drawImage(await drawDifficulity(difficultyId, song.difficulty[difficultyId].playLevel, imageHeight), x + imageHeight / 2, 0)
         let notesText = await drawText({
             textSize: imageHeight / 3 * 2,
-            text: Object.keys(song.notes).length == 0 ?"?": song.notes[i].toString(),
+            text: song.notes?.[difficultyId]?.toString() ?? '?',
             maxWidth: imageHeight * 3
         })
-        ctx.drawImage(notesText, i * (imageHeight + spacing) + imageHeight - notesText.width / 2, imageHeight * 7 / 6)
+        ctx.drawImage(notesText, x + imageHeight - notesText.width / 2, imageHeight * 7 / 6)
 
     }
     return canvas

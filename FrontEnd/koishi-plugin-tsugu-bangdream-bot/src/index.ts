@@ -8,6 +8,7 @@ import * as searchEventVoice_1 from "./commands/searchEventVoice";
 import * as searchMonthlyRanking_1 from "./commands/searchMonthlyRanking";
 import * as searchSong_1 from "./commands/searchSong";
 import { parseNoteCountInput } from "./commands/searchSongByNotes";
+import { feverSearchOption, parseFeverSearch } from "./commands/feverSearch";
 import * as searchGacha_1 from "./commands/searchGacha";
 import * as cutoffDetail_1 from "./commands/cutoffDetail";
 import * as cutoffSong_1 from "./commands/cutoffSong";
@@ -385,14 +386,21 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, roomList_1.commandRoomList)(config, keyword);
         return ((0, utils_1.paresMessageList)(list));
     });
-    ctx.command('查玩家 <playerId:integer> [serverName:text]', '查询玩家信息', cmdConfig)
+    ctx.command('查玩家 <playerQuery:string> [serverName:text]', '查询玩家信息', cmdConfig)
         .alias('查询玩家')
-        .usage('查询指定ID玩家的信息。省略服务器名时, 默认从你当前的主服务器查询')
+        .usage('按玩家 ID 或当前活动前十排名查询。使用 t1 到 t10 或 tier1 到 tier10。省略服务器名时使用主服务器。')
         .example('查玩家 10000000 : 查询你当前默认服务器中, 玩家ID为10000000的玩家信息')
         .example('查玩家 40474621 jp : 查询日服玩家ID为40474621的玩家信息')
-        .action(async ({ session }, playerId, serverName) => {
-        if (playerId == undefined) {
+        .example('查玩家 t1')
+        .example('查玩家 tier10 jp')
+        .action(async ({ session }, playerQuery, serverName) => {
+        if (playerQuery == undefined) {
             return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help 查玩家`;
+        }
+        const query = playerQuery.trim();
+        const playerId = /^(?:tier|t)\d+$/i.test(query) ? query : Number(query.replace(/[,_]/g, ''));
+        if (!query || (typeof playerId === 'number' && !Number.isInteger(playerId))) {
+            return '请输入玩家 ID 或活动前十排名，例如 t1、tier10';
         }
         const tsuguUserData = await observeUserTsugu(session);
         let mainServer = tsuguUserData.mainServer;
@@ -456,6 +464,7 @@ export function apply(ctx: Context, config: Config) {
         return (0, utils_1.paresMessageList)(list);
     });
     ctx.command("查活动 [word:text]", "查活动", { ...cmdConfig, strictOptions: true })
+        .option('fever', feverSearchOption)
         .usage([
             '根据关键词或活动 ID 查询活动信息，多个查询条件请用空格分隔。',
             '不输入参数时，返回你设置的主服务器最新已开始活动的详情；以下“当前活动”均指该活动。',
@@ -465,6 +474,7 @@ export function apply(ctx: Context, config: Config) {
             'next、down、d、下、后等同于 +1；prev、up、p、上、前等同于 -1；latest、l、最新返回当前活动。n 表示当前活动。',
             '正偏移（包括 next）的目标活动不存在时，返回日服最新已开始的活动。',
             '筛选结果有多项时返回活动列表，只有一项时返回活动详情。',
+            '在查询条件末尾加 --fever 150 7，可用 +150% 的分数加成和 7 秒的技能计算该活动的有 Fever 歌曲。',
         ].join('\n'))
         .example('查活动 :返回你设置的主服务器最新一期已开始活动的详情')
         .example('查活动 now :返回主服务器当前活动详情')
@@ -478,10 +488,13 @@ export function apply(ctx: Context, config: Config) {
         .example('查活动 >now :查询主服务器当前活动之后的活动，多结果返回列表，单结果返回详情')
         .example('查活动 >now 蝶 :查询活动 ID 大于主服务器当前活动的 Morfonica 加成活动；当前活动 ID 为 325 时，等同于查活动 >325 蝶')
         .example('查活动 177 :返回177号活动的信息').example('查活动 绿 tsugu :返回所有属性加成为pure, 且活动加成角色中包括羽泽鸫的活动列表')
-        .action(async ({ session }, text) => {
+        .example('查活动 330 --fever 150 7')
+        .action(async ({ session, options }, text) => {
+        const query = parseFeverSearch(text, options?.fever);
+        if (!query.ok) return query.error;
         const tsuguUserData = await observeUserTsugu(session);
         const displayedServerList = tsuguUserData.displayedServerList;
-        const list = await (0, searchEvent_1.commandEvent)(config, displayedServerList, text, tsuguUserData.mainServer);
+        const list = await (0, searchEvent_1.commandEvent)(config, displayedServerList, query.text, tsuguUserData.mainServer, query.feverSkill);
         return (0, utils_1.paresMessageList)(list);
     });
     ctx.command("查语音 [word:text]", "查询活动奖励语音", cmdConfig)
@@ -513,23 +526,32 @@ export function apply(ctx: Context, config: Config) {
         return (0, utils_1.paresMessageList)(list);
     });
     ctx.command("查曲 [word:text]", "查曲", cmdConfig)
+        .option('fever', '-f, ' + feverSearchOption)
         .usage([
             '根据关键词或歌曲 ID 查询歌曲信息，多个查询条件请用空格分隔。',
             '不输入参数时，查询你设置的主服务器最新已开始活动的歌榜歌曲；没有歌榜歌曲时，查询该服务器在活动期间的相关歌曲。',
             'latest 查询主服务器最新发布的曲目，也可以在 latest 后指定服务器别名。',
             'note 后可填写谱面总物量，也可用 + 将 PERFECT、GREAT、GOOD、BAD、MISS 的数量相加；数量为 0 的项可以省略。',
             '例如 note1018+81+20+101 等同于 note1220，也可以与乐队、等级等条件组合使用。',
+            '指定等级后可再写一个难度，例如 ag lv27 ex 只查询 EX 27。支持 ez、nm、hd、ex、sp 或完整难度名。',
+            '乐队昵称后可直接写 3 到 30 的等级，例如 ag 27 等同于 ag lv27。',
             '多首歌曲返回列表，只有一首时返回歌曲详情。',
+            '在查询条件末尾加 -f 150 7（也可写 --fever 150 7），用 +150% 的分数加成和 7 秒的技能计算有 Fever 出分。',
         ].join('\n'))
         .example('查曲 :查询你设置的主服务器最新活动的歌榜歌曲或活动期间的相关歌曲')
         .example('查曲 latest jp（查询日服最新发布的曲目）')
         .example('查曲 note1018+81+20+101 :按 PERFECT 1018、GREAT 81、GOOD 20、BAD 0、MISS 101 查询，总物量为 1220')
         .example('查曲 note1220 :与查曲 note1018+81+20+101 等价')
-        .example('查曲 1 :返回1号曲的信息').example('查曲 ag lv27 :返回所有难度为27的ag曲列表')
-        .action(async ({ session }, text) => {
+        .example('查曲 1 :返回1号曲的信息').example('查曲 ag lv27 :返回至少一个难度等级为 27 的 Afterglow 歌曲')
+        .example('查曲 ag lv27 ex')
+        .example('查曲 ag 27')
+        .example('查曲 325 -f 150 7')
+        .action(async ({ session, options }, text) => {
+        const query = parseFeverSearch(text, options?.fever, true);
+        if (!query.ok) return query.error;
         const tsuguUserData = await observeUserTsugu(session);
         const displayedServerList = tsuguUserData.displayedServerList;
-        const list = await (0, searchSong_1.commandSong)(config, displayedServerList, text, tsuguUserData.mainServer);
+        const list = await (0, searchSong_1.commandSong)(config, displayedServerList, query.text, tsuguUserData.mainServer, query.feverSkill);
         return (0, utils_1.paresMessageList)(list);
     });
     ctx.command('songdiff [...word:string]', '比较两个服务器的歌曲列表', cmdConfig)
@@ -600,23 +622,26 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, songRandom_1.commandSongRandom)(config, mainServer, text);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command('查询分数表 <searchCondition:text>', '查询分数表', cmdConfig)
-		.option('serverName', '-s [serverName:string] 指定数据服务器')
-        .usage('查询指定服务器的歌曲分数表, 如果没有服务器名的话, 服务器为用户的默认服务器')
-        .alias('查分数表', '查询分数榜', '查分数榜').example('查询分数表 Popipa lv20 hd -s cn :返回国服 Popipa LV20等级 HARD难度歌曲的分数表。不指定服务器时使用用户设置的主服务器')
-        .action(async ({ session, options }, searchCondition, serverName) => {
+    ctx.command('查询分数表 [searchCondition:text]', '查询分数表', cmdConfig)
+        .option('serverName', '-s [serverName:string] 指定数据服务器')
+        .option('fever', feverSearchOption)
+        .usage('查询歌曲分数表，默认使用用户的主服务器。可用 -s 指定服务器，用 --fever 加成 秒数设置有 Fever 榜单的算分参数。')
+        .alias('查分数表', '查询分数榜', '查分数榜')
+        .example('查询分数表 Popipa lv20 hd -s cn')
+        .example('查询分数表 ex 效率 -s jp --fever 150 6.5')
+        .action(async ({ session, options }, searchCondition) => {
+        const query = songMeta_1.parseSongMetaSearch(searchCondition, options);
+        if (!query.ok) return query.error;
         const tsuguUserData = await observeUserTsugu(session);
         const displayedServerList = tsuguUserData.displayedServerList;
         let mainServer = tsuguUserData.mainServer;
-        var serverNameRequest = false;
-        var bandNameRequest = false;
-        if (options.serverName) {
-            const serverFromServerNameFuzzySearch = await (0, fuzzySearch_1.serverNameFuzzySearchResult)(config, options.serverName);
+        if (query.serverName) {
+            const serverFromServerNameFuzzySearch = await (0, fuzzySearch_1.serverNameFuzzySearchResult)(config, query.serverName);
             if (serverFromServerNameFuzzySearch != -1) {
                 mainServer = serverFromServerNameFuzzySearch;
             }
         }
-        const list = await (0, songMeta_1.commandSongMeta)(config, displayedServerList, mainServer, searchCondition);
+        const list = await (0, songMeta_1.commandSongMeta)(config, displayedServerList, mainServer, query.text, query.feverSkill);
         return (0, utils_1.paresMessageList)(list);
     });
     ctx.command('亏火计算 <text:text>', '计算两首曲目之间的亏火情况', cmdConfig)

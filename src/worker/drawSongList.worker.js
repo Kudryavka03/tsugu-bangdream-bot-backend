@@ -14,7 +14,9 @@ module.exports = async function (task) {
     task.matches,
     task.displayedServerList,
     task.compress,
-    task.message
+    task.message,
+    task.mainServer,
+    task.feverSkill
   );
 };
 
@@ -28,7 +30,8 @@ module.exports.drawEventList = async function (task) {
     task.displayedServerList,
     task.compress,
     task.mainAPI,
-    task.mainServer
+    task.mainServer,
+    task.feverSkill
   );
 };
 

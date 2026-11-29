@@ -17,11 +17,11 @@ const line = drawDottedLine({
     color: "#a8a8a8"
 })
 
-export async function drawSongListDataBlock(songList: Song[], topLeftText?: string) {
+export async function drawSongListDataBlock(songList: Song[], topLeftText?: string, renderSong: (song: Song) => Promise<Canvas> = drawSongInList) {
     var list: Array<Image | Canvas> = []
     var drawSongInListPromise = []
     for (let i = 0; i < songList.length; i++) {
-        drawSongInListPromise.push(drawSongInList(songList[i]))
+        drawSongInListPromise.push(renderSong(songList[i]))
     }
     var drawSongInListResult = await Promise.all(drawSongInListPromise)
     for(var r of drawSongInListResult){

@@ -1,5 +1,5 @@
 import { drawSongInList } from "@/components/list/song"
-import { Song, songInRank, getMetaRanking } from "@/types/Song"
+import { Song, SongMetaSkill, getMetaRanking } from "@/types/Song"
 import { drawDatablock } from '@/components/dataBlock'
 import { Image, Canvas } from 'skia-canvas'
 import { drawDottedLine } from '@/image/dottedLine'
@@ -19,45 +19,36 @@ const line = drawDottedLine({
     color: "#a8a8a8"
 })
 
-export async function drawSongMetaListDataBlock(Fever: boolean, song: Song, topLeftText?: string, displayedServerList: Server[] = globalDefaultServer) {
-    var metaRanking = {}
-    for (let i = 0; i < displayedServerList.length; i++) {
-        const server = displayedServerList[i];
-        metaRanking[server] = {}
-        metaRanking[server].data = getMetaRanking(Fever, server)
-        metaRanking[server].maxMeta = metaRanking[server].data[0].meta
-    }
-    var list: Array<Image | Canvas> = []
-
-    var songMetaRanking = {}
-    for (let i = 0; i < displayedServerList.length; i++) {
-        const server = displayedServerList[i];
-        songMetaRanking[server] = {}
-        let tempMetaRanking = metaRanking[server].data
-        //过滤出所有属于这首歌的数据
-        songMetaRanking[server].data = tempMetaRanking.filter((value: songInRank) => {
-            return value.songId == song.songId
-        })
-    }
-    for (var difficulty in song.difficulty) {
-        var difficultyId = parseInt(difficulty)
-        var text = ''
-        for (let i = 0; i < displayedServerList.length; i++) {
-            var tempSongMetaRanking = songMetaRanking[displayedServerList[i]].data
-            for (let j = 0; j < tempSongMetaRanking.length; j++) {
-                if (tempSongMetaRanking[j].difficulty == difficultyId) {
-                    var precent = tempSongMetaRanking[j].meta / metaRanking[displayedServerList[i]].maxMeta * 100
-                    precent = Math.round(precent * 100) / 100
-                    text += `${serverNameFullList[displayedServerList[i]]}: ${precent}% #${tempSongMetaRanking[j].rank + 1} `
-                }
+export async function drawSongMetaListDataBlock(
+    withFever: boolean,
+    song: Song,
+    topLeftText?: string,
+    displayedServerList: Server[] = globalDefaultServer,
+    skill?: SongMetaSkill,
+    difficulty?: number
+) {
+    const rankings = displayedServerList.map(server => {
+        const entries = getMetaRanking(withFever, server, skill)
+        const songEntries = entries.filter(entry => entry.songId === song.songId)
+        return { server, maxMeta: entries[0]?.meta, songEntries }
+    })
+    const list: Array<Image | Canvas> = []
+    const difficultyIds = difficulty == null ? Object.keys(song.difficulty).map(Number) : [difficulty]
+    for (const difficultyId of difficultyIds) {
+        const labels: string[] = []
+        for (const { server, maxMeta, songEntries } of rankings) {
+            const entry = songEntries.find(songEntry => songEntry.difficulty === difficultyId)
+            if (entry && maxMeta > 0) {
+                const percent = Math.round(entry.meta / maxMeta * 10000) / 100
+                labels.push(`${serverNameFullList[server]}: ${percent}% #${entry.rank + 1}`)
             }
         }
-        list.push(await drawSongInList(song, difficultyId, text))
+        list.push(await drawSongInList(song, difficultyId, labels.join(' '), displayedServerList))
         list.push(line)
     }
 
     list.pop()
-    return (drawDatablock({ list, topLeftText }))
+    return drawDatablock({ list, topLeftText })
 }
 
 export async function drawMetaListDataBlock(Fever: boolean, server: Server, topLeftText?: string) {

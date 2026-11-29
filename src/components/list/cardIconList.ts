@@ -1,7 +1,8 @@
 import { drawList } from '@/components/list'
-import { Canvas } from 'skia-canvas'
 import { drawCardIcon } from '@/components/card'
 import { Card } from '@/types/Card'
+import { Server } from '@/types/Server'
+import { drawRoundedRectWithText } from '@/image/drawRect'
 
 interface CardIconInListOptions {
     key?: string;
@@ -12,6 +13,8 @@ interface CardIconInListOptions {
     trainingStatus?: boolean;
     lineHeight?: number;
     leftPadding?: number;
+    leaderCardId?: number;
+    server?: Server;
 }
 
 export async function drawCardListInList({
@@ -23,6 +26,8 @@ export async function drawCardListInList({
     trainingStatus,
     lineHeight = 200,
     leftPadding = 20,
+    leaderCardId,
+    server,
 }: CardIconInListOptions) {
     //cardList排序，稀有度高的在前面，其中cardId低的在前面
     var typeList = ['kirafes','dreamfes','limited','birthday']//用于排序
@@ -42,46 +47,29 @@ export async function drawCardListInList({
         }
         return b.rarity - a.rarity
     })
+    const leaderIndex = cardList.findIndex(card => card.cardId === leaderCardId)
+    if (leaderIndex !== -1) {
+        const centerIndex = Math.floor(cardList.length / 2)
+        const [leader] = cardList.splice(leaderIndex, 1)
+        cardList.splice(centerIndex, 0, leader)
+    }
     var textSize = lineHeight / 200 * 180
     var spacing = lineHeight / 200 * 13
     if (cardIdVisible) {
         textSize / 180 * 30
         lineHeight / 200 * 230
     }
-    var list: Array<Canvas> = []
-
-    const drawCardIconList: Promise<Canvas>[] = []; 
-    for (let i = 0; i < cardList.length; i++) {
-        const element: Card = cardList[i];
-        var cardIcon: Canvas
-        if (trainingStatus != undefined) {
-            drawCardIconList.push(drawCardIcon({
-                card: element,
-                trainingStatus: trainingStatus,
-                cardIdVisible: cardIdVisible,
-                skillTypeVisible: skillTypeVisible,
-                cardTypeVisible: cardTypeVisible,
-            }))
-            // list.push(cardIcon)
-        }
-        else {
-            var getTrainingStatusList = element.getTrainingStatusList()
-            for (let j = 0; j < getTrainingStatusList.length; j++) {
-                drawCardIconList.push(drawCardIcon({
-                    card: element,
-                    trainingStatus: getTrainingStatusList[j],
-                    cardIdVisible: cardIdVisible,
-                    skillTypeVisible: skillTypeVisible,
-                    cardTypeVisible: cardTypeVisible,
-                }))
-                // list.push(cardIcon)
+    const list = await Promise.all(cardList.flatMap(card => {
+        const trainingStates = trainingStatus == null ? card.getTrainingStatusList() : [trainingStatus]
+        return trainingStates.map(async state => {
+            const icon = await drawCardIcon({ card, trainingStatus: state, cardIdVisible, skillTypeVisible, cardTypeVisible, server })
+            if (card.cardId === leaderCardId) {
+                const badge = drawRoundedRectWithText({ text: '队长', textSize: 20 })
+                icon.getContext('2d').drawImage(badge, (icon.width - badge.width) / 2, 5)
             }
-        }
-    }
-    var result = await Promise.all(drawCardIconList)
-    for(var r of result){
-        list.push(r)
-    }
+            return icon
+        })
+    }))
     return drawList({
         key: key,
         content: list,

@@ -9,6 +9,7 @@ import { drawTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
 import { Server, getIcon, getServerByName, getServerByPriority } from '@/types/Server'
 import { Event, getPresentEvent, sortEventList } from '@/types/Event';
+import type { SongMetaSkill } from '@/types/Song';
 import { drawCardListInList } from '@/components/list/cardIconList';
 import { GetProbablyTimeDifference, changeTimefomant } from '@/components/list/time';
 import { drawTextWithImages } from '@/image/text';
@@ -53,7 +54,7 @@ export async function initForWorker() {
     await loadImageOnce()
     await preCacheIcon()
 }
-export async function drawEventList(matches: FuzzySearchResult, displayedServerList: Server[] = globalDefaultServer, compress: boolean,apiData?:object, mainServer: Server = displayedServerList[0] ?? globalDefaultServer[0]): Promise<Array<Buffer | string>> {
+export async function drawEventList(matches: FuzzySearchResult, displayedServerList: Server[] = globalDefaultServer, compress: boolean,apiData?:object, mainServer: Server = displayedServerList[0] ?? globalDefaultServer[0], feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
     if (apiData) {
         setMainAPI(apiData)
         //await loadImageOnce()
@@ -96,7 +97,7 @@ export async function drawEventList(matches: FuzzySearchResult, displayedServerL
         return ['没有搜索到符合条件的活动']
     }
     if (tempEventList.length == 1) {
-        return await drawEventDetail(tempEventList[0].eventId,[...new Set([mainServer, ...displayedServerList])],true,compress)
+        return await drawEventDetail(tempEventList[0].eventId,[...new Set([mainServer, ...displayedServerList])],true,compress,mainServer,feverSkill)
     }
     // 按照开始时间排序
     sortEventList(tempEventList,displayedServerList)

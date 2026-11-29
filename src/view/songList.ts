@@ -1,4 +1,4 @@
-import { Song } from "@/types/Song";
+import { Song, SongMetaSkill, difficultyNameList } from "@/types/Song";
 import mainAPI, { preCacheIcon, setMainAPI } from "@/types/_Main"
 import { match, checkRelationList, FuzzySearchResult } from "@/fuzzySearch"
 import { Canvas } from 'skia-canvas'
@@ -10,6 +10,7 @@ import { drawDottedLine } from '@/image/dottedLine';
 import { getOptDrawCount, getOptHeight, stackImage } from '@/components/utils';
 import { Server } from '@/types/Server';
 import { globalDefaultServer } from '@/config';
+import { getSongMetaReference, songQueryMetaLabel } from '@/types/SongQueryMeta';
 import { drawSongDetail } from "./songDetail";
 import pLimit from 'p-limit'
 import { logger } from "@/logger";
@@ -54,19 +55,32 @@ export async function initForWorker() {
     await loadImageOnce()
     await preCacheIcon()
 }
-export async function drawSongList(matches: FuzzySearchResult, displayedServerList: Server[] = globalDefaultServer, compress: boolean,message?:string): Promise<Array<Buffer | string>> {
+export async function drawSongList(matches: FuzzySearchResult, displayedServerList: Server[] = globalDefaultServer, compress: boolean, message?: string, mainServer?: Server, feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
    // const limit = pLimit(10000);    // 限制3首歌同时绘制 // 进worker了，不关主线程事了，随便造了
     
     var heavyLoad = false
     // 计算歌曲模糊搜索结果
     //console.log(matches)
-    const tempSongList = matchSongList(matches, displayedServerList)
+    const difficulties = [...new Set(matches.difficulty ?? [])]
+    if (difficulties.length > 1) return ['查曲只能指定一种难度，例如 查曲 ag lv27 ex']
+    const [requestedDifficulty] = difficulties
+    const difficulty = typeof requestedDifficulty === 'number' ? requestedDifficulty : undefined
+    if (difficulties.length === 1 && (difficulty === undefined || !difficultyNameList[difficulty])) {
+        return ['错误: 歌曲难度无效']
+    }
+    const tempSongList = matchSongList(matches, displayedServerList, difficulty)
 
     if (tempSongList.length == 0) {
         return [`没有搜索到符合条件的歌曲\nKeywords: ${matches._all}`]
     }
     if (tempSongList.length == 1) {
-        return await drawSongDetail(tempSongList[0], displayedServerList, compress)
+        return await drawSongDetail(tempSongList[0], displayedServerList, compress, mainServer, feverSkill, difficulty)
+    }
+    if (isMainThread && tempSongList.length >= 50) return null
+
+    const queryMetaReference = {
+        fever: getSongMetaReference(true, feverSkill),
+        noFever: getSongMetaReference(false)
     }
 
     var songImageListHorizontal: Canvas[] = [];
@@ -105,7 +119,7 @@ export async function drawSongList(matches: FuzzySearchResult, displayedServerLi
             const rowIndex = i % maxCount
             directColumnPromises.push(
                 limitTask(async () => {
-                    await drawSongInListForQuerySongInto(ctx, 0, y, tempSongList[i], undefined, undefined, displayedServerList)
+                    await drawSongInListForQuerySongInto(ctx, 0, y, tempSongList[i], difficulty, undefined, displayedServerList, undefined, queryMetaReference)
                     if (i < tempSongList.length - 1 && rowIndex < maxCount - 1) {
                         ctx.drawImage(line, 0, y + 75)
                     }
@@ -122,16 +136,15 @@ export async function drawSongList(matches: FuzzySearchResult, displayedServerLi
         if (tempSongList.length < 50) {
             for (let i = 0; i < tempSongList.length; i++) {
                 songPromises.push(
-                    limitTask(async () => (await drawSongInListForQuerySong(tempSongList[i], undefined, undefined, displayedServerList)))
+                    limitTask(async () => (await drawSongInListForQuerySong(tempSongList[i], difficulty, undefined, displayedServerList, undefined, queryMetaReference)))
                 )
             }
         } else {
-            if (isMainThread) return null
             heavyLoad = true
             logger('drawSongList','Task Priority Level DOWN,Concurrent Level DOWN to sync draw! Reason: tempSongImageList is too large,size is ' + tempSongList.length);
             for (let i = 0; i < tempSongList.length; i++) {
                 songPromises.push(
-                    limitTask(async () => (await drawSongInListForQuerySong(tempSongList[i], undefined, undefined, displayedServerList)))
+                    limitTask(async () => (await drawSongInListForQuerySong(tempSongList[i], difficulty, undefined, displayedServerList, undefined, queryMetaReference)))
                 )
             }
         }
@@ -166,7 +179,8 @@ export async function drawSongList(matches: FuzzySearchResult, displayedServerLi
     all.push(await drawTitle(`查询  共${tempSongList.length}条结果`, `歌曲列表`))
     
     all.push(songListImage)
-    all.push(await drawTips({text:'出分排名的Fever顺序为 有Fever / 无Fever'}))
+    const scoreTip = `出分百分比顺序为 ${songQueryMetaLabel(true, feverSkill)} / ${songQueryMetaLabel(false)}`
+    all.push(await drawTips({ text: scoreTip }))
     var buffer = await outputFinalBuffer({
         imageList: all,
         useEasyBG: true,
@@ -181,22 +195,36 @@ export async function drawSongList(matches: FuzzySearchResult, displayedServerLi
 
 const disableBandCharaIdLimit = true
 // 计算歌曲模糊搜索结果
-export function matchSongList(matches: FuzzySearchResult, displayedServerList: Server[]) {
+export function matchSongList(matches: FuzzySearchResult, displayedServerList: Server[], difficulty?: number) {
+    if (difficulty !== undefined) {
+        matches = { ...matches };
+        delete matches.difficulty;
+    }
+    const matchesDifficulty = (song: Song) => {
+        if (difficulty === undefined) return true;
+        const chart = song.difficulty[difficulty];
+        return chart != null
+            && (!matches.songLevels || matches.songLevels.includes(chart.playLevel))
+            && (!matches.bandId || matches.bandId.includes(song.bandId));
+    };
     var tempSongList: Array<Song> = [];
     var songIdList: Array<number> = Object.keys(mainAPI['songs']).map(Number)
+    const title = matches._all?.[0];
+    const matchAll = Object.keys(matches).length === 0;
 
     //console.log(songIdList.length);
      //new Error(songIdList)
     for (let i = 0; i < songIdList.length; i++) {
         
         const tempSong = new Song(songIdList[i]);
+        if (!matchesDifficulty(tempSong)) continue;
         //console.log(tempSong)
-        if (isEmptyObject(matches)){
+        if (matchAll){
             tempSongList.push(tempSong)
             continue
         }
         for (let s of tempSong.musicTitle) {
-            if (s && (s.toLowerCase().replace(/[!?]/g, '') == (matches['_all'][0] as string) || s.toLowerCase() == (matches['_all'][0] as string))) {
+            if (s && (s.toLowerCase().replace(/[!?]/g, '') === title || s.toLowerCase() === title)) {
                 tempSongList.push(tempSong)
                 break
             }
@@ -207,6 +235,7 @@ export function matchSongList(matches: FuzzySearchResult, displayedServerList: S
 
     for (let i = 0; i < songIdList.length; i++) {
         const tempSong = new Song(songIdList[i]);
+        if (!matchesDifficulty(tempSong)) continue;
         var isMatch = match(matches, tempSong, ['songId'],disableBandCharaIdLimit);
         /*
         //如果在所有所选服务器列表中都不存在，则不输出
@@ -236,6 +265,3 @@ export function matchSongList(matches: FuzzySearchResult, displayedServerList: S
     }
     return tempSongList
 }
-function isEmptyObject(obj) {
-    return (true && Object.keys(obj).length === 0);
-  }

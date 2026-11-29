@@ -7,7 +7,7 @@ import { stackImage } from "@/components/utils"
 import { Server, getServerByPriority } from "@/types/Server"
 import { Band } from "@/types/Band"
 import { drawText, releaseCanvas } from "@/image/text"
-import { drawDifficulityList } from "@/components/list/difficulty"
+import { drawDifficulity, drawDifficulityList } from "@/components/list/difficulty"
 import { globalDefaultServer } from "@/config"
 import { drawRoundedImage } from '@/image/surfaceShadow'
 
@@ -24,7 +24,7 @@ const line = drawDottedLine({
     color: "#a8a8a8"
 })
 
-export async function drawSongDataBlock(song: Song, text?: string, displayedServerList: Server[] = globalDefaultServer) {
+export async function drawSongDataBlock(song: Song, text?: string, displayedServerList: Server[] = globalDefaultServer, difficulty?: number) {
     var server = getServerByPriority(song.publishedAt, displayedServerList)
     var songJacketImage = await song.getSongJacketImage()
     var songName = song.musicTitle[server]
@@ -47,7 +47,9 @@ export async function drawSongDataBlock(song: Song, text?: string, displayedServ
         textSize: 30,
         maxWidth: 365
     })
-    var difficultyImage = await drawDifficulityList(song, 60, 10)
+    const difficultyImage = difficulty == null
+        ? await drawDifficulityList(song, 60, 10)
+        : await drawDifficulity(difficulty, song.difficulty[difficulty].playLevel, 60)
     var list = [songNameImage, line, songDetailImage, new Canvas(1, 60)]
     var rightCanvas = stackImage(list)
 

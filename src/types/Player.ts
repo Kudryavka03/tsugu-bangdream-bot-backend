@@ -5,6 +5,8 @@ import { Card, addStat, Stat } from '@/types/Card'
 import { AreaItem } from '@/types/AreaItem';
 import { Event } from '@/types/Event';
 import { difficultyNameList } from "@/types/Song"
+import { getPlayerCardCharacterBonuses } from '@/types/CharacterBonuses'
+import { recordReferenceCharacterBonuses } from '@/types/CharacterBonusReference'
 
 /*
 - mode=0 只从缓存取，无需等待队列立即返回缓存数据
@@ -374,33 +376,21 @@ export class Player {
                 visual: 0,
             })
         }
-        this.profile.mainDeckUserSituations.entries.map((data) => {
-            const card = new Card(data.situationId), append = data.userAppendParameter
-            const base: Stat = {
-                performance: append.performance,
-                technique: append.technique,
-                visual: append.visual
-            }
-            addStat(base, card.stat[card.getMaxLevel().toString()])
-            const potential: Stat = {
-                performance: Math.ceil(1000 * (append.characterPotentialPerformance || 0) / base.performance) / 1000,
-                technique: Math.ceil(1000 * (append.characterPotentialTechnique || 0) / base.technique) / 1000,
-                visual: Math.ceil(1000 * (append.characterPotentialVisual || 0) / base.visual) / 1000,
-            }, characterTask: Stat = {
-                performance: Math.ceil(1000 * (append.characterBonusPerformance || 0) / base.performance) / 1000,
-                technique: Math.ceil(1000 * (append.characterBonusTechnique || 0) / base.technique) / 1000,
-                visual: Math.ceil(1000 * (append.characterBonusVisual || 0) / base.visual) / 1000,
-            }
-            this.eachCardStat.push({
-                characterId: card.characterId,
-                potential:potential,
-                characterTask:characterTask
-            })
-        })
+        this.eachCardStat = []
+        for (const data of this.profile.mainDeckUserSituations.entries) {
+            const card = new Card(data.situationId)
+            // Card summaries only carry level 1 and max-level stats.
+            const bonuses = getPlayerCardCharacterBonuses(card, data)
+                ?? getPlayerCardCharacterBonuses(card, { userAppendParameter: data.userAppendParameter })
+            if (bonuses) this.eachCardStat.push(bonuses)
+        }
         // 排序
         this.eachCardStat.sort((x,y)=>{
             return (x.characterId - y.characterId)
         })
+        if (this.profile.publishTotalDeckPowerFlg === true) {
+            recordReferenceCharacterBonuses(this.server, this.playerId, this.eachCardStat)
+        }
     }
     calcHSR(): number {
         var hsr = 0

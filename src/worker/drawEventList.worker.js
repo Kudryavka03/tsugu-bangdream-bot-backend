@@ -9,7 +9,8 @@ module.exports = async function (task) {
     task.displayedServerList,
     task.compress,
     task.mainAPI,
-    task.mainServer
+    task.mainServer,
+    task.feverSkill
   );
 };
 

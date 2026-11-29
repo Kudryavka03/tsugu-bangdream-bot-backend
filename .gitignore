@@ -35,4 +35,12 @@ ConfigRepo/
 /FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/*
 FrontEnd/koishi-plugin-tsugu-bangdream-bot/koishi-plugin-tsugu-bangdream-bot*
 tests/*
+!/tests/event-score-leader.test.js
+!/tests/event-team-power.test.js
+!/tests/search-player-rank.test.js
+!/tests/song-chart-query.test.js
 tmp-time-preview/*
+tests/event-score-leader.test.js
+tests/event-team-power.test.js
+tests/search-player-rank.test.js
+tests/song-chart-query.test.js

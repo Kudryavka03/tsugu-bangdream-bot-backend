@@ -12,6 +12,8 @@ import { Request, Response } from 'express';
 import { piscina } from '@/WorkerPool';
 import { parentPort, threadId,isMainThread  } from'worker_threads';
 import { getCurrentEvent, getEventIdBySchedule, getEventListByTimeRange } from '@/types/Event';
+import { SongMetaSkill } from '@/types/Song';
+import { isSongMetaSkill } from '@/types/SongQueryMeta';
 import { globalDefaultServer } from '@/config';
 import { getRequireCommand, getRequireOffset, hasCurrentEventReference, requireStatus, resolveCurrentEventReferences } from './eventSearchInput';
 
@@ -37,11 +39,12 @@ router.post('/',
         body('text').optional().isString(),
         body('useEasyBG').isBoolean(),
         body('compress').optional().isBoolean(),
+        body('feverSkill').optional().custom(isSongMetaSkill),
     ],
     middleware,
     async (req: Request, res: Response) => {
 
-        const { displayedServerList, fuzzySearchResult, text, useEasyBG, compress, mainServer } = req.body;
+        const { displayedServerList, fuzzySearchResult, text, useEasyBG, compress, mainServer, feverSkill } = req.body;
         const searchText = text?.trim();
         
         // 检查 text 和 fuzzySearchResult 是否同时存在
@@ -49,7 +52,7 @@ router.post('/',
             return res.status(422).json({ status: 'failed', data: 'text 与 fuzzySearchResult 不能同时存在' });
         }
         try {
-            const result = await commandEvent(displayedServerList, searchText || fuzzySearchResult, useEasyBG, compress, mainServer);
+            const result = await commandEvent(displayedServerList, searchText || fuzzySearchResult, useEasyBG, compress, mainServer, feverSkill);
             res.send(listToBase64(result));
         } catch (e) {
             console.log(e);
@@ -58,13 +61,13 @@ router.post('/',
     }
 );
 
-export async function commandEvent(displayedServerList: Server[], input: string | FuzzySearchResult | undefined, useEasyBG: boolean, compress: boolean, mainServer: Server = displayedServerList[0] ?? globalDefaultServer[0]): Promise<Array<Buffer | string>> {
+export async function commandEvent(displayedServerList: Server[], input: string | FuzzySearchResult | undefined, useEasyBG: boolean, compress: boolean, mainServer: Server = displayedServerList[0] ?? globalDefaultServer[0], feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
 
     if (input == null || (typeof input === 'string' && !input.trim())) {
         const eventId = getEventIdBySchedule(mainServer);
         if (eventId === undefined) return ['该服务器暂无可查询的下一期活动'];
         const servers = [mainServer, ...displayedServerList.filter(server => server !== mainServer)];
-        return await drawEventDetail(eventId, servers, useEasyBG, compress);
+        return await drawEventDetail(eventId, servers, useEasyBG, compress, mainServer, feverSkill);
     }
 
     let fuzzySearchResult: FuzzySearchResult
@@ -84,7 +87,7 @@ export async function commandEvent(displayedServerList: Server[], input: string 
             }
             if (eventId === undefined) return [eventOffset === 0 ? '错误: 该服务器没有已开始的活动' : '错误: 活动不存在'];
             const servers = [detailServer, ...displayedServerList.filter(server => server !== detailServer)];
-            return await drawEventDetail(eventId, servers, useEasyBG, compress);
+            return await drawEventDetail(eventId, servers, useEasyBG, compress, detailServer, feverSkill);
         }
         input = resolveCurrentEventReferences(input);
         const referencesCurrentEvent = hasCurrentEventReference(input);
@@ -99,13 +102,14 @@ export async function commandEvent(displayedServerList: Server[], input: string 
             if (tempEventList.length == 0) {
                 return ['没有搜索到符合条件的活动'];
             }
-            var result = await drawEventList({ eventId: tempEventList.map((event) => event.eventId) }, displayedServerList, compress, undefined, mainServer);
+            var result = await drawEventList({ eventId: tempEventList.map((event) => event.eventId) }, displayedServerList, compress, undefined, mainServer, feverSkill);
             if (result == null){    // 意味着查询数量过大要使用worker来进行处理，否则阻塞主线程
                 result = (await piscina.drawList.run({
                     matches: { eventId: tempEventList.map((event) => event.eventId) },
                     displayedServerList,
                     mainServer,
                     compress,
+                    feverSkill,
                     mainAPI:{}
                 },{name:'drawEventList'})).map(toBuffer)
                 return result
@@ -117,7 +121,7 @@ export async function commandEvent(displayedServerList: Server[], input: string 
             const servers = referencesCurrentEvent
                 ? [mainServer, ...displayedServerList.filter(server => server !== mainServer)]
                 : displayedServerList;
-            return await drawEventDetail(parseInt(input), servers, useEasyBG, compress);
+            return await drawEventDetail(parseInt(input), servers, useEasyBG, compress, mainServer, feverSkill);
         }
         fuzzySearchResult = fuzzySearch(input, 'event');
     } else {
@@ -138,13 +142,14 @@ export async function commandEvent(displayedServerList: Server[], input: string 
     if (Object.keys(fuzzySearchResult).length == 0) {
         return ['错误: 没有有效的关键词']
     }
-    var result = await drawEventList(fuzzySearchResult,displayedServerList,compress,undefined,mainServer)
+    var result = await drawEventList(fuzzySearchResult,displayedServerList,compress,undefined,mainServer,feverSkill)
     if (result == null){    // 意味着查询数量过大要使用worker来进行处理，否则阻塞主线程
         result = (await piscina.drawList.run({
             matches: fuzzySearchResult,
             displayedServerList,
             mainServer,
             compress,
+            feverSkill,
             mainAPI:null
         },{name:'drawEventList'})).map(toBuffer)
     }
