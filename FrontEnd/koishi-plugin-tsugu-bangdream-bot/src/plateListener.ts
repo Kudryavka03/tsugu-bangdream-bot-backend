@@ -53,6 +53,8 @@ const MAX_COUNT = 30
 const DEFAULT_COUNT = 5
 const MAX_KEYWORDS_PER_USER = 8
 const MIN_KEYWORD_LENGTH = 2
+const SINGLE_CHARACTER_KEYWORDS = new Set(['a', 'e', '跳', '车'])
+const VEHICLE_EMOJI = /[🚗🚕🚙🚌🚎🚓🚑🚒🚐🛻🚚🚛🚜🛴🚲🛵🏍🛺🚔🚍🚘🚖🚠🚟🚃🚋🚞🚝🚄🚅🚈🚂🚆🚇🚊🚉]\uFE0F?/gu
 
 function clampInt(value: unknown, min: number, max: number, fallback: number) {
   if (typeof value !== 'number' || Number.isNaN(value)) return fallback
@@ -63,7 +65,7 @@ function clampInt(value: unknown, min: number, max: number, fallback: number) {
 }
 
 function normalizePlateText(text: string) {
-  return text.replace(/🐷|🐖|㊗\uFE0F?|祝\uFE0F?/g, '猪').trim()
+  return text.replace(/🐷|🐖|㊗\uFE0F?|祝\uFE0F?/g, '猪').replace(VEHICLE_EMOJI, '车').trim()
 }
 
 function keywordLength(text: string) {
@@ -75,7 +77,7 @@ function normalizeKeyword(text: string) {
 }
 
 function acceptsKeywordLength(keyword: string) {
-  return keyword === 'a' || keyword === 'e' || keywordLength(keyword) >= MIN_KEYWORD_LENGTH
+  return SINGLE_CHARACTER_KEYWORDS.has(keyword) || keywordLength(keyword) >= MIN_KEYWORD_LENGTH
 }
 
 function expandKeyword(keyword: string) {
@@ -90,10 +92,18 @@ function keywordGroups(raw: unknown): string[][] {
   if (raw.every((item) => typeof item === 'string')) {
     return raw.map((item) => normalizeKeyword(String(item))).filter((item) => item).map((item) => [item])
   }
-  return raw
+  const groups = raw
     .filter((item) => Array.isArray(item))
     .map((group) => group.map((item) => normalizeKeyword(String(item))).filter((item) => item))
     .filter((group) => group.length > 0)
+  // The old greedy argument collapsed space-separated conditions into one group.
+  // Multiple space-containing alternatives may already have been expanded from 红黄 or 黄红.
+  const [firstGroup] = groups
+  if (groups.length === 1 && firstGroup.filter((keyword) => /\s/.test(keyword)).length === 1) {
+    const parsed = parseKeywordInput([firstGroup.join('/')])
+    if (parsed.ok) return parsed.groups
+  }
+  return groups
 }
 
 function groupSignature(group: string[]) {
@@ -127,8 +137,9 @@ function parseKeywordInput(tokens: string[]) {
   const groups: string[][] = []
   const seenGroups = new Set<string>()
   const tooShort: string[] = []
-  for (const token of tokens) {
-    const parts = String(token ?? '').split(/[/\\|]/).map((part) => part.trim()).filter(Boolean)
+  const conditions = tokens.flatMap((token) => token.trim().split(/\s+/))
+  for (const condition of conditions) {
+    const parts = condition.split(/[/\\|]/).filter(Boolean)
     const alternatives: string[] = []
     const seenAlternatives = new Set<string>()
     for (const part of parts) {
@@ -150,7 +161,7 @@ function parseKeywordInput(tokens: string[]) {
     groups.push(alternatives)
   }
   if (tooShort.length) {
-    return { ok: false as const, error: `每个关键词至少 ${MIN_KEYWORD_LENGTH} 个字符，单独的 a 和 e 除外：${tooShort.join('、')}` }
+    return { ok: false as const, error: `每个关键词至少 ${MIN_KEYWORD_LENGTH} 个字符，单独的 ${[...SINGLE_CHARACTER_KEYWORDS].join('、')} 除外：${tooShort.join('、')}` }
   }
   if (!groups.length) {
     return { ok: false as const, error: '请至少提供一个关键词，例如：监听车牌 38w 猪车' }
@@ -297,6 +308,29 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     }) as PlateListenerRule[]
   }
 
+  ctx.middleware(async (session, next) => {
+    if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) return next()
+    const content = session.quote ? session.stripped?.content ?? session.content : session.content
+    if (!/^1{1,5}$/.test(content?.trim() ?? '')) return next()
+
+    const now = Date.now()
+    const active = (await listUserRules(session)).filter((row) => isActiveRule(row, now))
+    const target = latestRule(active)
+    const guildId = session.guildId || ''
+    if (!target || target.channelId !== session.channelId || (target.guildId || '') !== guildId) return next()
+
+    const result = await ctx.database.remove('plate_listener_rule', {
+      id: { $in: active.map((row) => row.id) },
+      platform: session.platform,
+      userId: session.userId,
+      channelId: session.channelId,
+      guildId,
+    })
+    if (result?.removed === 0) return next()
+    logger.info(`remove rules by reply platform=${session.platform} channel=${session.channelId} user=${session.userId}`)
+    return '收到'
+  })
+
   async function retargetUserRules(session: { platform: string, channelId?: string, guildId?: string, selfId?: string, userId?: string, qq?: { d?: { author?: { member_openid?: string } } } }, now: number) {
     if (!session.userId || !session.channelId) return { changed: false, rows: [] as PlateListenerRule[] }
     const rows = await listUserRules(session)
@@ -327,16 +361,17 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     return { changed, rows }
   }
 
-  ctx.command('监听车牌 <...keywords:text>', '在当前群开启车牌关键词监听', commandConfig)
+  ctx.command('监听车牌 <...keywords:string>', '在当前群开启车牌关键词监听', commandConfig)
     .alias('车牌监听')
     .option('time', '-t, --time <time:number> 监听时长，单位小时，默认 1，最高 5')
     .option('count', '-c <count:number> 提醒条数，默认 5，最高 30')
     .usage([
       '在当前群注册车牌关键词监听。仅群聊可用。',
-      '关键词不区分大小写，按包含关系匹配车牌号和描述。空格分隔的条件必须同时满足。',
-      '同一个条件里可用 /、\\ 或 | 分隔多个词，命中其中任意一个即可。同一次添加只能使用其中一种，混用不会添加。每个词至少 2 个字符，单独的 a 和 e 不受此限制。',
+      '关键词不区分大小写，按包含关系匹配描述。空格分隔的条件必须同时满足。',
+      `同一个条件里可用 /、\\ 或 | 分隔多个词，命中其中任意一个即可。同一次添加只能使用其中一种，混用不会添加。每个词至少 ${MIN_KEYWORD_LENGTH} 个字符，单独的 ${[...SINGLE_CHARACTER_KEYWORDS].join('、')} 不受此限制。`,
       '红黄X 和 黄红X 会自动转换为 红X/黄X，例如红黄跳、黄红跳都会变成红跳/黄跳。',
       '🐷、🐖、㊗️ 和「祝」都会自动转换为「猪」，车牌内容里的这些写法也会先转换再匹配。',
+      '🚗、🚌、🚆 等车辆表情会在关键词和车牌描述中自动转换为「车」。',
       '匹配时会先去掉 number 字段中的车牌号。描述里所有与该车牌号相同的独立数字都会去掉，避免重复车牌号触发关键词；提醒时这个车牌号只放在描述前面一次。',
       '同一条规则里的条件共用同一时效和提醒次数。想分开设置时，请分多次添加。',
       `每人最多 ${MAX_KEYWORDS_PER_USER} 个不重复关键词。完全相同的条件组合不会重复添加。`,
@@ -345,6 +380,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     ].join('\n'))
     .example('监听车牌 37w')
     .example('监听车牌 38w 猪车')
+    .example('监听车牌 猪车 跳/e')
     .example('监听车牌 红黄跳')
     .example('监听车牌 a 38w')
     .example('监听车牌 37w -t 5 -c 30')
@@ -433,10 +469,11 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     })
 
   ctx.command('取消监听 [id:number]', '取消你在当前群的车牌监听', commandConfig)
-    .alias('找到车了', '找到了', '上车了', '上了', '删除车牌监听', '取消车牌监听')
+    .alias('找到车了', '找到了', '上车了', '上了', '已上车', '已上', '删除车牌监听', '取消车牌监听')
     .usage([
       '取消你自己的车牌监听，表示已经找到车。仅群聊可用，不会影响其他成员。',
-      '也可以直接发送：找到车了、找到了、上车了、上了。',
+      '也可以直接发送：找到车了、找到了、上车了、上了、已上车、已上。',
+      '在当前提醒群发送或回复 1、11、111、1111 或 11111，可取消你在该群的有效监听。',
       '不填写编号时，取消你的全部规则，不论它们原先登记在哪个群。',
       '填写编号时，只取消对应规则，其余规则的提醒目标改为当前群。编号可通过「查看车牌监听」查询。',
     ].join('\n'))
@@ -444,6 +481,8 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     .example('上车了')
     .example('找到了')
     .example('上了')
+    .example('已上车')
+    .example('已上')
     .example('取消监听')
     .example('取消监听 3')
     .action(async ({ session }, id) => {
@@ -464,7 +503,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
           userId: session.userId,
         })
         logger.info(`remove all rules platform=${session.platform} user=${session.userId}`)
-        return '已取消你的全部车牌监听。'
+        return '收到'
       }
       const rows = await ctx.database.get('plate_listener_rule', {
         id,
