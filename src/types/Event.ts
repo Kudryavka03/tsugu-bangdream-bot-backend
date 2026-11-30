@@ -36,8 +36,8 @@ export function hasSongRanking(eventType: string): boolean {
 
 const coopFeverRule = '普通协力 | 达成条件获得 Fever';
 const eventFeverRules = new Map([
-    ['story', [coopFeverRule, '活动演出 | 自由LIVE无 Fever']],
-    ['live_try', [coopFeverRule, 'LIVE试炼 | 自由LIVE无 Fever']],
+    ['story', [coopFeverRule]],
+    ['live_try', [coopFeverRule]],
     ['mission_live', [coopFeverRule]],
     ['festival', ['团队LIVE Fes | 有 Fever']],
     ['versus', ['活动歌榜（对邦） | 无 Fever']],
@@ -181,7 +181,7 @@ export class Event {
 
     constructor(eventId: number) {
         this.eventId = eventId
-        const eventData = mainAPI['events'][eventId.toString()]
+        const eventData = mainAPI['events']?.[eventId.toString()]
         if (eventData == undefined) {
             this.isExist = false;
             return
@@ -753,7 +753,10 @@ function getActiveEventId(server: Server, time: number): number | undefined {
 export function getCurrentOrLatestEndedEventId(server: Server, time: number = Date.now()): number | undefined {
     const activeId = getActiveEventId(server, time);
     if (activeId !== undefined) return activeId;
+    return getLatestEndedEventId(server, time);
+}
 
+export function getLatestEndedEventId(server: Server, time: number = Date.now()): number | undefined {
     let latestId: number | undefined;
     let latestEndAt = -Infinity;
     for (const [id, event] of Object.entries<EventSummary>(mainAPI['events'] ?? {})) {

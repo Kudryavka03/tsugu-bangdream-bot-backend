@@ -344,12 +344,31 @@ function isValidRelationStr(_relationStr: string): boolean {
 }
 
 export function include(source: string, target: string, allowShortTitlePrefix = false) {
+  if (!target.trim()) return false;
   source = source.toLowerCase()
   return (allowShortTitlePrefix && /^[a-z]{3}$/.test(target) && source.startsWith(target))
   || source.includes(target) && (!/^[A-Za-z0-9]+$/.test(target) || target.length > 3)
   || source.split(' ').includes(target) && (!/^[A-Za-z0-9]+$/.test(target) || target.length > 1)
   || source.split('-').includes(target) && (!/^[A-Za-z0-9]+$/.test(target) || target.length > 1)
   || source == target
+}
+
+export function normalizeSearchName(name: string): string {
+  // U+02BC is used as an apostrophe in some titles, despite being classified as a letter.
+  return name.normalize('NFC').toLowerCase()
+    .replace(/[0-9#*]\uFE0F?\u20E3|\p{Emoji}\uFE0F|\u02BC|\p{Default_Ignorable_Code_Point}|[^\p{L}\p{M}\p{N}]/gu, '');
+}
+
+export function createFullNameMatcher(terms: FuzzySearchResult['_all'] = []) {
+  const names = new Set(terms.flatMap(term => typeof term === 'string' ? [normalizeSearchName(term)] : []));
+  names.delete('');
+  const matchesName = (name: string | null) => typeof name === 'string' && names.has(normalizeSearchName(name));
+  return (titles: readonly (string | null)[], nicknames?: string | readonly string[] | null): boolean =>
+    names.size > 0 && (
+      titles?.some(matchesName)
+      || (typeof nicknames === 'string' ? nicknames.split(',').some(matchesName)
+        : Array.isArray(nicknames) && nicknames.some(matchesName))
+    );
 }
 
 export function match(matches: FuzzySearchResult, target: any, numberTypeKey: string[],disableBandCharaIdLimit = false): boolean {

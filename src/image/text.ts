@@ -253,6 +253,17 @@ export function clearMeasureCache(immediately:boolean = false){
     str += ('Size of draw Text Measure Text Cache:' + dtmtc+'\n')
     return str
 }
+export function measureTextWithImagesHeight({
+    textSize = 40,
+    maxWidth,
+    lineHeight = textSize * 4 / 3,
+    content,
+    spacing = textSize / 3,
+}: TextWithImagesOptions): number {
+    const { numberOfLines } = warpTextWithImages({ textSize, maxWidth, lineHeight, content, spacing });
+    return Math.floor(Math.max(1, numberOfLines) * lineHeight);
+}
+
 // 画文字包含图片
 export function drawTextWithImages({
     textSize = 40,

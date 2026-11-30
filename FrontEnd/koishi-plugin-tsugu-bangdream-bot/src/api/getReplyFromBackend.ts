@@ -1,5 +1,6 @@
 // @ts-nocheck
 import axios from "axios";
+import type { AxiosRequestConfig } from "axios";
 import * as koishi_1 from "koishi";
 import { unpack } from 'msgpackr'
 export const getReplyFromBackendLogger = new koishi_1.Logger('tsugu-getReplyFromBackend');
@@ -76,10 +77,15 @@ export async function getReplyFromBackendOld(url, data) {
     const result = await sendPostRequest(url, data);
     return base64ToList(result);
 }
-export async function getTypedReplyFromBackend(url: string, data: unknown): Promise<BackendMessage[]> {
+export async function getTypedReplyFromBackend(
+  url: string,
+  data: unknown,
+  headers?: AxiosRequestConfig['headers'],
+): Promise<BackendMessage[]> {
   getReplyFromBackendLogger.info(url, data)
 
   const response = await axios.post<ArrayBuffer>(url, data, {
+    headers,
     responseType: 'arraybuffer',
     validateStatus: () => true,
   })
@@ -107,8 +113,9 @@ export async function getTypedReplyFromBackend(url: string, data: unknown): Prom
 export async function getReplyFromBackend(
   url: string,
   data: unknown,
+  headers?: AxiosRequestConfig['headers'],
 ): Promise<Array<string | Buffer>> {
-  const list = await getTypedReplyFromBackend(url, data)
+  const list = await getTypedReplyFromBackend(url, data, headers)
   return list.map(item => typeof item === 'string' || Buffer.isBuffer(item) ? item : item.data)
 }
 export type BackendMessage = string | Buffer | { type: 'audio'; mime: string; data: Buffer }

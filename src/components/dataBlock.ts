@@ -11,6 +11,10 @@ interface datablockOptions {
     maxWidth?: number;
 }
 
+interface VerticalDatablockOptions extends datablockOptions {
+    contentPadding?: { horizontal?: number; vertical?: number };
+}
+
 const HEADING_SIZE = 70;
 
 /** Shared guide section: rounded white body and an attached gradient heading. */
@@ -62,22 +66,24 @@ async function drawBlockSurface(
     }]);
 }
 
-/** Preserve the established +200px width, 50px padding and 70px heading slot. */
+/** Default to the established 50px content padding and 70px heading slot. */
 export async function drawDatablock({
     list, BG = true, topLeftText, opacity = 0.9,
-}: datablockOptions): Promise<Canvas> {
+    contentPadding: { horizontal = 50, vertical = 50 } = {},
+}: VerticalDatablockOptions): Promise<Canvas> {
     // Legacy callers pass null when a gacha has no section title.
     const heading = topLeftText == null ? undefined : topLeftText;
     const headingHeight = BG && heading !== undefined ? HEADING_SIZE : 0;
     const contentHeight = list.reduce((sum, image) => sum + image.height, 0);
     const maxW = list.reduce((width, image) => Math.max(width, image.width), 0);
-    const height = contentHeight + (BG ? 100 : 0) + headingHeight;
-    const canvas = new Canvas(maxW + 200, height);
+    const height = contentHeight + (BG ? vertical * 2 : 0) + headingHeight;
+    const blockWidth = maxW + horizontal * 2;
+    const canvas = new Canvas(BG ? blockWidth + 100 : maxW + 200, height);
     const ctx = canvas.getContext('2d');
-    if (BG) await drawBlockSurface(canvas, ctx, maxW + 100, height, opacity, heading);
+    if (BG) await drawBlockSurface(canvas, ctx, blockWidth, height, opacity, heading);
 
-    let y = (BG ? 50 : 0) + headingHeight;
-    const x = BG ? 100 : 0;
+    let y = (BG ? vertical : 0) + headingHeight;
+    const x = BG ? 50 + horizontal : 0;
     for (const image of list) {
         if (BG) {
             // Nested decorations must be baked onto an opaque parent body.

@@ -5,129 +5,115 @@ import { drawCardIcon } from '@/components/card';
 import { drawDegree } from '@/components/degree';
 import { Server } from '@/types/Server';
 import { Degree } from '@/types/Degree';
-import { drawText, releaseCanvas } from '@/image/text';
+import { drawText } from '@/image/text';
 import { downloadFileCache } from '@/api/downloadFileCache';
 import { Bestdoriurl } from "@/config"
-import { CutoffEventTop } from '@/types/CutoffEventTop';
+import type { CutoffEventTop } from '@/types/CutoffEventTop';
 
 interface User {
-    uid: number,
-    name: string,
-    introduction: string,
-    rank: number,
-    sid: number,
-    strained: number,
+    uid: number | string,
+    name?: string,
+    introduction?: string,
+    rank?: number,
+    sid?: number,
+    strained?: number,
     degrees: number[]
     ranking: number,
     currentPt: number
 }
 
-export async function drawPlayerRankingInList(user: User, backgroudColor: string = 'white', server: Server,w:number=800,h:number=110,cutoffEventTop?:CutoffEventTop): Promise<Canvas> {
-    var canvas = new Canvas(w, h);
-    var ctx = canvas.getContext('2d');
-    ctx.fillStyle = backgroudColor;
-    ctx.fillRect(0, 0, w, h);
+interface RankingRowOptions {
+    signature?: string;
+    scale?: number;
+    hideUserId?: boolean;
+}
 
-    function removeBraces(text: string): string {
-        var newText = text.replace(/\[[^\]]*\]/g, "");
-        return newText;
+function removeBraces(text?: string | null): string {
+    return (text ?? '').replace(/\[[^\]]*\]/g, '');
+}
+
+export async function drawPlayerRankingInList(
+    user: User,
+    backgroundColor = 'white',
+    server: Server,
+    w = 800,
+    h = 110,
+    cutoffEventTop?: CutoffEventTop,
+    options?: RankingRowOptions,
+): Promise<Canvas> {
+    if (user.ranking == undefined) return;
+
+    async function loadAsset<T>(draw: () => Promise<T>): Promise<T | undefined> {
+        try {
+            return await draw();
+        } catch (error) {
+            if (!options) throw error;
+        }
     }
 
-    //排名
-    var rankingImage;
-    if (user.ranking == undefined) {
-        return;
-    }
-    var rankImageBuffer = null
-    if (user.ranking > 0 && user.ranking <= 3) {
-        rankImageBuffer = downloadFileCache(`${Bestdoriurl}/res/image/${Server[server]}_${user.ranking}.png`)
-        //rankImageBufferPromise.push(downloadFileCache(`${Bestdoriurl}/res/image/${Server[server]}_${user.ranking}.png`))
-        //rankingImage = await loadImage(rankImageBuffer);
-        ///ctx.drawImage(rankingImage, 12, 45, 45, 21);
-    }
-    else {
-        rankingImage = await drawText({
-            text: '#' + user.ranking.toString(),
-            textSize: 21,
-            maxWidth: 100
+    const badgeImage = user.ranking > 0 && user.ranking <= 3
+        ? loadAsset(async () => loadImage(await downloadFileCache(
+            `${Bestdoriurl}/res/image/${Server[server]}_${user.ranking}.png`, !options,
+        )))
+        : undefined;
+    const headShotImage = user.sid == null ? undefined : loadAsset(async () => {
+        const card = new Card(user.sid);
+        if (options && !card.isExist) return undefined;
+        return drawCardIcon({
+            card,
+            trainingStatus: options ? Boolean(user.strained) : user.strained != 0,
+            cardIdVisible: false,
+            skillTypeVisible: false,
+            cardTypeVisible: false,
+            server: options ? server : undefined,
         });
-        ctx.drawImage(rankingImage, 12, 45);
-  
+    });
+    const degreeImages = user.degrees.map(id => loadAsset(async () => {
+        const degree = new Degree(id);
+        if (options && !degree.isExist) return undefined;
+        return drawDegree(degree, server);
+    }));
+    const [badge, headShot, degrees] = await Promise.all([badgeImage, headShotImage, Promise.all(degreeImages)]);
+
+    const detailsWidth = options ? 210 : 150;
+    const profileWidth = options ? Math.max(1, Math.min(450, w - 210 - detailsWidth - 25)) : 450;
+    const scale = options?.scale ?? 1;
+    const introduction = options?.signature ?? removeBraces(user.introduction);
+    const introductionImage = introduction && drawText({ text: introduction, textSize: 20 * scale, maxWidth: profileWidth * scale });
+    const rowHeight = options && introductionImage ? Math.max(h * scale, 83 * scale + introductionImage.height) : h * scale;
+    const canvas = new Canvas(Math.round(w * scale), Math.ceil(rowHeight));
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = backgroundColor;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (scale !== 1) ctx.scale(scale, scale);
+
+    function drawLabel(text: string, x: number, y: number, textSize: number, maxWidth: number, rightAlign = false) {
+        const maxPixelWidth = maxWidth * scale;
+        const image = drawText({ text, textSize: textSize * scale, maxWidth: maxPixelWidth, forceSingleLine: Boolean(options) });
+        const pixelWidth = options ? Math.min(maxPixelWidth, image.width) : image.width;
+        const width = pixelWidth / scale;
+        const left = rightAlign ? x - width : x;
+        if (scale === 1 && pixelWidth === image.width) ctx.drawImage(image, left, y);
+        else ctx.drawImage(image, left, y, width, image.height / scale);
     }
 
-    //头像
-    var headShotImage = drawCardIcon({
-        card: new Card(user.sid),
-        trainingStatus: user.strained == 0 ? false : true,
-        cardIdVisible: false,
-        skillTypeVisible: false,
-        cardTypeVisible: false
+    if (badge) ctx.drawImage(badge, 12, 45, 45, 21);
+    else drawLabel(`#${user.ranking}`, 12, 45, 21, options ? 68 : 100);
+    if (headShot) ctx.drawImage(headShot, 85, 10, 90, 90);
+    const name = removeBraces(user.name);
+    if (name) drawLabel(name, 210, 10, 23, profileWidth);
+    degrees.filter(Boolean).forEach((degree, i) => {
+        ctx.drawImage(degree, 210 + (degree.width / 2 + 10) * i, 46, degree.width / 2, degree.height / 2);
     });
-
-
-    //玩家昵称
-    var playerNameImage = await drawText({
-        text: removeBraces(user.name),
-        textSize: 23,
-        maxWidth: 450
-    });
-
-    var degreeImagePromise = []
-    //牌子
-    for (let i = 0; i < user.degrees.length; i++) {
-        //var degreeImage = await drawDegree(new Degree(user.degrees[i]), server);
-        degreeImagePromise.push(drawDegree(new Degree(user.degrees[i]), server))
-
-    }
-    var degreeImageResultAsync = Promise.all(degreeImagePromise)
-
-    if (rankImageBuffer != null) ctx.drawImage(await loadImage(await rankImageBuffer), 12, 45, 45, 21);
-    ctx.drawImage(await headShotImage, 85, 10, 90, 90);
-    ctx.drawImage(playerNameImage, 210, 10);
-
-    var degreeImageResult = await degreeImageResultAsync
-    for (let i = 0; i < user.degrees.length; i++) {
-        //var degreeImage = await drawDegree(new Degree(user.degrees[i]), server);
-        //degreeImagePromise.push(drawDegree(new Degree(user.degrees[i]), server))
-        var degreeImage = degreeImageResult[i]
-        ctx.drawImage(degreeImage, 210 + (degreeImage.width / 2 + 10) * i, 46, degreeImage.width / 2, degreeImage.height / 2);
+    if (introductionImage) {
+        if (scale === 1) ctx.drawImage(introductionImage, 210, 75);
+        else ctx.drawImage(introductionImage, 210, 75, introductionImage.width / scale, introductionImage.height / scale);
     }
 
-    // ctx.drawImage(degreeImage, 210 + (degreeImage.width / 2 + 10) * i, 46, degreeImage.width / 2, degreeImage.height / 2);
-    //简介
-    var playerIntroductionImage = await drawText({
-        text: removeBraces(user.introduction),
-        textSize: 20,
-        maxWidth: 450
-    });
-    ctx.drawImage(playerIntroductionImage, 210, 75);
-
-    //等级
-    var playerRankImage = await drawText({
-        text: '等级 ' + user.rank.toString(),
-        textSize: 23,
-        maxWidth: 150
-    });
-    ctx.drawImage(playerRankImage, w-10 - playerRankImage.width, 10);
-
-    //id
-    var idImage = await drawText({
-        text: '#' + user.uid,
-        textSize: 20,
-        maxWidth: 150
-    });
-    ctx.drawImage(idImage, w-10 - idImage.width, 45);
-
-
-    //pt
-    var ptImage = await drawText({
-        text: cutoffEventTop?user.currentPt.toString() + '分' + ` (${cutoffEventTop.getUserAvgScoreById(user.uid)})`:user.currentPt.toString() + '分',
-        textSize: 23,
-        maxWidth: 250
-    });
-    
-    ctx.drawImage(ptImage, w-10- ptImage.width, 70);
-
+    if (user.rank != null) drawLabel(`等级 ${user.rank}`, w - 10, 10, 23, detailsWidth, true);
+    if (!options?.hideUserId) drawLabel(`#${user.uid}`, w - 10, 45, 20, detailsWidth, true);
+    const average = cutoffEventTop && typeof user.uid === 'number' ? ` (${cutoffEventTop.getUserAvgScoreById(user.uid)})` : '';
+    drawLabel(`${user.currentPt}分${average}`, w - 10, 70, 23, options ? detailsWidth : 250, true);
 
     return canvas;
 }

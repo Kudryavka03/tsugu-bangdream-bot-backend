@@ -17,6 +17,7 @@ tsconfig.tsbuildinfo
 *.njsproj
 *.sln
 cache/*
+/data/event-settlements/
 logs/*
 undefined/
 undefined/
@@ -36,6 +37,7 @@ ConfigRepo/
 FrontEnd/koishi-plugin-tsugu-bangdream-bot/koishi-plugin-tsugu-bangdream-bot*
 tests/*
 !/tests/event-score-leader.test.js
+!/tests/event-settlement.test.js
 !/tests/event-team-power.test.js
 !/tests/search-player-rank.test.js
 !/tests/song-chart-query.test.js
@@ -44,3 +46,4 @@ tests/event-score-leader.test.js
 tests/event-team-power.test.js
 tests/search-player-rank.test.js
 tests/song-chart-query.test.js
+tests/event-settlement.test.js

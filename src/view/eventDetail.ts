@@ -10,6 +10,7 @@ import { Image, Canvas } from 'skia-canvas'
 import { drawBannerImageCanvas } from '@/components/dataBlock/utils'
 import { drawTimeInList } from '@/components/list/time';
 import { drawText } from '@/image/text';
+import { GUIDE_THEME } from '@/image/theme';
 import { drawAttributeInList } from '@/components/list/attribute'
 import { drawCharacterInList } from '@/components/list/character'
 import { statConfig } from '@/components/list/stat'
@@ -505,9 +506,10 @@ async function drawEventTeamBlocks(event: Event, server: Server, leaders: EventS
         server,
     })
     const teamSummary = drawList({ text: `总综合（满破＋角色养成＋满级区域道具） ${team.totalPower}`, textSize: 30 })
+    const teamNote = drawList({ text: '*非真实计算，请以实际为准', textSize: 26, color: GUIDE_THEME.muted })
     const topTeam = await drawDatablock({
         topLeftText: `活动期间推荐协力队伍（${serverName}）`,
-        list: [teamSummary, line, teamCards]
+        list: [teamSummary, line, teamCards, teamNote]
     })
     return { recommendations, topTeam }
 }

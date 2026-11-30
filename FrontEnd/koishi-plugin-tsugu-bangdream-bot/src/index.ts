@@ -38,6 +38,8 @@ import * as fuzzySearch_1 from "./api/fuzzySearch";
 import * as topRateDetail_1 from "./commands/topRateDetail";
 import { joinActivityTimeRangeArgs, resolveActivityTimeWindow, splitActivityTimeRange } from './commands/topRateWindow';
 import { registerMonthlyRankingCommands } from "./registerMonthlyRankingCommands";
+import { registerEventSettlementCommands } from "./commands/eventSettlement";
+import { plateListenerConfigSchema, registerPlateListener } from "./plateListener";
 
 const songDiffAliases = ['songsdiffs', 'songsdiff', 'songdiffs', 'musicdiff'];
 const scatterAliases = ['查分数图', '散点图', '分数图'];
@@ -70,11 +72,17 @@ export interface Config {
     compress: boolean;
     bandoriStationToken: string;
     backendUrl: string;
+    eventSettlementToken?: string;
+    eventSettlementGroupTitles?: Record<string, string>;
     RemoteDBSwitch: boolean;
     RemoteDBUrl: string;
     noSpace: boolean;
     reply: boolean;
     at: boolean;
+    plateListenerHost: string;
+    plateListenerPort: number;
+    plateListenerPath: string;
+    plateListenerToken?: string;
 }
 
 export const name = 'tsugu-bangdream-bot';
@@ -88,6 +96,8 @@ export const Config = koishi_1.Schema.intersect([
         at: koishi_1.Schema.boolean().default(false).description('消息是否@用户'),
         noSpace: koishi_1.Schema.boolean().default(false).description('是否启用无需空格触发大部分指令, 启用这将方便一些用户使用习惯, 但会增加bot误判概率, 仍然建议使用空格'),
         backendUrl: koishi_1.Schema.string().required(false).default('http://tsugubot.com:8080').description('后端服务器地址, 用于处理指令。如果有自建服务器, 可以改成自建服务器地址。默认为Tsugu公共后端服务器。如果你在本机部署后端, 请写 "http://127.0.0.1:3000"'),
+        eventSettlementToken: koishi_1.Schema.string().role('secret').description('结榜图接口令牌。后端配置 EVENT_SETTLEMENT_TOKEN 时填写同一个值'),
+        eventSettlementGroupTitles: koishi_1.Schema.dict(koishi_1.Schema.string()).default({}).description('结榜图自定义群标题。键为平台:群组ID，值为图上显示的完整标题'),
         RemoteDBSwitch: koishi_1.Schema.boolean().default(false).description('是否使用独立后端的数据库。启用后, 所有用户数据与车牌数据将使用远程数据库而不是koishi数据库'),
     }).description('Tsugu BangDream Bot 配置'),
     koishi_1.Schema.union([
@@ -97,8 +107,10 @@ export const Config = koishi_1.Schema.intersect([
         }),
         koishi_1.Schema.object({}),
     ]),
+    plateListenerConfigSchema,
 ]);
 export function apply(ctx: Context, config: Config) {
+    registerPlateListener(ctx, config, cmdConfig);
     // 扩展 user 表存储玩家绑定数据
     ctx.model.extend('user', {
         'tsugu.userId': 'string',
@@ -165,6 +177,7 @@ export function apply(ctx: Context, config: Config) {
             keywords.push('控分助手', '控分');
             keywords.push(...cutoffCacheKeywords);
             keywords.push(...songDiffAliases, 'songdiff', '查散点图', ...scatterAliases, '前十车速', '分速表', '分速图');
+            keywords.unshift('取消全群车牌监听', '取消车牌监听', '删除车牌监听', '车牌监听列表', '查看车牌监听', '监听车牌', '车牌监听', '找到车了', '上车了', '取消监听', '找到了', '上了');
             const tierKeywords = ['前十', '十线', '百线', '千','K', 'k', '二千', '2k', '2K', '三千', '3k', '3K', '4k',  '四千', '4K', '2000', '1000', '3000', '4000', '5000', '5k', '5K', '万线', '10000线', 'w线','W线'];
             
             // 检查会话内容是否以列表中的任何一个词语开头
@@ -1176,6 +1189,7 @@ export function apply(ctx: Context, config: Config) {
         return ((0, utils_1.paresMessageList)(list));
     });
     registerMonthlyRankingCommands(ctx, config, observeUserTsugu, cmdConfig);
+    registerEventSettlementCommands(ctx, config, observeUserTsugu, cmdConfig);
     /*
   ctx.on('command/before-execute', (argv) => {
     const { command, session } = argv;
@@ -1200,15 +1214,13 @@ export function apply(ctx: Context, config: Config) {
   */
     // 为bot添加回复/at功能
     ctx.before('send', (session, options) => {
-        if (config.at) {
-            if (session.elements.length > 0) {
-                session.elements.unshift((0, koishi_1.h)('at', { id: options.session.event.user.id }));
-            }
+        const event = options?.session?.event;
+        if (!event || !session.elements?.length) return;
+        if (config.at && event.user?.id) {
+            session.elements.unshift((0, koishi_1.h)('at', { id: event.user.id }));
         }
-        if (config.reply) {
-            if (session.elements.length > 0) {
-                session.elements.unshift((0, koishi_1.h)('quote', { id: options.session.event.message.id }));
-            }
+        if (config.reply && event.message?.id) {
+            session.elements.unshift((0, koishi_1.h)('quote', { id: event.message.id }));
         }
     });
 }

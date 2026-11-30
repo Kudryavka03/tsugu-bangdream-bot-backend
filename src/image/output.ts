@@ -10,6 +10,7 @@ interface outputFinalOptions {
     text?: string;
     BGimage?: Image | Canvas;
     compress?: boolean;
+    releaseCanvasAfterEncode?: boolean;
     usePureBG?: boolean;
     useNoneBG?: boolean;
     backgroundStyle?: BackgroundStyle;
@@ -109,6 +110,7 @@ export var outputFinalBuffer = async function ({
     text,
     BGimage,
     compress = true,
+    releaseCanvasAfterEncode = false,
     usePureBG = false,
     useNoneBG = false,
     backgroundStyle = DEFAULT_BACKGROUND_STYLE,
@@ -125,16 +127,19 @@ export var outputFinalBuffer = async function ({
     })
     var tempBuffer: Buffer
     let qualityValue: number | undefined
-    if (compress != undefined && compress) {
-        var size = (tempcanv.height * tempcanv.width)
-        qualityValue = 0.8
-        //console.log(size)
-        if (size >= 6000000) qualityValue = 0.7
-        if (size >=70000000) qualityValue = 0.6
-        tempBuffer = await tempcanv.toBuffer('jpeg', { quality:qualityValue,downsample:(size >= 6000000)?true:false })
-    }
-    else {
-        tempBuffer = await tempcanv.toBuffer('png')
+    try {
+        if (compress != undefined && compress) {
+            var size = (tempcanv.height * tempcanv.width)
+            qualityValue = 0.8
+            if (size >= 6000000) qualityValue = 0.7
+            if (size >=70000000) qualityValue = 0.6
+            tempBuffer = await tempcanv.toBuffer('jpeg', { quality:qualityValue,downsample:(size >= 6000000)?true:false })
+        }
+        else {
+            tempBuffer = await tempcanv.toBuffer('png')
+        }
+    } finally {
+        if (releaseCanvasAfterEncode) tempcanv.width = 1;
     }
     /*
     logger('imageOutput', JSON.stringify({

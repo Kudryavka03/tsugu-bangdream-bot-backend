@@ -1,7 +1,7 @@
 import { isInteger, parseSearchDate } from '@/routers/utils';
 import { fuzzySearch, FuzzySearchResult, isFuzzySearchResult } from '@/fuzzySearch';
 import { drawEventDetail } from '@/view/eventDetail';
-import { drawEventList } from '@/view/eventList';
+import { drawEventList, matchEventList } from '@/view/eventList';
 import { isServer, Server } from '@/types/Server';
 import { listToBase64 } from '@/routers/utils';
 import { isServerList } from '@/types/Server';
@@ -9,24 +9,12 @@ import express from 'express';
 import { body } from 'express-validator';
 import { middleware } from '@/routers/middleware';
 import { Request, Response } from 'express';
-import { piscina } from '@/WorkerPool';
-import { parentPort, threadId,isMainThread  } from'worker_threads';
 import { getCurrentEvent, getEventIdBySchedule, getEventListByTimeRange } from '@/types/Event';
 import { SongMetaSkill } from '@/types/Song';
 import { isSongMetaSkill } from '@/types/SongQueryMeta';
 import { globalDefaultServer } from '@/config';
 import { getRequireCommand, getRequireOffset, hasCurrentEventReference, requireStatus, resolveCurrentEventReferences } from './eventSearchInput';
-
-if (!isMainThread && parentPort) {
-    console.log = (...args) => {
-      parentPort!.postMessage({
-        type: 'log',
-        threadId,
-        args
-      });
-    };
-  }
-
+import { runForegroundQuery } from '@/view/queryListPriority';
 
 const router = express.Router();
 
@@ -67,7 +55,7 @@ export async function commandEvent(displayedServerList: Server[], input: string 
         const eventId = getEventIdBySchedule(mainServer);
         if (eventId === undefined) return ['该服务器暂无可查询的下一期活动'];
         const servers = [mainServer, ...displayedServerList.filter(server => server !== mainServer)];
-        return await drawEventDetail(eventId, servers, useEasyBG, compress, mainServer, feverSkill);
+        return runForegroundQuery(() => drawEventDetail(eventId, servers, useEasyBG, compress, mainServer, feverSkill));
     }
 
     let fuzzySearchResult: FuzzySearchResult
@@ -75,7 +63,8 @@ export async function commandEvent(displayedServerList: Server[], input: string 
     if (typeof input === 'string') {
         const command = getRequireCommand(input);
         const offset = getRequireOffset(input);
-        if (command !== null || offset !== null) {
+        // 状态关键词也可能出现在正式活动名中，例如「最后一棒」。
+        if (offset !== null || (command !== null && matchEventList({ _all: [input] }, displayedServerList, true).length === 0)) {
             const eventOffset = offset ?? (command === requireStatus.prev ? -1 : command === requireStatus.next ? 1 : 0);
             let eventId = eventOffset === 0 ? getCurrentEvent(mainServer)?.eventId : getEventIdBySchedule(mainServer, eventOffset);
             let detailServer = mainServer;
@@ -87,7 +76,7 @@ export async function commandEvent(displayedServerList: Server[], input: string 
             }
             if (eventId === undefined) return [eventOffset === 0 ? '错误: 该服务器没有已开始的活动' : '错误: 活动不存在'];
             const servers = [detailServer, ...displayedServerList.filter(server => server !== detailServer)];
-            return await drawEventDetail(eventId, servers, useEasyBG, compress, detailServer, feverSkill);
+            return runForegroundQuery(() => drawEventDetail(eventId, servers, useEasyBG, compress, detailServer, feverSkill));
         }
         input = resolveCurrentEventReferences(input);
         const referencesCurrentEvent = hasCurrentEventReference(input);
@@ -102,26 +91,14 @@ export async function commandEvent(displayedServerList: Server[], input: string 
             if (tempEventList.length == 0) {
                 return ['没有搜索到符合条件的活动'];
             }
-            var result = await drawEventList({ eventId: tempEventList.map((event) => event.eventId) }, displayedServerList, compress, undefined, mainServer, feverSkill);
-            if (result == null){    // 意味着查询数量过大要使用worker来进行处理，否则阻塞主线程
-                result = (await piscina.drawList.run({
-                    matches: { eventId: tempEventList.map((event) => event.eventId) },
-                    displayedServerList,
-                    mainServer,
-                    compress,
-                    feverSkill,
-                    mainAPI:{}
-                },{name:'drawEventList'})).map(toBuffer)
-                return result
-            }else{
-                return result
-            }
+            return drawEventList({ eventId: tempEventList.map(event => event.eventId) }, displayedServerList, compress, undefined, mainServer, feverSkill, true);
         }
         if (isInteger(input)) {
             const servers = referencesCurrentEvent
                 ? [mainServer, ...displayedServerList.filter(server => server !== mainServer)]
                 : displayedServerList;
-            return await drawEventDetail(parseInt(input), servers, useEasyBG, compress, mainServer, feverSkill);
+            const eventId = parseInt(input);
+            return runForegroundQuery(() => drawEventDetail(eventId, servers, useEasyBG, compress, mainServer, feverSkill));
         }
         fuzzySearchResult = fuzzySearch(input, 'event');
     } else {
@@ -142,25 +119,6 @@ export async function commandEvent(displayedServerList: Server[], input: string 
     if (Object.keys(fuzzySearchResult).length == 0) {
         return ['错误: 没有有效的关键词']
     }
-    var result = await drawEventList(fuzzySearchResult,displayedServerList,compress,undefined,mainServer,feverSkill)
-    if (result == null){    // 意味着查询数量过大要使用worker来进行处理，否则阻塞主线程
-        result = (await piscina.drawList.run({
-            matches: fuzzySearchResult,
-            displayedServerList,
-            mainServer,
-            compress,
-            feverSkill,
-            mainAPI:null
-        },{name:'drawEventList'})).map(toBuffer)
-    }
-
-    return result
-
-}
-function toBuffer(x: any): Buffer | string {
-    if (x instanceof Uint8Array && !(x instanceof Buffer)) {
-        return Buffer.from(x);
-    }
-    return x; // string 或已是 Buffer
+    return drawEventList(fuzzySearchResult, displayedServerList, compress, undefined, mainServer, feverSkill, true);
 }
 export { router as searchEventRouter }

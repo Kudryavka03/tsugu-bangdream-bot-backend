@@ -57,6 +57,7 @@ export async function getMaxEventTeamPower(cards: readonly Card[], server: Serve
         }
     }))
 
+    const mixedBand = new Set(cards.map(card => card.bandId)).size > 1
     const itemData: Record<number, AreaItemPowerData> = mainAPI['areaItems'] ?? {}
     let totalAreaBonus = 0
     for (const slot of areaItemSlots) {
@@ -66,16 +67,18 @@ export async function getMaxEventTeamPower(cards: readonly Card[], server: Serve
             const level = item?.level[server]
             if (!level) continue
 
+            const coveredCards = rankedCards.filter(({ card }) =>
+                item.targetAttributes.includes(card.attribute) && item.targetBandIds.includes(card.bandId)
+            )
+            if (mixedBand && coveredCards.length !== rankedCards.length) continue
+
             // Work in hundredths of a percentage point and floor only the final total.
             const rate = {
                 performance: Math.round(Number(item.performance[level]?.[server] ?? 0) * 100),
                 technique: Math.round(Number(item.technique[level]?.[server] ?? 0) * 100),
                 visual: Math.round(Number(item.visual[level]?.[server] ?? 0) * 100)
             }
-            const bonus = rankedCards.reduce((sum, { card, stat }) => {
-                if (!item.targetAttributes.includes(card.attribute) || !item.targetBandIds.includes(card.bandId)) return sum
-                return sum + statSum(mulStat(stat, rate))
-            }, 0)
+            const bonus = coveredCards.reduce((sum, { stat }) => sum + statSum(mulStat(stat, rate)), 0)
             bestBonus = Math.max(bestBonus, bonus)
         }
         totalAreaBonus += bestBonus

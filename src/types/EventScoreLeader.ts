@@ -1,4 +1,4 @@
-import { Card, statSum } from '@/types/Card'
+import { Card, Stat, statSum } from '@/types/Card'
 import type { Event } from '@/types/Event'
 import { getMaxEventTeamPower } from '@/types/EventTeamPower'
 import mainAPI, { eventCharacterParameterBonusFix } from '@/types/_Main'
@@ -28,6 +28,7 @@ export interface EventTopTeam {
 interface CardSummary {
     characterId: number | string
     attribute: Card['attribute']
+    rarity: number
     releasedAt: (number | string | null)[]
     skillId: number
 }
@@ -53,7 +54,7 @@ function parseTimestamp(value: number | string | null | undefined): number | und
     return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : undefined
 }
 
-function getFixedCardIds(event: Event, server: Server, startAt: number, endAt: number, eligibleCards: Map<number, CardSummary>): Set<number> {
+function getFeaturedCardIds(event: Event, server: Server, startAt: number, endAt: number, eligibleCards: Map<number, CardSummary>): Set<number> {
     const members: Event['members'] = event.members?.length ? event.members : mainAPI['events']?.[event.eventId]?.members
     if (members?.length) return new Set(members.map(member => Number(member.situationId)))
 
@@ -111,6 +112,12 @@ function matchesUniformTeam(card: CardSummary, activation: ScoreSkillActivation)
         && (attribute == null || card.attribute === attribute.toLowerCase())
 }
 
+function getSpecializedPower(stat: Stat, specialization: Partial<Stat>): number {
+    return stat.performance * (specialization.performance ?? 0)
+        + stat.technique * (specialization.technique ?? 0)
+        + stat.visual * (specialization.visual ?? 0)
+}
+
 function getEventRoster(event: Event, server: Server) {
     const summary = mainAPI['events']?.[event.eventId]
     // Event details can remain cached after the regional schedule has changed.
@@ -128,15 +135,31 @@ function getEventRoster(event: Event, server: Server) {
         }
     }
 
-    const fixedCardIds = getFixedCardIds(event, server, startAt, endAt, eligibleCards)
-    const fixedCharacters = new Set([...fixedCardIds].flatMap(id => {
+    const featuredCardIds = getFeaturedCardIds(event, server, startAt, endAt, eligibleCards)
+    const fixedCardIds = new Set<number>()
+    const fixedCharacters = new Set<number>()
+    const featuredCharacters = new Set<number>()
+    for (const id of featuredCardIds) {
         const card = eligibleCards.get(id)
-        return card ? [Number(card.characterId)] : []
-    }))
-    const rosterEntries = [...eligibleCards].filter(([id, card]) =>
-        fixedCardIds.has(id) || (fixedCharacters.size < eventTeamSize && !fixedCharacters.has(Number(card.characterId)))
-    )
-    return { summary, attributes, characters, fixedCardIds, fixedCharacters, rosterEntries }
+        if (!card) continue
+        const characterId = Number(card.characterId)
+        featuredCharacters.add(characterId)
+        // Team Live Fes can use another card for a featured four-star character.
+        if (event.eventType === 'festival' && card.rarity === 4) continue
+        fixedCardIds.add(id)
+        fixedCharacters.add(characterId)
+    }
+    const rosterEntries = [...eligibleCards].filter(([id, card]) => {
+        const characterId = Number(card.characterId)
+        return fixedCardIds.has(id) || (!fixedCharacters.has(characterId)
+            && (featuredCharacters.has(characterId) || featuredCharacters.size < eventTeamSize))
+    })
+    const specialization: Partial<Stat> = {
+        ...eventCharacterParameterBonusFix?.[event.eventId],
+        ...summary?.eventCharacterParameterBonus,
+        ...event.eventCharacterParameterBonus
+    }
+    return { summary, attributes, characters, fixedCardIds, featuredCharacters, rosterEntries, specialization }
 }
 
 function getTeammateOptions(roster: EventRoster, leader: Card, condition?: ScoreSkillActivation) {
@@ -148,19 +171,14 @@ function getTeammateOptions(roster: EventRoster, leader: Card, condition?: Score
     const characters = new Set(options.map(([, card]) => Number(card.characterId)))
     if (characters.size < eventTeamSize - 1) return undefined
     // A pool with more than five featured characters must choose five of them.
-    if (roster.fixedCharacters.size <= eventTeamSize && [...roster.fixedCharacters].some(id => id !== leaderCharacter && !characters.has(id))) {
+    if (roster.featuredCharacters.size <= eventTeamSize && [...roster.featuredCharacters].some(id => id !== leaderCharacter && !characters.has(id))) {
         return undefined
     }
     return options
 }
 
 async function rankEventLeaders(event: Event, eventRoster: EventRoster): Promise<EventScoreLeader[]> {
-    const { summary, attributes, characters, rosterEntries } = eventRoster
-    const specialization = {
-        ...eventCharacterParameterBonusFix?.[event.eventId],
-        ...summary?.eventCharacterParameterBonus,
-        ...event.eventCharacterParameterBonus
-    }
+    const { summary, attributes, characters, rosterEntries, specialization } = eventRoster
     const combinedBonus = Number(event.eventAttributeAndCharacterBonus?.parameterPercent ?? summary?.eventAttributeAndCharacterBonus?.parameterPercent ?? 0)
     const candidates = await Promise.all(rosterEntries.map(async ([id, cardSummary]) => {
         const characterId = Number(cardSummary.characterId)
@@ -173,9 +191,7 @@ async function rankEventLeaders(event: Event, eventRoster: EventRoster): Promise
         const stat = await card.calcStat()
         const totalPower = statSum(stat)
         const generalBonus = Number(attributes.get(cardSummary.attribute)) + Number(characters.get(characterId)) + combinedBonus
-        const specializedPower = stat.performance * (specialization.performance ?? 0)
-            + stat.technique * (specialization.technique ?? 0)
-            + stat.visual * (specialization.visual ?? 0)
+        const specializedPower = getSpecializedPower(stat, specialization)
         const eventPower = (totalPower * (100 + generalBonus) + specializedPower) / 100
         return { card, scoreUp: skill.scoreUp, duration: skill.duration, totalPower, eventPower }
     }))
@@ -215,7 +231,7 @@ export async function getEventTopTeam(event: Event, server: Server, leader?: Eve
     const roster = getEventRoster(event, server)
     if (!roster) return undefined
 
-    const { fixedCardIds, rosterEntries } = roster
+    const { fixedCardIds, featuredCharacters, rosterEntries, specialization } = roster
     const candidate = leader && rosterEntries.some(([id]) => id === leader.card.cardId)
         ? leader
         : (await rankEventLeaders(event, roster))[0]
@@ -229,20 +245,24 @@ export async function getEventTopTeam(event: Event, server: Server, leader?: Eve
     if (!teammates) return undefined
     const rankedMembers = await Promise.all(teammates.map(async ([id]) => {
         const card = new Card(id)
-        return { card, totalPower: statSum(await card.calcStat()) }
+        const stat = await card.calcStat()
+        const fixed = fixedCardIds.has(id)
+        const featured = featuredCharacters.has(Number(card.characterId))
+        const fes = card.rarity === 5 && (card.type === 'dreamfes' || card.type === 'kirafes')
+        // Within a featured character's slot or the Fes tier, compare total power.
+        const specializedPower = featured || fes ? 0 : getSpecializedPower(stat, specialization)
+        return { card, totalPower: statSum(stat), fixed, featured, fes, specializedPower }
     }))
-    rankedMembers.sort((a, b) => b.totalPower - a.totalPower || a.card.cardId - b.card.cardId)
+    rankedMembers.sort((a, b) => Number(b.fixed) - Number(a.fixed)
+        || Number(b.featured) - Number(a.featured)
+        || Number(b.fes) - Number(a.fes)
+        || b.specializedPower - a.specializedPower || b.totalPower - a.totalPower || a.card.cardId - b.card.cardId)
 
     const members = new Map<number, EventTopTeamMember>([[leaderCharacter, selectedLeader]])
-    for (const member of rankedMembers) {
+    for (const { card, totalPower } of rankedMembers) {
         if (members.size === eventTeamSize) break
-        const character = Number(member.card.characterId)
-        if (fixedCardIds.has(member.card.cardId) && !members.has(character)) members.set(character, member)
-    }
-    for (const member of rankedMembers) {
-        if (members.size === eventTeamSize) break
-        const character = Number(member.card.characterId)
-        if (!members.has(character)) members.set(character, member)
+        const character = Number(card.characterId)
+        if (!members.has(character)) members.set(character, { card, totalPower })
     }
     const teamMembers = [...members.values()]
     const totalPower = await getMaxEventTeamPower(teamMembers.map(member => member.card), server)

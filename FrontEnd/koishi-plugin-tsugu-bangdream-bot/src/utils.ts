@@ -18,7 +18,8 @@ export function paresMessageList(list) {
             messageList.push(koishi_1.h.audio(message.data, message.mime || 'audio/mpeg'));
         }
         else if (message instanceof Buffer) {
-            messageList.push(koishi_1.h.image(message, 'image/png'));
+            const mime = message[0] === 0xff && message[1] === 0xd8 && message[2] === 0xff ? 'image/jpeg' : 'image/png';
+            messageList.push(koishi_1.h.image(message, mime));
         }
     }
     return messageList;

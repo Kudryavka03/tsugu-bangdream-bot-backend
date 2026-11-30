@@ -29,6 +29,37 @@ interface EventListLayoutOptions {
     minimumOutputWidth?: number;
 }
 
+export function getEventListPageRanges(
+    rowHeights: readonly number[],
+    { rowGap = 30, maxHeight = 7000, maxColumns = 7 }: Pick<EventListLayoutOptions, 'rowGap' | 'maxHeight' | 'maxColumns'> = {},
+): { start: number; end: number }[] {
+    const columnLimit = Math.max(1, Math.floor(maxColumns));
+    const ranges: { start: number; end: number }[] = [];
+    let pageStart = 0;
+
+    while (pageStart < rowHeights.length) {
+        // Keep the largest contiguous group that fits. An oversized row stays intact on its own page.
+        let pageEnd = pageStart;
+        for (let column = 0; column < columnLimit && pageEnd < rowHeights.length; column++) {
+            let height = 0;
+            const columnStart = pageEnd;
+            while (pageEnd < rowHeights.length) {
+                const rowHeight = rowHeights[pageEnd];
+                const nextHeight = height + (pageEnd > columnStart ? rowGap : 0) + rowHeight;
+                if (nextHeight > maxHeight && pageEnd > columnStart) break;
+                if (rowHeight > maxHeight && pageEnd > pageStart) break;
+                height = nextHeight;
+                pageEnd++;
+                if (height > maxHeight) break;
+            }
+            if (rowHeights[pageStart] > maxHeight || pageEnd === columnStart) break;
+        }
+        ranges.push({ start: pageStart, end: pageEnd });
+        pageStart = pageEnd;
+    }
+    return ranges;
+}
+
 /**
  * Pack contiguous activities using their measured dimensions. For each column
  * count, find the smallest possible maximum height, then also consider taller
@@ -47,26 +78,9 @@ export function planEventListLayout(
     if (blocks.length === 0) return [];
     const columnLimit = Math.max(1, Math.floor(maxColumns));
     const pages: EventListPage[] = [];
-    let pageStart = 0;
+    const ranges = getEventListPageRanges(blocks.map(block => block.height), { rowGap, maxHeight, maxColumns });
 
-    while (pageStart < blocks.length) {
-        // A greedy pass finds the largest contiguous page that fits the height
-        // and column limits. An oversized activity stays intact on its own page.
-        let pageEnd = pageStart;
-        for (let column = 0; column < columnLimit && pageEnd < blocks.length; column++) {
-            let height = 0;
-            const columnStart = pageEnd;
-            while (pageEnd < blocks.length) {
-                const nextHeight = height + (pageEnd > columnStart ? rowGap : 0) + blocks[pageEnd].height;
-                if (nextHeight > maxHeight && pageEnd > columnStart) break;
-                if (blocks[pageEnd].height > maxHeight && pageEnd > pageStart) break;
-                height = nextHeight;
-                pageEnd++;
-                if (height > maxHeight) break;
-            }
-            if (blocks[pageStart].height > maxHeight || pageEnd === columnStart) break;
-        }
-
+    for (const { start: pageStart, end: pageEnd } of ranges) {
         const pageBlocks = blocks.slice(pageStart, pageEnd);
         const count = pageBlocks.length;
         const prefixHeight = [0];
@@ -145,7 +159,6 @@ export function planEventListLayout(
         const shape = (page: EventListPage) => Math.abs(Math.log(Math.max(minimumOutputWidth, page.width + outerWidth) / (page.height + outerHeight)));
         compactCandidates.sort((a, b) => shape(a) - shape(b) || a.area - b.area);
         pages.push(compactCandidates[0]);
-        pageStart = pageEnd;
     }
     return pages;
 }

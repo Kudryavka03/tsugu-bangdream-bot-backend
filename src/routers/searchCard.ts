@@ -8,7 +8,7 @@ import { fuzzySearch, FuzzySearchResult, isFuzzySearchResult } from '@/fuzzySear
 import { getServerByServerId, Server } from '@/types/Server';
 import { middleware } from '@/routers/middleware';
 import { Request, Response } from 'express';
-import { piscina } from '@/WorkerPool';
+import { runForegroundQuery } from '@/view/queryListPriority';
 import mainAPI from '@/types/_Main';
 import { getCurrentEvent } from '@/types/Event';
 import { getEventGachaAndCardList } from '@/view/eventDetail';
@@ -67,7 +67,7 @@ export async function commandCard(displayedServerList: Server[], input: string |
         if (isInteger(input)) {
             var inputId = parseInt(input)
             //if (inputId == 947) return getDoujinshiSayoHina()
-            return await drawCardDetail(inputId, displayedServerList, useEasyBG, compress)
+            return await runForegroundQuery(() => drawCardDetail(inputId, displayedServerList, useEasyBG, compress))
         }
         // 查卡只将完整的“月.日”识别为生日，保留纯数字卡牌 ID 的含义。
         if (/^\d{1,2}\s*\.\s*\d{1,2}$/.test(input)) {
@@ -89,18 +89,7 @@ export async function commandCard(displayedServerList: Server[], input: string |
         return ['错误: 没有有效的关键词']
     }
 
-    var result =  await drawCardList(fuzzySearchResult, displayedServerList,useEasyBG, compress,after_training)
-    if (result!=null){
-        return result
-    }
-    return (await piscina.drawList.run({
-            matches: fuzzySearchResult,
-            displayedServerList,
-            useEasyBG,
-            compress,
-            after_training,
-            mainAPI:null
-        },{name:'drawCardList'})).map(toBuffer)
+    return await drawCardList(fuzzySearchResult, displayedServerList, useEasyBG, compress, after_training, undefined, true);
 }
 
 export async function commandCurrentEventCards(displayedServerList: Server[], useEasyBG: boolean, compress?: boolean, mainServer?: Server, after_training: boolean = true): Promise<Array<Buffer | string>> {
@@ -122,13 +111,6 @@ export async function commandCurrentEventCards(displayedServerList: Server[], us
 }
 
 
-
-function toBuffer(x: any): Buffer | string {
-    if (x instanceof Uint8Array && !(x instanceof Buffer)) {
-        return Buffer.from(x);
-    }
-    return x; // string 或已是 Buffer
-}
 
 export async function getDoujinshiSayoHina(){
     var DoujinshiSayoHinaList = [

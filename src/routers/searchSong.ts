@@ -1,7 +1,7 @@
 import express from 'express';
 import { body } from 'express-validator';
 import { drawSongList } from '@/view/songList';
-import { config as fuzzySearchConfig, fuzzySearch, FuzzySearchResult, isFuzzySearchResult } from '@/fuzzySearch';
+import { config as fuzzySearchConfig, createFullNameMatcher, fuzzySearch, FuzzySearchResult, isFuzzySearchResult, normalizeSearchName } from '@/fuzzySearch';
 import { isInteger, listToBase64 } from '@/routers/utils';
 import { isServer, isServerList } from '@/types/Server';
 import { drawSongDetail } from '@/view/songDetail';
@@ -10,7 +10,6 @@ import { isSongMetaSkill } from '@/types/SongQueryMeta';
 import { getServerByName, Server } from '@/types/Server';
 import { middleware } from '@/routers/middleware';
 import { Request, Response } from 'express';
-import { piscina } from '@/WorkerPool';
 import mainAPI, { appStartTime, loadMainAPINow } from '@/types/_Main';
 import { globalDefaultServer, serverNameFullList, switchDataSource, USE_HHWX_SOURCE_PREFER } from '@/config';
 import { clearMeasureCache } from '@/image/text';
@@ -22,6 +21,7 @@ import { getDownloadFileCacheSize } from '@/api/downloadFileCache';
 import { compareSameDataArray } from '@/view/cutoffEventTop';
 import { drawCutoffSongsDetail } from '@/view/cutoffSong';
 import { changeTimePeriodFormat } from '@/components/list/time';
+import { runForegroundQuery } from '@/view/queryListPriority';
 
 const router = express.Router();
 
@@ -108,7 +108,7 @@ router.post(
         }
 
         try {
-            const result = await commandSongWorker(displayedServerList, searchText || fuzzySearchResult || '', compress, mainServer, feverSkill);
+            const result = await commandSong(displayedServerList, searchText || fuzzySearchResult || '', compress, mainServer, feverSkill);
             res.send(listToBase64(result));
         } catch (e) {
             console.log(e);
@@ -131,9 +131,10 @@ export async function commandSong(displayedServerList: Server[], input: string |
         const latest = parseLatestSongQuery(input);
         if (latest) return await commandLatestSongs(displayedServerList, compress, mainServer, latest[1], feverSkill);
         if (isInteger(input)) {
-            return await drawSongDetail(new Song(parseInt(input)), displayedServerList, compress, mainServer, feverSkill)
+            const song = new Song(parseInt(input));
+            return await runForegroundQuery(() => drawSongDetail(song, displayedServerList, compress, mainServer, feverSkill));
         }
-        fuzzySearchResult = fuzzySearch(input, 'song')
+        fuzzySearchResult = parseSongSearch(input)
         //console.log(fuzzySearchResult)
     } else {
         // 使用 fuzzySearch 逻辑
@@ -143,50 +144,22 @@ export async function commandSong(displayedServerList: Server[], input: string |
     if (Object.keys(fuzzySearchResult).length == 0) {
         return ['错误: 没有有效的关键词']
     }
-    return await drawSongList(fuzzySearchResult, displayedServerList, compress, undefined, mainServer, feverSkill)
+    return await drawSongList(fuzzySearchResult, displayedServerList, compress, undefined, mainServer, feverSkill, true);
 }
-export async function commandSongWorker(displayedServerList: Server[], input: string | FuzzySearchResult | undefined, compress: boolean, mainServer: Server = displayedServerList[0] ?? globalDefaultServer[0], feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
+export const commandSongWorker = commandSong;
 
-    if (input == null || (typeof input === 'string' && input.trim() === '')) {
-        return await commandCurrentEventSongs(displayedServerList, compress, mainServer, feverSkill);
-    }
+function parseSongSearch(input: string): FuzzySearchResult {
+    const matches = fuzzySearch(input, 'song');
+    const name = normalizeSearchName(input);
+    if (!name || name === normalizeSearchName(String(matches._all?.[0] ?? ''))) return matches;
 
-    let fuzzySearchResult: FuzzySearchResult;
-    if (typeof input === 'string') {
-        const latest = parseLatestSongQuery(input);
-        if (latest) return await commandLatestSongs(displayedServerList, compress, mainServer, latest[1], feverSkill);
-        if (isInteger(input)) {
-            /*
-            return await piscina.drawDetail.run({
-                songId: parseInt(input),
-                displayedServerList,
-                compress
-            });
-            */
-            return await drawSongDetail(new Song(parseInt(input)), displayedServerList, compress, mainServer, feverSkill)
-        }   // 这个主线程跑就行
-        fuzzySearchResult = fuzzySearch(input, 'song');
-        console.log(fuzzySearchResult)
-    } else {
-        fuzzySearchResult = input;
-    }
-
-    if (Object.keys(fuzzySearchResult).length == 0) {
-        return ['错误: 没有有效的关键词'];
-    }
-    var result = await drawSongList(fuzzySearchResult, displayedServerList, compress, undefined, mainServer, feverSkill);
-    if (result == null){
-        result = (await piscina.drawList.run({
-            matches: fuzzySearchResult,
-            displayedServerList,
-            compress,
-            mainAPI:null,
-            mainServer,
-            feverSkill
-        })).map(toBuffer)
-    }
-    // ➜ 直接调用 worker
-    return result;
+    // Easy、Special 等难度词也可能是完整歌名的一部分。
+    const matchesName = createFullNameMatcher([input]);
+    const songId = Object.keys(mainAPI['songs'] ?? {}).filter(id => {
+        const { musicTitle, nickname } = mainAPI['songs'][id];
+        return matchesName(musicTitle, nickname);
+    }).map(Number);
+    return songId.length ? { songId } : matches;
 }
 
 function parseLatestSongQuery(input: string): RegExpMatchArray | null {
@@ -217,8 +190,8 @@ async function commandLatestSongs(displayedServerList: Server[], compress: boole
     if (songs.length === 0) return [`${serverNameFullList[server]}没有已发布的歌曲`];
 
     const servers = [...new Set([server, ...displayedServerList])];
-    if (songs.length === 1) return await drawSongDetail(songs[0], servers, compress, server, feverSkill);
-    return await commandSongWorker(servers, { songId: songs.map(song => song.songId), _all: [] }, compress, server, feverSkill);
+    if (songs.length === 1) return await runForegroundQuery(() => drawSongDetail(songs[0], servers, compress, server, feverSkill));
+    return await commandSong(servers, { songId: songs.map(song => song.songId), _all: [] }, compress, server, feverSkill);
 }
 
 export async function commandCurrentEventSongs(displayedServerList: Server[], compress: boolean, mainServer?: Server, feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
@@ -227,7 +200,7 @@ export async function commandCurrentEventSongs(displayedServerList: Server[], co
     if (!event) {
         return [`错误: ${serverNameFullList[server]}没有已开始的活动`];
     }
-    await event.initFull();
+    await runForegroundQuery(() => event.initFull());
 
     const rankingSongIds = hasSongRanking(event.eventType)
         ? (event.musics?.[server] ?? []).map(music => music.musicId)
@@ -240,14 +213,7 @@ export async function commandCurrentEventSongs(displayedServerList: Server[], co
     }
 
     // 精确匹配活动歌曲，避免把歌曲 ID 当作其他模糊关键词。
-    return await commandSongWorker([...new Set([server, ...displayedServerList])], { songId: songIds, _all: [] }, compress, server, feverSkill);
-}
-
-function toBuffer(x: any): Buffer | string {
-    if (x instanceof Uint8Array && !(x instanceof Buffer)) {
-        return Buffer.from(x);
-    }
-    return x; // string 或已是 Buffer
+    return await commandSong([...new Set([server, ...displayedServerList])], { songId: songIds, _all: [] }, compress, server, feverSkill);
 }
 export { router as searchSongRouter }
 

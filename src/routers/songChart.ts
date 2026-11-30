@@ -51,7 +51,10 @@ export async function commandSongChart(displayedServerList: Server[], songId: an
     if (isInteger(songId)) {
         return await drawSongChart(songId, difficultyId, displayedServerList, compress,mirror)
     }else{
-        const fuzzySearchResult = fuzzySearch(songId)
+        const fuzzySearchResult = typeof songId === 'string' ? fuzzySearch(songId) : {};
+        if (Object.keys(fuzzySearchResult).length === 0) {
+            return ['错误: 没有有效的关键词'];
+        }
         const tempSongList = matchSongList(fuzzySearchResult, displayedServerList)
 
         if (tempSongList.length == 0) {

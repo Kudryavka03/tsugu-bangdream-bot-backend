@@ -54,6 +54,8 @@ export interface AudioReply {
 
 export type ReplyItem = string | Buffer | AudioReply
 
+const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
 type BackendReplyItem =
   | {
       type: 'text'
@@ -86,7 +88,7 @@ export function listToBase64(list: Array<ReplyItem>): Buffer {
     if (Buffer.isBuffer(item)) {
       return {
         type: 'image',
-        mime: 'image/jpeg',
+        mime: item.subarray(0, 8).equals(pngSignature) ? 'image/png' : 'image/jpeg',
         data: item,
       }
     }

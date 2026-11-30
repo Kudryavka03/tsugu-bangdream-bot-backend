@@ -56,6 +56,25 @@
 
 进行信息和数据查询的 API ，当查询到具体信息后，后端将会返回多张图片；若查询出错，后端将会返回文本信息，表示后端出现的错误信息。
 
+### 国服活动结榜图
+
+`POST /eventSettlement` 登记、移除本群的国服 PT 结榜成绩，或刷新玩家资料快照。`POST /eventSettlement/query` 查询本群或其他群组的成绩图。两者都使用 JSON 请求体和 MessagePack 回复。若后端配置了 `EVENT_SETTLEMENT_TOKEN`，请求需携带 `Authorization: Bearer <token>`。
+
+| 字段 | 类型 | 说明 |
+|:--|:--|:--|
+| `groupId` | string | 两个接口均须传入。Koishi 使用 `平台:群组ID`，没有群组 ID 时使用 `平台:频道ID`。 |
+| `targetGroupId` | string? | 查询接口可指定其他群组，使用 `平台:群组ID`。省略时查询 `groupId`，指定群组须有该期记录。 |
+| `groupTitle` | string? | 查询图片上显示的完整群标题，最多 210 个字符。省略时按查询目标生成标题。 |
+| `eventId` | number? | 指定已结束的活动，默认最近一期已结束的国服活动。登记时指定活动须同时传入 `force: true`。 |
+| `playerId` | string | 登记、移除或刷新时必填的十进制玩家 ID。Koishi 会将省略的命令参数解析为绑定的国服主 ID。 |
+| `ranking` | number | 登记时必填的正整数排名。 |
+| `pt` | number | 登记时必填的非负整数 PT。 |
+| `signature` | string? | 登记时可填写的自定义签名，最多 120 个字符。 |
+| `force` | boolean? | 覆盖同一玩家的成绩。与 `eventId` 同时使用时，可以补录超过 72 小时的已结束活动。 |
+| `remove` | boolean? | 设为 `true` 后按玩家 ID 移除成绩，可指定活动，移除不限时。 |
+| `refresh` | boolean? | 设为 `true` 后从上游刷新对应玩家的资料快照，可指定已结束的活动。仅刷新已登记记录的资料。 |
+| `compress` | boolean? | 查询时可启用图片压缩。 |
+
 ### 查询团队 festival 活动舞台数据
 
 查询指定服务器的团队 festival 活动舞台数据，仅当指定活动为团队 festival 活动时可以获取到数据。

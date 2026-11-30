@@ -29,6 +29,7 @@ import { stationRouter } from '@/routers/station'
 import { eventPreviewRouter } from '@/routers/article/eventPreview'
 import { eventReportRouter } from '@/routers/article/eventReport'
 import { eventStageRouter } from '@/routers/eventStage'
+import { createEventSettlementRouter } from '@/routers/eventSettlement';
 import { songRandomRouter } from '@/routers/songRandom'
 import { calcLoseFireRouter } from '@/routers/calcLoseFire'
 import { calcFireBonusRouter } from '@/routers/calcFireBonus'
@@ -83,6 +84,7 @@ app.use('/cutoffAll', cutoffAllRouter);
 app.use('/cutoffSong', cutoffSongRouter)
 app.use('/cutoffCache', cutoffCacheRouter)
 app.use('/eventStage', eventStageRouter)
+app.use('/eventSettlement', createEventSettlementRouter());
 app.use('/songRandom', songRandomRouter);
 app.use('/fuzzySearch', fuzzySearchRouter);
 app.use('/calcLoseFire', calcLoseFireRouter);
