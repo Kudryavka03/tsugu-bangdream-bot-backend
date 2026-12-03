@@ -1,6 +1,7 @@
 import { Canvas, Image } from 'skia-canvas';
 import { drawList, drawListMerge, line } from '@/components/list';
 import { changeTimePeriodFormat, changeTimefomant } from '@/components/list/time';
+import { statusName } from '@/config';
 import { Cutoff } from '@/types/Cutoff';
 
 /** The status block shared by the event, monthly, and song T10 pages. */
@@ -17,7 +18,7 @@ export async function drawT10CutoffSummary(cutoff: Cutoff, showDailyIncrement: b
         remainingText = changeTimePeriodFormat(Math.max(0, cutoff.endAt - now), false);
     }
     else if (cutoff.status == 'ended') {
-        remainingText = '已结束';
+        remainingText = statusName.ended;
     }
 
     const updateText = latestTime > 0

@@ -4,6 +4,7 @@ import type { Server } from "./types/Server";
 import * as koishi_1 from "koishi";
 import * as searchCard_1 from "./commands/searchCard";
 import * as searchEvent_1 from "./commands/searchEvent";
+import * as eventCalendar_1 from "./commands/eventCalendar";
 import * as searchEventVoice_1 from "./commands/searchEventVoice";
 import * as searchMonthlyRanking_1 from "./commands/searchMonthlyRanking";
 import * as searchSong_1 from "./commands/searchSong";
@@ -54,6 +55,7 @@ declare module 'koishi' {
             mainServer: Server;
             displayedServerList: Server[];
             shareRoomNumber: boolean;
+            defaultMirrorChart: boolean;
             userPlayerIndex: number;
             userPlayerList: {
                 playerId: number;
@@ -118,6 +120,7 @@ export function apply(ctx: Context, config: Config) {
         'tsugu.mainServer': { type: 'unsigned', initial: config_1.globalDefaultServer[0] },
         'tsugu.displayedServerList': { type: 'list', initial: config_1.globalDefaultServer },
         'tsugu.shareRoomNumber': { type: 'boolean', initial: true },
+        'tsugu.defaultMirrorChart': { type: 'boolean', initial: false },
         'tsugu.userPlayerIndex': { type: 'unsigned', initial: 0 },
         'tsugu.userPlayerList': {
             type: 'json', initial: []
@@ -169,7 +172,7 @@ export function apply(ctx: Context, config: Config) {
     ctx.middleware((session, next) => {
         if (config.noSpace) {
             // 优先匹配以查卡开头的较长命令。
-            const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡', '查角色', '查语音', 'cyy', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲', '查谱面', '查岗', 'm查岗', 'm前十车速', 'm分速表', 'm查稼动', 'm查睡眠', 'mycx', 'mycxall', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发'];
+            const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡', '查角色', '查语音', 'cyy', '活动日历', '查日历', '查日程', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲', '查谱面', '查岗', 'm查岗', 'm前十车速', 'm分速表', 'm查稼动', 'm查睡眠', 'mycx', 'mycxall', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
             keywords.unshift('ycxmusicall', 'gball', 'ycxmusic', 'gb10', 'cgb10', 'gb', 'cgb');
             const cutoffCacheKeywords = ['预热档线', '添加档线缓存', '添加预热档线', '删除档线', '删除预热档线', '移除档线', '移除预热档线', '档线缓存状态', '查看档线缓存', '预热档线列表'];
             keywords.push('物量查曲');
@@ -177,7 +180,7 @@ export function apply(ctx: Context, config: Config) {
             keywords.push('控分助手', '控分');
             keywords.push(...cutoffCacheKeywords);
             keywords.push(...songDiffAliases, 'songdiff', '查散点图', ...scatterAliases, '前十车速', '分速表', '分速图');
-            keywords.unshift('取消全群车牌监听', '取消车牌监听', '删除车牌监听', '车牌监听列表', '查看车牌监听', '监听车牌', '车牌监听', '找到车了', '上车了', '取消监听', '找到了', '上了', '已上车', '已上');
+            keywords.unshift('取消全群车牌监听', '取消车牌监听', '删除车牌监听', '车牌监听列表', '查看车牌监听', '监听车牌', '车牌监听', '找到车了', '上车了', '取消监听', '转移监听', '继续监听', '找到了', '上了', '已上车', '已上');
             const tierKeywords = ['前十', '十线', '百线', '千','K', 'k', '二千', '2k', '2K', '三千', '3k', '3K', '4k',  '四千', '4K', '2000', '1000', '3000', '4000', '5000', '5k', '5K', '万线', '10000线', 'w线','W线'];
             
             // 检查会话内容是否以列表中的任何一个词语开头
@@ -304,6 +307,36 @@ export function apply(ctx: Context, config: Config) {
         .userFields(['tsugu'])
         .action(async ({ session }) => {
         return await (0, user_1.commandSwitchShareRoomNumberMode)(config, session, false);
+    });
+    ctx.command('开启默认镜像谱面', '开启默认镜像谱面（仅对当前用户生效）', cmdConfig)
+        .alias('开启默认镜像')
+        .userFields(['tsugu'])
+        .action(async ({ session }) => {
+        return await (0, user_1.commandSwitchDefaultMirrorChart)(config, session, true);
+    });
+    ctx.command('关闭默认镜像谱面', '关闭默认镜像谱面（仅对当前用户生效）', cmdConfig)
+        .alias('关闭默认镜像')
+        .userFields(['tsugu'])
+        .action(async ({ session }) => {
+        return await (0, user_1.commandSwitchDefaultMirrorChart)(config, session, false);
+    });
+    ctx.command('默认镜像谱面 [mode:string]', '查看或设置是否默认镜像谱面（仅对当前用户生效）', cmdConfig)
+        .alias('设置默认镜像谱面', '默认镜像')
+        .usage('设置当前用户在查谱面时是否默认生成镜像谱面。不填参数可查看当前状态，参数支持 on/off 或 开启/关闭。')
+        .example('默认镜像谱面 : 查看当前默认镜像谱面设置')
+        .example('默认镜像谱面 on : 开启默认镜像谱面')
+        .example('默认镜像谱面 off : 关闭默认镜像谱面')
+        .userFields(['tsugu'])
+        .action(async ({ session }, mode) => {
+        if (mode == undefined || mode.trim() === '') {
+            const tsuguUserData = await observeUserTsugu(session);
+            return `当前默认镜像谱面: ${tsuguUserData?.defaultMirrorChart ? '开启' : '关闭'}（仅对当前用户生效）\n使用 默认镜像谱面 on/off 或 查谱面 --default-mirror on/off 修改`;
+        }
+        const parsed = songChart_1.parseDefaultMirrorMode(mode);
+        if (parsed === null) {
+            return '错误: 无效的默认镜像谱面参数，请使用 on/off 或 开启/关闭';
+        }
+        return await (0, user_1.commandSwitchDefaultMirrorChart)(config, session, parsed);
     });
     ctx.command('绑定玩家 [serverName:text]', '绑定玩家信息', cmdConfig)
         .usage('开始玩家数据绑定流程, 请不要在"绑定玩家"指令后添加玩家ID。省略服务器名时, 默认为绑定到你当前的主服务器。请在获得临时验证数字后, 将玩家签名改为该数字, 并回复你的玩家ID')
@@ -510,6 +543,32 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchEvent_1.commandEvent)(config, displayedServerList, query.text, tsuguUserData.mainServer, query.feverSkill);
         return (0, utils_1.paresMessageList)(list);
     });
+    ctx.command('活动日历 [...args:string]', '查询服务器活动日历', { ...cmdConfig, strictOptions: true })
+        .alias('查日历', '日历', '查日程', '日程', 'schedule', 'calendar')
+        .option('serverName', '-s <serverName:string> 指定主服务器')
+        .usage([
+            '按月展示指定服务器的活动日历（7×6，周日至周六，1号位于第一排），包含官方确认活动、预测档期、成员生日与歌曲上架日期。',
+            '月份和服务器均为可选参数：省略月份时默认为目标服务器当前月份，省略服务器时默认为你设置的主服务器。',
+            '月份支持 12、12月、2026-12、2026.12、+1、-1、下月、上月 等写法，位置参数顺序可互换，也可通过 -s 指定服务器。',
+        ].join('\n'))
+        .example('活动日历 : 查询你当前主服务器本月的活动日历')
+        .example('活动日历 12 : 查询主服务器当年12月的活动日历')
+        .example('活动日历 2026-12 jp : 查询日服2026年12月的活动日历')
+        .example('查日历 日服 +1 : 查询日服下个月的活动日历')
+        .example('日程 12 -s cn : 查询国服12月的活动日历')
+        .action(async ({ session, options }, ...args) => {
+        const tsuguUserData = await observeUserTsugu(session);
+        const parsed = await eventCalendar_1.parseEventCalendarCommandArgs(config, args, options?.serverName);
+        if (parsed.ok === false) return parsed.error;
+        const mainServer = parsed.serverOverride ?? tsuguUserData.mainServer;
+        const list = await eventCalendar_1.commandEventCalendar(
+            config,
+            mainServer,
+            tsuguUserData.displayedServerList,
+            parsed.month,
+        );
+        return (0, utils_1.paresMessageList)(list);
+    });
     ctx.command("查语音 [word:text]", "查询活动奖励语音", cmdConfig)
         .alias('cyy')
         .usage([
@@ -597,24 +656,68 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchSong_1.commandSong)(config, tsuguUserData.displayedServerList, parsed.value.searchText, tsuguUserData.mainServer);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("查谱面 <songId:string> [difficultyText:text]", "查谱面", cmdConfig)
+    ctx.command("查谱面 [songId:string] [...difficultyArgs:string]", "查谱面", cmdConfig)
         .option('mirror', '-m 镜像谱面')
-        .usage('根据曲目ID与难度查询铺面信息')
-        .example('查谱面 1 :返回1号曲的所有铺面').example('查谱面 1 expert :返回1号曲的expert难度铺面').example('查谱面 1 expert -m :返回1号曲expert难度的镜像谱面').example('查谱面 1 expert 镜像 :返回1号曲expert难度的镜像谱面')
-        .action(async ({ session, options }, songId, difficultyText) => {
+        .option('defaultMirror', '-M, --default-mirror [mode:string] 设置是否默认镜像谱面（仅对当前用户生效，支持 on/off/开/关/开启/关闭）')
+        .userFields(['tsugu'])
+        .usage([
+            '根据曲目ID与难度查询谱面信息。',
+            '可用 -m 或 镜像 生成镜像谱面；若当前用户已开启默认镜像谱面且再次传入镜像选项，本次将生成非镜像谱面。',
+            '可用 查谱面 --default-mirror on/off 或 默认镜像谱面 开启/关闭 设置当前用户的默认镜像谱面偏好（仅对当前用户生效）。',
+        ].join('\n'))
+        .example('查谱面 1 :返回1号曲的谱面')
+        .example('查谱面 1 expert :返回1号曲的expert难度谱面')
+        .example('查谱面 1 expert -m :返回1号曲expert难度的镜像谱面（若用户默认镜像已开启，则本次返回非镜像谱面）')
+        .example('查谱面 1 expert 镜像 :返回1号曲expert难度的镜像谱面')
+        .example('查谱面 --default-mirror on :为当前用户开启默认镜像谱面')
+        .example('查谱面 --default-mirror off :为当前用户关闭默认镜像谱面')
+        .action(async ({ session, options }, songId, ...difficultyArgs) => {
+        let settingNotice: string | undefined;
+        let overrideDefaultMirror: boolean | undefined;
+
+        if (options.defaultMirror !== undefined) {
+            const rawMode = String(options.defaultMirror).trim();
+            if (rawMode === '') {
+                const tsuguUserData = await observeUserTsugu(session);
+                return `当前默认镜像谱面: ${tsuguUserData?.defaultMirrorChart ? '开启' : '关闭'}（仅对当前用户生效）\n使用 查谱面 --default-mirror on/off 修改`;
+            }
+            const parsedMode = songChart_1.parseDefaultMirrorMode(rawMode);
+            if (parsedMode === null) {
+                return '错误: 无效的默认镜像谱面参数，请使用 on/off 或 开启/关闭';
+            }
+            const res = await (0, user_1.setUserDefaultMirrorChart)(config, session, parsedMode);
+            if (!res.ok) {
+                return res.message;
+            }
+            if (songId == undefined) {
+                return res.message;
+            }
+            settingNotice = res.message;
+            overrideDefaultMirror = parsedMode;
+        }
+
+        if (songId === '默认镜像' || songId === '默认镜像谱面') {
+            if (difficultyArgs.length === 0) {
+                const tsuguUserData = await observeUserTsugu(session);
+                return `当前默认镜像谱面: ${tsuguUserData?.defaultMirrorChart ? '开启' : '关闭'}（仅对当前用户生效）\n使用 默认镜像谱面 on/off 或 查谱面 --default-mirror on/off 修改`;
+            }
+            const parsedMode = songChart_1.parseDefaultMirrorMode(difficultyArgs[0]);
+            if (parsedMode === null) {
+                return '错误: 无效的默认镜像谱面参数，请使用 on/off 或 开启/关闭';
+            }
+            return await (0, user_1.commandSwitchDefaultMirrorChart)(config, session, parsedMode);
+        }
+
         if (songId == undefined) {
             return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help 查谱面`;
         }
         const tsuguUserData = await observeUserTsugu(session);
         const displayedServerList = tsuguUserData.displayedServerList;
+        const userDefaultMirror = overrideDefaultMirror ?? Boolean(tsuguUserData?.defaultMirrorChart);
         let difficultyId;
-        let mirror = !!options.mirror;
-        if (difficultyText) {
-            const difficultyParts = difficultyText.split(/\s+/).filter(Boolean);
-            const mirrorKeywords = new Set(['mirror', 'mirrored', '镜像', '反转']);
-            mirror = mirror || difficultyParts.some((part) => mirrorKeywords.has(part.toLowerCase()));
-            difficultyText = difficultyParts.filter((part) => !mirrorKeywords.has(part.toLowerCase())).join(' ');
-        }
+        const mirrorKeywords = new Set(['mirror', 'mirrored', '镜像', '反转']);
+        const mirrorRequested = !!options.mirror || difficultyArgs.some((part) => mirrorKeywords.has(part.toLowerCase()));
+        const difficultyText = difficultyArgs.filter((part) => !mirrorKeywords.has(part.toLowerCase())).join(' ');
         if (difficultyText) {
             const fuzzySearchResult = await (0, fuzzySearch_1.getFuzzySearchResult)(config, difficultyText);
             if (!fuzzySearchResult['difficulty']) {
@@ -622,8 +725,11 @@ export function apply(ctx: Context, config: Config) {
             }
             difficultyId = fuzzySearchResult['difficulty'][0];
         }
-        const list = await (0, songChart_1.commandSongChart)(config, displayedServerList, songId, difficultyId, mirror);
-        return (0, utils_1.paresMessageList)(list);
+        const mirrorState = songChart_1.resolveChartMirrorState(userDefaultMirror, mirrorRequested);
+        const list = await (0, songChart_1.commandSongChart)(config, displayedServerList, songId, difficultyId, mirrorState.effectiveMirror);
+        const withMirrorNotice = songChart_1.applySongChartMirrorNotice(list, mirrorState);
+        const finalList = settingNotice ? [settingNotice, ...withMirrorNotice] : withMirrorNotice;
+        return (0, utils_1.paresMessageList)(finalList);
     });
     ctx.command("随机曲 [word:text]", "随机曲", cmdConfig)
         .usage('根据关键词或曲目ID查询曲目信息')

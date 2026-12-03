@@ -48,3 +48,4 @@ tests/event-team-power.test.js
 tests/search-player-rank.test.js
 tests/song-chart-query.test.js
 tests/event-settlement.test.js
+FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/plateListener.test.js

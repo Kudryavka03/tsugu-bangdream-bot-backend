@@ -52,6 +52,9 @@ export function isPartialTsuguUser(obj) {
     if ('shareRoomNumber' in obj && typeof obj.shareRoomNumber !== 'boolean') {
         return false;
     }
+    if ('defaultMirrorChart' in obj && typeof obj.defaultMirrorChart !== 'boolean') {
+        return false;
+    }
     if ('userPlayerList' in obj) {
         if (!Array.isArray(obj.userPlayerList)) {
             return false;

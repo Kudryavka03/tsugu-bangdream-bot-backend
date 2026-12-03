@@ -1150,31 +1150,32 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
     //console.log(totalChangeCount)
     const strictMode = totalChangeCount>=strictCount ?true:false
     // 为了在后来的结算中排除这些已经高度绑定的结果
-    var sureMap = new Map<number,any[]>()  // uid对应的其他绝对同房uid
-    var sureAtSameRoomUidList = []
-    var sureAtSameRoomUidListFirst = []
+    var sureMap = new Map<number, number[]>()  // uid对应的其他绝对同房uid
+    var sureAtSameRoomUidList: number[] = []
+    var sureAtSameRoomUidListFirst: number[] = []
+    var roomAnchorUids: number[] = []
     if (uidSort) uidTotalList = uidSort
     for(let uid of uidTotalList){
         if (sureAtSameRoomUidList.includes(uid)) continue   // 性能优化
         var sureSameUidList = inferSureRoomsByScoreChange(valueChangeData,uid)
+        if (sureSameUidList.length > 0 && !roomAnchorUids.includes(uid)) {
+            roomAnchorUids.push(uid)
+        }
         if (sureSameUidList.length > 1){
             for(let sureSameUid of sureSameUidList){
                 if (!sureAtSameRoomUidList.includes(sureSameUid)){
                     sureAtSameRoomUidList.push(sureSameUid)
-                    sureMap.set(uid,sureSameUidList)
                 }
-                //console.log(sureSameUidList)
-                /*
-                if (sureSameUidList.length==5){   // 对于已经是等于5个的，直接push进去，不再参与循环
-                    console.log(sureSameUidList)
-                    sureSameUidList.forEach(x=>dupUid.push(x))
-                }
-                    */
+                sureMap.set(sureSameUid, sureSameUidList)
                 if (!sureAtSameRoomUidListFirst.includes(uid))  sureAtSameRoomUidListFirst.push(uid)   // 吧同房的第一个uid push进去
             }
-        
         }
-        
+    }
+    const fuzzyAssigned = new Map<number, { room: number[]; members: number[]; ratio: number; miss: number }>()
+    const canReclaim = (candidate: number, ratio: number, miss: number, roomLeft: number): boolean => {
+        const prev = fuzzyAssigned.get(candidate)
+        if (!prev) return false
+        return prev.members.length <= roomLeft && ratio > prev.ratio && miss < prev.miss
     }
     for(let utl = 0;utl<uidTotalList.length;utl++){
         if (dupUid.includes(uidTotalList[utl])) continue  // 掩耳盗铃，但是确实可以避免一些问题
@@ -1220,17 +1221,22 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
         let possibleAtSameRoomTemp = []
         let possibleAtSameRoomRatioTemp = []
         const roomLeft = EVENT_TOP_ROOM_SIZE - sureAtSameRoom.length
-        const qualifiedCandidates = new Map<number, { rule: 1 | 2; members: number[] }>()
+        const qualifiedCandidates = new Map<number, { rule: 1 | 2; members: number[]; ratio: number; miss: number }>()
+        const matchedInfo = new Map<number, { ratio: number; miss: number }>()
         const eligibleMembers = new Set<number>(sureAtSameRoom)
         if (!strictMode && roomLeft > 0) {
             for (let i = 0; i < tempUidList.length; i++) {
                 const candidate = tempUidList[i]
                 const candidateChanges = tempUidListAppearCount[i]
                 const together = tempUidListAppearCountInCurrentUidChange[i]
-                if (together < minTogetherCount || dupUid.includes(candidate) || sureAtSameRoom.includes(candidate)) continue
+                if (together < minTogetherCount || sureAtSameRoom.includes(candidate)) continue
+                const large = Math.max(candidateChanges, currentUidChange.length)
+                const ratio = together / large
+                const miss = large - together
+                if (dupUid.includes(candidate) && !canReclaim(candidate, ratio, miss, roomLeft)) continue
 
                 let rule: 1 | 2
-                if (together / Math.max(candidateChanges, currentUidChange.length) > sameRoomRatioConfidence) {
+                if (ratio > sameRoomRatioConfidence) {
                     rule = 1
                 } else if (candidateChanges < currentUidChange.length && together / candidateChanges > sameRoomRatioConfidence) {
                     rule = 2
@@ -1238,13 +1244,48 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
                     continue
                 }
 
-                const members = (sureMap.get(candidate) ?? [candidate]).filter(member => !dupUid.includes(member))
-                qualifiedCandidates.set(candidate, { rule, members })
+                const prev = fuzzyAssigned.get(candidate)
+                const rawMembers = sureMap.get(candidate) ?? (prev ? prev.members : [candidate])
+                const members = rawMembers.filter(member => !dupUid.includes(member) || prev?.members.includes(member))
+                if (members.length === 0 || members.length > roomLeft) continue
+                qualifiedCandidates.set(candidate, { rule, members, ratio, miss })
                 for (const member of members) eligibleMembers.add(member)
             }
         }
         // Only compare alternatives when the eligible players cannot all fit in this room.
         const hasOverflow = eligibleMembers.size > EVENT_TOP_ROOM_SIZE
+        const hasBetterRoomForCandidate = (candidateUid: number, candidateMembers: number[], ratioValue: number, missCount: number): boolean => {
+            for (let m = 0; m < roomAnchorUids.length; m++) {
+                const otherAnchor = roomAnchorUids[m]
+                if (otherAnchor == uid || otherAnchor == candidateUid || dupUid.includes(otherAnchor) || sureAtSameRoom.includes(otherAnchor)) continue
+                const otherMembers = (sureMap.get(otherAnchor) ?? [otherAnchor]).filter(member => !dupUid.includes(member))
+                if (otherMembers.length === 0 || otherMembers.includes(candidateUid) || otherMembers.length + candidateMembers.length > EVENT_TOP_ROOM_SIZE) continue
+                if (qualifiedCandidates.has(otherAnchor) && sureAtSameRoom.length + candidateMembers.length + otherMembers.length <= EVENT_TOP_ROOM_SIZE) continue
+                if (findIndexOfArray(uidTotalList, otherAnchor) <= utl && findIndexOfArray(uidTotalList, candidateUid) <= utl) continue
+                let candidateChanges = 0
+                let otherChanges = 0
+                let togetherWithOther = 0
+                for (const uidArray of valueChangeData) {
+                    if (uidArray.length >= 11) continue
+                    const hasCandidate = uidArray.includes(candidateUid)
+                    const hasOther = uidArray.includes(otherAnchor)
+                    if (hasCandidate) candidateChanges++
+                    if (hasOther) otherChanges++
+                    if (hasCandidate && hasOther) togetherWithOther++
+                }
+                if (togetherWithOther < minTogetherCount) continue
+                const largeWithOther = Math.max(candidateChanges, otherChanges)
+                const qualifiesWithOther = (togetherWithOther / largeWithOther) > sameRoomRatioConfidence ||
+                    (candidateChanges !== otherChanges && (togetherWithOther / Math.min(candidateChanges, otherChanges)) > sameRoomRatioConfidence)
+                const ratioWithOther = togetherWithOther / largeWithOther
+                const missWithOther = largeWithOther - togetherWithOther
+                if (qualifiesWithOther && ratioWithOther > ratioValue && missWithOther < missCount) {
+                    console.log(`候选更优同房跳过: 当前${uid} 候选${candidateUid} 存在更优锚点${otherAnchor} 比例：${ratioWithOther} > ${ratioValue} 漏拍：${missWithOther} < ${missCount}`)
+                    return true
+                }
+            }
+            return false
+        }
         let skipCompare = false
         for(let i = 0;i<tempUidList.length;i++){
             // 26.9.23： 如果sureAtSameRoomUidList.includes，则表示主动跳过同房的列表，导致同房会单独另起一个房间
@@ -1259,10 +1300,8 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
             let smallCountInPart = (tempUidListAppearCountInCurrentUidChange[i] > currentUidChange.length)?currentUidChange.length:tempUidListAppearCountInCurrentUidChange[i]
             // 2026-08-31: 从绝对同房中寻找是否有更好的同房列表。例如跟当前跟同房A 同房B都符合条件，但是同房B的条件更加符合，因此跳过。
             // 比例更高还不够：漏拍次数相同只是各漏了不同的一拍。只有锚点漏拍更少，才算另一间更紧的房。
-            //console.log(`${uid} VS ${tempUidList[i]} 总出现次数：${currentUidChange.length}  ${tempUidList[i]} 总出现次数：${tempUidListAppearCount[i]} 同时变动次数：${tempUidListAppearCountInCurrentUidChange[i]} 待查UID同时变动 / 当前查询总变动：${tempUidListAppearCountInCurrentUidChange[i] /currentUidChange.length}`)
-            //console.log(tempUidList[i],dupUid.includes(tempUidList[i]))
-            if (smallCountInPart>= minTogetherCount && !dupUid.includes(tempUidList[i])){     // 最小同房次数且 UID 未分组
-                const candidate = qualifiedCandidates.get(tempUidList[i])
+            const candidate = qualifiedCandidates.get(tempUidList[i])
+            if (smallCountInPart>= minTogetherCount && (candidate || !dupUid.includes(tempUidList[i]))){     // 最小同房次数且 UID 未分组（或可回退重分配）
                 if (candidate?.rule === 1) {
 
                     let ratioValue = smallCountInPart /largeCountInTotal    // 记录当前的可能度
@@ -1270,7 +1309,9 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
                     for (let m = 0; hasOverflow && m < sureAtSameRoomUidListFirst.length; m++) {
                         let index = findIndexOfArray(tempUidList,sureAtSameRoomUidListFirst[m])
                         if (tempUidList[index] == uid ||tempUidList[index]==tempUidList[i] ) continue // 重复uid不判断
-                        if (index == -1) break
+                        if (index == -1) continue
+                        const otherMembers = (sureMap.get(tempUidList[index]) ?? [tempUidList[index]]).filter(member => !dupUid.includes(member))
+                        if (otherMembers.length === 0 || sureAtSameRoom.length + candidate.members.length + otherMembers.length <= EVENT_TOP_ROOM_SIZE) continue
                         let largeCountInTotalNew = (tempUidListAppearCount[index] > currentUidChange.length)?tempUidListAppearCount[index]:currentUidChange.length
                         let smallCountInPartNew = (tempUidListAppearCountInCurrentUidChange[index] > currentUidChange.length)?currentUidChange.length:tempUidListAppearCountInCurrentUidChange[index]
                         let ratioValueOfSameRoomUid = smallCountInPartNew / largeCountInTotalNew
@@ -1283,12 +1324,16 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
                             break
                         }
                     }
+                    if (!findGreaterResult) {
+                        findGreaterResult = hasBetterRoomForCandidate(tempUidList[i], candidate.members, ratioValue, largeCountInTotal - smallCountInPart)
+                    }
                     if (!findGreaterResult){
                         const matchedRatio = smallCountInPart / largeCountInTotal
                         for (const sml of candidate.members){
                             if (possibleAtSameRoomTemp.includes(sml) || sureAtSameRoom.includes(sml)) continue
                             possibleAtSameRoomTemp.push(sml)
                             possibleAtSameRoomRatioTemp.push(matchedRatio)
+                            matchedInfo.set(sml, { ratio: candidate.ratio, miss: candidate.miss })
                         }
 
                         console.log(`G1: 判定同房 ${uid} 总出现次数：${currentUidChange.length}  ${tempUidList[i]} 总出现次数：${tempUidListAppearCount[i]} 同时变动次数：${tempUidListAppearCountInCurrentUidChange[i]} 最小同房/最大变动次数：${smallCountInPart /largeCountInTotal} > ${sameRoomRatioConfidence} / 规则1`)
@@ -1303,8 +1348,10 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
                     let findGreaterResult = false // 是否找到更好的结果
                     for (let m = 0; hasOverflow && m < sureAtSameRoomUidListFirst.length; m++) {
                         let index = findIndexOfArray(tempUidList,sureAtSameRoomUidListFirst[m])
-                        if (index == -1) break
+                        if (index == -1) continue
                         if (tempUidList[index] == uid ||tempUidList[index]==tempUidList[i]) continue // 重复uid不判断
+                        const otherMembers = (sureMap.get(tempUidList[index]) ?? [tempUidList[index]]).filter(member => !dupUid.includes(member))
+                        if (otherMembers.length === 0 || sureAtSameRoom.length + candidate.members.length + otherMembers.length <= EVENT_TOP_ROOM_SIZE) continue
                         if (tempUidListAppearCount[index] < currentUidChange.length && currentUidChange.length >= tempUidListAppearCountInCurrentUidChange[index]){
                             let largeCountInTotalNew = (tempUidListAppearCount[index] > currentUidChange.length)?tempUidListAppearCount[index]:currentUidChange.length
                             let smallCountInPartNew = (tempUidListAppearCountInCurrentUidChange[index] > currentUidChange.length)?currentUidChange.length:tempUidListAppearCountInCurrentUidChange[index]
@@ -1318,19 +1365,23 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
                             }
                         }
                     }
+                    if (!findGreaterResult) {
+                        findGreaterResult = hasBetterRoomForCandidate(tempUidList[i], candidate.members, ratioValue, largeCountInTotal - smallCountInPart)
+                    }
                     if (!findGreaterResult){
                         const matchedRatio = smallCountInPart / largeCountInTotal
                         for (const sml of candidate.members){
                             if (possibleAtSameRoomTemp.includes(sml) || sureAtSameRoom.includes(sml)) continue
                             possibleAtSameRoomTemp.push(sml)
                             possibleAtSameRoomRatioTemp.push(matchedRatio)
+                            matchedInfo.set(sml, { ratio: candidate.ratio, miss: candidate.miss })
                         }
                         console.log(`G2: 判定同房 ${uid} 总出现次数：${currentUidChange.length}  ${tempUidList[i]} 总出现次数：${tempUidListAppearCount[i]} 同时变动次数：${tempUidListAppearCountInCurrentUidChange[i]} 待查UID同时变动 / 待查UID总变动：${tempUidListAppearCountInCurrentUidChange[i] / tempUidListAppearCount[i]} > ${sameRoomRatioConfidence} / 规则2`)
                     }
                     if (findGreaterResult) continue
                 }
                 // 如果当前查询UID变动小于待查UID变动呢？
-                else if(roomLeft > possibleAtSameRoomTemp.length && currentUidChange.length >= tempUidListAppearCountInCurrentUidChange[i] && (tempUidListAppearCountInCurrentUidChange[i] /currentUidChange.length) > sameRoomRatioToTotalConfidence && tempUidListAppearCount[i] > currentUidChange.length){           // 如果最小同房次数 / 最大房间数量 > sameRoomRatioConfidence比例
+                else if(!dupUid.includes(tempUidList[i]) && roomLeft > possibleAtSameRoomTemp.length && currentUidChange.length >= tempUidListAppearCountInCurrentUidChange[i] && (tempUidListAppearCountInCurrentUidChange[i] /currentUidChange.length) > sameRoomRatioToTotalConfidence && tempUidListAppearCount[i] > currentUidChange.length){           // 如果最小同房次数 / 最大房间数量 > sameRoomRatioConfidence比例
                     // 房间已满 5 人就不再记规则3。满员后没有空位，也不能把当前房间整间推迟。
                     // 如果 当前查询UID的变动 大于等于 待查UID同时变动 且 （待查UID同时变动 / 当前查询总变动） >  sameRoomRatioToTotalConfidence(0.76)(10/13)
                     if(!skipCompare)skipCompare = true  // 让后面的流程来匹配
@@ -1413,15 +1464,34 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
             }
         }
         for(let f of possibleAtSameRoom){
-            if (finalResultIn.length < EVENT_TOP_ROOM_SIZE && !finalResultIn.includes(f)){
-                finalResultIn.push(f)
-                dupUid.push(f)
+            if (finalResultIn.includes(f)) continue
+            const prev = fuzzyAssigned.get(f)
+            const group = sureMap.get(f) ?? (prev ? prev.members : [f])
+            const activeGroup = group.filter(member => !dupUid.includes(member) || prev?.members.includes(member))
+            if (activeGroup.length === 0 || finalResultIn.length + activeGroup.length > EVENT_TOP_ROOM_SIZE) continue
+            const info = matchedInfo.get(f) ?? { ratio: 0, miss: Infinity }
+            const entry = {
+                room: finalResultIn,
+                members: activeGroup,
+                ratio: info.ratio,
+                miss: info.miss,
+            }
+            for (const member of activeGroup) {
+                const memberPrev = fuzzyAssigned.get(member)
+                if (memberPrev) {
+                    const prevIdx = memberPrev.room.indexOf(member)
+                    if (prevIdx !== -1) memberPrev.room.splice(prevIdx, 1)
+                } else if (!dupUid.includes(member)) {
+                    dupUid.push(member)
+                }
+                finalResultIn.push(member)
+                fuzzyAssigned.set(member, entry)
             }
         }
         if (finalResultIn.length != 0)finalResultOut.push(finalResultIn)
     }
     //console.log(finalResultOut)
-    return finalResultOut
+    return finalResultOut.filter(room => room.length > 0)
 }
 
 function getPlayerRatingChanges(playerRating: Array<{

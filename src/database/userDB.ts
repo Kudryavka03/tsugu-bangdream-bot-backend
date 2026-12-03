@@ -41,6 +41,7 @@ export class UserDB {
       'mainServer': globalServerPriority[0],
       'displayedServerList': globalDefaultServer,
       'shareRoomNumber': true,
+      'defaultMirrorChart': false,
       'userPlayerIndex': 0,
       'userPlayerList': [
       ]
@@ -51,7 +52,10 @@ export class UserDB {
 
   async getUser(platform: string, userId: string): Promise<tsuguUser | null> {
     const key = this.getKey(platform, userId);
-    const user = this.getCollection().findOne({ _id: key });
+    const user = await this.getCollection().findOne({ _id: key });
+    if (user && typeof user.defaultMirrorChart !== 'boolean') {
+      user.defaultMirrorChart = false;
+    }
     return user;
   }
 
@@ -143,6 +147,9 @@ export function isPartialTsuguUser(obj: any): obj is Partial<tsuguUser> {
   if ('shareRoomNumber' in obj && typeof obj.shareRoomNumber !== 'boolean') {
     return false;
   }
+  if ('defaultMirrorChart' in obj && typeof obj.defaultMirrorChart !== 'boolean') {
+    return false;
+  }
   if ('userPlayerIndex' in obj && typeof obj.userPlayerIndex !== 'number') {
     return false;
   }
@@ -183,6 +190,7 @@ export interface tsuguUser {
   mainServer: Server,
   displayedServerList: Server[],
   shareRoomNumber: boolean,
+  defaultMirrorChart?: boolean,
   userPlayerIndex: number,
   userPlayerList: userPlayerInList[],
 }

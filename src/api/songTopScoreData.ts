@@ -1,4 +1,4 @@
-import { getSongCutoffData, getSongCutoffPoints, SongCutoffPoint } from '@/api/songCutoffData';
+import { canUseFlatSongCutoffs, getSongCutoffData, getSongCutoffPoints, SongCutoffPoint } from '@/api/songCutoffData';
 import { getTrackerTopData, TrackerTopDataPoint, TrackerTopDataUser } from '@/api/trackerTopData';
 import { normalizeTimestamp } from '@/components/list/time';
 import { logger } from '@/logger';
@@ -103,8 +103,12 @@ async function getActiveSongReviewStart(
     const endAt = event.endAt[server];
 
     try {
+        const isMedley = event.eventType === 'medley';
+        const serverSongIds = event.getSongIds(server);
+        const songIds = serverSongIds.length > 0 ? serverSongIds : event.getSongIds(Server.jp);
+        const allowFlatCutoffs = canUseFlatSongCutoffs(event.eventType, songIds.length);
         const points = t10Points ? await t10Points : getSongCutoffPoints(
-            await getSongCutoffData(server, event.eventId, 10), event.eventType === 'medley', songId,
+            await getSongCutoffData(server, event.eventId, 10), isMedley, songId, allowFlatCutoffs,
         );
         const latestAt = normalizeTimestamp(points.at(-1)?.time);
         // Bestdori 以 22:59:59 表示最后一秒，HHWX 的正常收官快照可记为 23:00:00。

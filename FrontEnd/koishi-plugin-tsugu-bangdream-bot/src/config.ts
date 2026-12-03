@@ -38,6 +38,7 @@ export interface tsuguUser {
     mainServer: Server;
     displayedServerList: Server[];
     shareRoomNumber: boolean;
+    defaultMirrorChart?: boolean;
     userPlayerIndex: number;
     userPlayerList: userPlayerInList[];
 }

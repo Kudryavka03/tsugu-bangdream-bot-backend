@@ -62,16 +62,13 @@ async function loadSnapshot(
     };
 }
 
-async function loadProfile(playerId: number, force: boolean): Promise<EventSettlementPlayerSnapshot | undefined> {
-    if (force) return loadSnapshot(playerId, 3, false, true);
-
+async function loadCachedSnapshot(playerId: number): Promise<EventSettlementPlayerSnapshot | undefined> {
     const url = `${Bestdoriurl}/api/player/cn/${playerId}`;
     for (const mode of cacheModes) {
         if (!await existLocalCache(`${url}?mode=${mode}`)) continue;
         const snapshot = await loadSnapshot(playerId, mode, true);
         if (snapshot) return snapshot;
     }
-    return loadSnapshot(playerId, 2, false);
 }
 
 export async function fetchSettlementPlayerProfile(
@@ -82,12 +79,24 @@ export async function fetchSettlementPlayerProfile(
     if (!isPositiveInteger(id)) return undefined;
 
     return limitProfileRequests(async () => {
+        let cached: EventSettlementPlayerSnapshot | undefined;
         let timer: ReturnType<typeof setTimeout>;
         const timeout = new Promise<undefined>(resolve => {
             timer = setTimeout(() => resolve(undefined), force ? refreshTimeout : profileTimeout);
         });
-        return Promise.race([loadProfile(id, force), timeout])
-            .catch(() => undefined)
-            .finally(() => clearTimeout(timer));
+        const request = async () => {
+            if (force) return loadSnapshot(id, 3, false, true);
+
+            cached = await loadCachedSnapshot(id);
+            if (cached?.publishUserId !== undefined) return cached;
+            return loadSnapshot(id, 2, false);
+        };
+        try {
+            return await Promise.race([request(), timeout]) ?? cached;
+        } catch {
+            return cached;
+        } finally {
+            clearTimeout(timer);
+        }
     });
 }

@@ -113,7 +113,7 @@ export const cnMonthlyTierList = [1, 10, 20, 30, 40, 50, 100, 200, 300, 500, 100
 export const statusName = {
     'not_start': '未开始',
     'in_progress': '进行中',
-    'ended': '已结束'
+    'ended': '已收官'
 }
 export function switchDataSource(){
     setPreferredCutoffDataSourceName(getNextCutoffDataSourceName())

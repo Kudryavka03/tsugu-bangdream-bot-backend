@@ -1,4 +1,4 @@
-import type { Context } from 'koishi'
+import type { Context, Session } from 'koishi'
 import { h, Logger, Schema } from 'koishi'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 
@@ -20,6 +20,7 @@ interface PlateListenerRule {
   keywords: string[][]
   expireAt: number
   remaining: number
+  initialCount: number
   createdAt: number
   updatedAt: number
 }
@@ -51,10 +52,12 @@ const MAX_HOURS = 5
 const DEFAULT_HOURS = 1
 const MAX_COUNT = 30
 const DEFAULT_COUNT = 5
-const MAX_KEYWORDS_PER_USER = 8
+const HOUR_MS = 60 * 60 * 1000
+const MAX_KEYWORDS_PER_RULE = 8
 const MIN_KEYWORD_LENGTH = 2
-const SINGLE_CHARACTER_KEYWORDS = new Set(['a', 'e', '跳', '车'])
+const SINGLE_CHARACTER_KEYWORDS = new Set(['e', '跳', 'a'])
 const VEHICLE_EMOJI = /[🚗🚕🚙🚌🚎🚓🚑🚒🚐🛻🚚🚛🚜🛴🚲🛵🏍🛺🚔🚍🚘🚖🚠🚟🚃🚋🚞🚝🚄🚅🚈🚂🚆🚇🚊🚉]\uFE0F?/gu
+const LAST_REMINDER_HINT = '本次推送为最后一次车牌推送。如需继续，请发送「继续监听」，或重新设置监听规则。'
 
 function clampInt(value: unknown, min: number, max: number, fallback: number) {
   if (typeof value !== 'number' || Number.isNaN(value)) return fallback
@@ -65,7 +68,12 @@ function clampInt(value: unknown, min: number, max: number, fallback: number) {
 }
 
 function normalizePlateText(text: string) {
-  return text.replace(/🐷|🐖|㊗\uFE0F?|祝\uFE0F?/g, '猪').replace(VEHICLE_EMOJI, '车').trim()
+  return text
+    .replace(/🐷|🐖|㊗\uFE0F?|祝\uFE0F?/g, '猪')
+    .replace(VEHICLE_EMOJI, '车')
+    .replace(/紅/g, '红')
+    .replace(/黃/g, '黄')
+    .trim()
 }
 
 function keywordLength(text: string) {
@@ -81,7 +89,7 @@ function acceptsKeywordLength(keyword: string) {
 }
 
 function expandKeyword(keyword: string) {
-  const matched = /^(?:红黄|黄红)(.*)$/.exec(keyword)
+  const matched = /^(?:红黄|黄红|黄紅|紅黄|紅黃|黃紅|红黃|黃红)(.*)$/.exec(keyword)
   if (!matched) return [keyword]
   const suffix = matched[1]
   return [`红${suffix}`, `黄${suffix}`]
@@ -90,11 +98,11 @@ function expandKeyword(keyword: string) {
 function keywordGroups(raw: unknown): string[][] {
   if (!Array.isArray(raw)) return []
   if (raw.every((item) => typeof item === 'string')) {
-    return raw.map((item) => normalizeKeyword(String(item))).filter((item) => item).map((item) => [item])
+    return raw.map((item) => item.trim()).filter(Boolean).map((item) => [item])
   }
   const groups = raw
     .filter((item) => Array.isArray(item))
-    .map((group) => group.map((item) => normalizeKeyword(String(item))).filter((item) => item))
+    .map((group) => group.map((item) => String(item).trim()).filter(Boolean))
     .filter((group) => group.length > 0)
   // The old greedy argument collapsed space-separated conditions into one group.
   // Multiple space-containing alternatives may already have been expanded from 红黄 or 黄红.
@@ -106,12 +114,12 @@ function keywordGroups(raw: unknown): string[][] {
   return groups
 }
 
-function groupSignature(group: string[]) {
-  return [...group].sort().join('\0')
+function normalizedKeywordGroups(raw: unknown) {
+  return keywordGroups(raw).map((group) => group.map(normalizeKeyword))
 }
 
-function ruleSignature(groups: string[][]) {
-  return groups.map(groupSignature).sort().join('\n')
+function groupSignature(group: string[]) {
+  return [...group].sort().join('\0')
 }
 
 function formatKeywords(raw: unknown) {
@@ -143,19 +151,20 @@ function parseKeywordInput(tokens: string[]) {
     const alternatives: string[] = []
     const seenAlternatives = new Set<string>()
     for (const part of parts) {
-      for (const keyword of expandKeyword(normalizeKeyword(part))) {
-        if (!keyword) continue
-        if (!acceptsKeywordLength(keyword)) {
+      for (const keyword of expandKeyword(part)) {
+        const normalized = normalizeKeyword(keyword)
+        if (!normalized) continue
+        if (!acceptsKeywordLength(normalized)) {
           tooShort.push(keyword)
           continue
         }
-        if (seenAlternatives.has(keyword)) continue
-        seenAlternatives.add(keyword)
+        if (seenAlternatives.has(normalized)) continue
+        seenAlternatives.add(normalized)
         alternatives.push(keyword)
       }
     }
     if (!alternatives.length) continue
-    const signature = groupSignature(alternatives)
+    const signature = groupSignature([...seenAlternatives])
     if (seenGroups.has(signature)) continue
     seenGroups.add(signature)
     groups.push(alternatives)
@@ -170,21 +179,20 @@ function parseKeywordInput(tokens: string[]) {
 }
 
 function ruleMatches(raw: unknown, text: string) {
-  const groups = keywordGroups(raw)
+  const groups = normalizedKeywordGroups(raw)
   return groups.length > 0 && groups.every((group) => group.some((keyword) => text.includes(keyword)))
 }
 
 function getPlateNumber(payload: PlatePayload) {
-  if (payload.number != null) return normalizePlateText(String(payload.number))
-  if (payload.roomNumber != null) return normalizePlateText(String(payload.roomNumber))
-  return ''
+  return String(payload.number ?? payload.roomNumber ?? '').trim()
 }
 
 function getPlateDescription(payload: PlatePayload) {
-  if (typeof payload.description === 'string' && payload.description.trim()) return normalizePlateText(payload.description)
-  if (typeof payload.title === 'string' && payload.title.trim()) return normalizePlateText(payload.title)
-  if (typeof payload.message === 'string' && payload.message.trim()) return normalizePlateText(payload.message)
-  if (typeof payload.content === 'string' && payload.content.trim()) return normalizePlateText(payload.content)
+  for (const field of [payload.description, payload.title, payload.message, payload.content]) {
+    if (typeof field !== 'string') continue
+    const text = field.trim()
+    if (text) return text
+  }
   return ''
 }
 
@@ -196,20 +204,6 @@ function stripPlate(text: string, plate: string) {
   return removed.replace(/\s+/g, ' ').trim()
 }
 
-function resolvePlateContent(payload: PlatePayload) {
-  const plate = getPlateNumber(payload)
-  const rawDescription = getPlateDescription(payload)
-  if (!plate) logger.warn('plate payload missing number')
-  return {
-    plate,
-    description: stripPlate(rawDescription, plate),
-  }
-}
-
-function getMatchText(payload: PlatePayload) {
-  return resolvePlateContent(payload).description.toLowerCase()
-}
-
 function escapeMarkdownBody(text: string) {
   return text.replace(/[\\`*_{}\[\]()#+\-.!|>]/g, (char) => `\\${char}`)
 }
@@ -218,20 +212,20 @@ function mentionUserId(session: { userId?: string, qq?: { d?: { author?: { membe
   return session.qq?.d?.author?.member_openid || session.userId || ''
 }
 
-function buildNotifyBody(payload: PlatePayload) {
-  const { plate, description } = resolvePlateContent(payload)
-  return [plate, description].filter(Boolean).join(' ')
-}
-
-function buildOnebotNotify(userIds: string[], body: string) {
+function buildOnebotLine(userIds: string[], body: string) {
   const mentions = userIds.flatMap((userId, index) => index === 0 ? [h.at(userId)] : [' ', h.at(userId)])
-  return body ? [...mentions, ` ${body}`] : mentions
+  return body ? [...mentions, mentions.length ? ` ${body}` : body] : mentions
 }
 
-async function deliverNotify(bot: { platform?: string, internal?: { sendMessage?: (channelId: string, data: unknown) => Promise<unknown> }, sendMessage: (channelId: string, content: any) => Promise<unknown> }, channelId: string, userIds: string[], body: string) {
+function buildQQLine(userIds: string[], body: string) {
+  return [...userIds.map((userId) => `<qqbot-at-user id="${userId.replace(/"/g, '')}" />`), escapeMarkdownBody(body)].filter(Boolean).join(' ')
+}
+
+async function deliverNotify(bot: { platform?: string, internal?: { sendMessage?: (channelId: string, data: unknown) => Promise<unknown> }, sendMessage: (channelId: string, content: any) => Promise<unknown> }, channelId: string, userIds: string[], body: string, lastUserIds: string[]) {
+  const footer = lastUserIds.length ? LAST_REMINDER_HINT : ''
+  const footerMentions = lastUserIds.length === userIds.length ? [] : lastUserIds
   if (bot.platform === 'qq' && typeof bot.internal?.sendMessage === 'function') {
-    const mentions = userIds.map((userId) => `<qqbot-at-user id="${userId.replace(/"/g, '')}" />`).join(' ')
-    const content = [mentions, body ? escapeMarkdownBody(body) : ''].filter(Boolean).join(' ')
+    const content = [buildQQLine(userIds, body), buildQQLine(footerMentions, footer)].filter(Boolean).join('\n\n')
     await bot.internal.sendMessage(channelId, {
       msg_type: 2,
       msg_seq: Math.floor(Math.random() * 65535) + 1,
@@ -241,10 +235,12 @@ async function deliverNotify(bot: { platform?: string, internal?: { sendMessage?
   }
   if (bot.platform === 'qq') {
     logger.warn('qq bot cannot send markdown mention, fallback to plain text')
-    await bot.sendMessage(channelId, body)
+    await bot.sendMessage(channelId, [body, footer].filter(Boolean).join('\n'))
     return
   }
-  await bot.sendMessage(channelId, buildOnebotNotify(userIds, body))
+  const content = buildOnebotLine(userIds, body)
+  if (footer) content.push('\n', ...buildOnebotLine(footerMentions, footer))
+  await bot.sendMessage(channelId, content)
 }
 
 async function readJsonBody(req: IncomingMessage) {
@@ -271,6 +267,7 @@ function writeJson(res: ServerResponse, statusCode: number, data: unknown) {
 }
 
 export function registerPlateListener(ctx: Context, config: PlateListenerConfig, commandConfig: Record<string, unknown> = {}) {
+  let pendingUpdates: Promise<unknown> | undefined
   ctx.model.extend('plate_listener_rule', {
     id: 'unsigned',
     platform: 'string',
@@ -282,6 +279,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     keywords: 'json',
     expireAt: 'unsigned',
     remaining: 'unsigned',
+    initialCount: { type: 'unsigned', initial: 0 },
     createdAt: 'unsigned',
     updatedAt: 'unsigned',
   }, {
@@ -293,11 +291,29 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     return row.expireAt > now && row.remaining > 0
   }
 
+  function isResumableRule(row: PlateListenerRule) {
+    return row.remaining === 0 && row.initialCount > 0
+  }
+
   function latestRule(rows: PlateListenerRule[]) {
     return rows.reduce<PlateListenerRule | undefined>((latest, row) => {
       if (!latest || row.updatedAt > latest.updatedAt || (row.updatedAt === latest.updatedAt && row.id > latest.id)) return row
       return latest
     }, undefined)
+  }
+
+  function isReminderGroup(rule: PlateListenerRule, session: { channelId?: string, guildId?: string }) {
+    return rule.channelId === session.channelId && (rule.guildId || '') === (session.guildId || '')
+  }
+
+  function formatActiveRules(rows: PlateListenerRule[], session: { channelId?: string, guildId?: string }, now: number) {
+    const target = latestRule(rows)
+    const targetText = target && isReminderGroup(target, session) ? '本群' : `群 ${target?.channelId}`
+    const lines = [...rows].sort((a, b) => a.id - b.id).map((row) => {
+      const leftMinutes = Math.max(1, Math.ceil((row.expireAt - now) / 60000))
+      return `#${row.id} 条件=${formatKeywords(row.keywords)} 剩余提醒=${row.remaining} 剩余时长≈${leftMinutes}分钟`
+    })
+    return `你的车牌监听规则:\n提醒群: ${targetText}\n${lines.join('\n')}`
   }
 
   async function listUserRules(session: { platform: string, userId?: string }) {
@@ -308,75 +324,130 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     }) as PlateListenerRule[]
   }
 
+  async function queueListenerUpdate<T>(work: () => Promise<T>) {
+    const update = (pendingUpdates ?? Promise.resolve()).then(work, work)
+    pendingUpdates = update
+    try {
+      return await update
+    } finally {
+      if (pendingUpdates === update) pendingUpdates = undefined
+    }
+  }
+
+  async function rememberRule(row: PlateListenerRule, group?: { channelId: string, guildId: string }) {
+    const owner = { platform: row.platform, userId: row.userId }
+    const result = await ctx.database.set('plate_listener_rule', {
+      ...owner,
+      ...group,
+      id: row.id,
+      createdAt: row.createdAt,
+      remaining: row.remaining,
+    }, {
+      remaining: 0,
+      initialCount: row.initialCount || DEFAULT_COUNT,
+      updatedAt: Date.now(),
+    })
+    if (result?.matched === 0) return false
+    await ctx.database.remove('plate_listener_rule', { ...owner, id: { $ne: row.id }, remaining: 0 })
+    return true
+  }
+
+  async function configureListener(session: Session, settings?: { keywords: string[], time?: number, count?: number }) {
+    if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) {
+      return '该指令仅支持群聊场景。'
+    }
+    const { platform, userId, channelId, guildId, selfId } = session
+    return queueListenerUpdate(async () => {
+      const rows = await listUserRules(session)
+      const now = Date.now()
+      const active = rows.filter((row) => isActiveRule(row, now))
+      const target = latestRule(active)
+      if (target) {
+        const guidance = isReminderGroup(target, session)
+          ? '请先发送「取消监听」，再重新设置。'
+          : '如需在本群监听车牌，可以发送「转移监听」。如需修改规则，请发送「取消监听」再重新设置规则。'
+        return `你已有有效的车牌监听。\n${formatActiveRules(active, session, now)}\n${guidance}`
+      }
+
+      const saved = latestRule(rows.filter(isResumableRule))
+      if (!settings && !saved) return '你没有可继续的车牌监听，请先发送「监听车牌」设置规则。'
+      const parsed = settings ? parseKeywordInput(settings.keywords) : { ok: true as const, groups: keywordGroups(saved.keywords) }
+      if (!parsed.ok) return parsed.error
+      const requestedKeywords = new Set(normalizedKeywordGroups(parsed.groups).flat())
+      if (settings && requestedKeywords.size > MAX_KEYWORDS_PER_RULE) {
+        return `每条规则最多可提交 ${MAX_KEYWORDS_PER_RULE} 个关键词。`
+      }
+
+      const time = settings ? settings.time : (saved.expireAt - saved.createdAt) / HOUR_MS
+      const timeHours = clampInt(time, 1, MAX_HOURS, DEFAULT_HOURS)
+      const reminderCount = clampInt(settings ? settings.count : saved.initialCount, 1, MAX_COUNT, DEFAULT_COUNT)
+      const nextRule = {
+        platform,
+        channelId,
+        guildId: guildId || '',
+        botSelfId: selfId || '',
+        userId,
+        mentionId: mentionUserId(session),
+        keywords: parsed.groups,
+        expireAt: now + timeHours * HOUR_MS,
+        remaining: reminderCount,
+        initialCount: reminderCount,
+        createdAt: now,
+        updatedAt: now,
+      }
+      if (saved) {
+        const result = await ctx.database.set('plate_listener_rule', { id: saved.id, platform, userId, remaining: 0 }, nextRule)
+        if (result?.matched === 0) return '车牌监听状态已变化，请重新发送指令。'
+      } else {
+        await ctx.database.create('plate_listener_rule', nextRule)
+      }
+      const conditions = formatKeywords(parsed.groups)
+      logger.info(`${settings ? 'create' : 'resume'} rule platform=${platform} channel=${channelId} user=${userId} keywords=${conditions} hours=${timeHours} count=${reminderCount}`)
+      return `已${settings ? '开启' : '继续'}车牌监听\n条件: ${conditions}\n时效: ${timeHours} 小时\n提醒次数: ${reminderCount} 次\n当前关键词: ${requestedKeywords.size}/${MAX_KEYWORDS_PER_RULE}\n提醒群: 本群`
+    })
+  }
+
   ctx.middleware(async (session, next) => {
     if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) return next()
     const content = session.quote ? session.stripped?.content ?? session.content : session.content
     if (!/^1{1,5}$/.test(content?.trim() ?? '')) return next()
 
-    const now = Date.now()
-    const active = (await listUserRules(session)).filter((row) => isActiveRule(row, now))
-    const target = latestRule(active)
-    const guildId = session.guildId || ''
-    if (!target || target.channelId !== session.channelId || (target.guildId || '') !== guildId) return next()
+    const cancelled = await queueListenerUpdate(async () => {
+      const now = Date.now()
+      const active = (await listUserRules(session)).filter((row) => isActiveRule(row, now))
+      const target = latestRule(active)
+      if (!target || !isReminderGroup(target, session)) return false
 
-    const result = await ctx.database.remove('plate_listener_rule', {
-      id: { $in: active.map((row) => row.id) },
-      platform: session.platform,
-      userId: session.userId,
-      channelId: session.channelId,
-      guildId,
-    })
-    if (result?.removed === 0) return next()
-    logger.info(`remove rules by reply platform=${session.platform} channel=${session.channelId} user=${session.userId}`)
-    return '收到'
-  })
-
-  async function retargetUserRules(session: { platform: string, channelId?: string, guildId?: string, selfId?: string, userId?: string, qq?: { d?: { author?: { member_openid?: string } } } }, now: number) {
-    if (!session.userId || !session.channelId) return { changed: false, rows: [] as PlateListenerRule[] }
-    const rows = await listUserRules(session)
-    const guildId = session.guildId || ''
-    const botSelfId = session.selfId || ''
-    const mentionId = mentionUserId(session)
-    const changed = rows.some((row) => row.channelId !== session.channelId || (row.guildId || '') !== guildId || (row.botSelfId || '') !== botSelfId || (row.mentionId || '') !== mentionId)
-    if (changed) {
-      await ctx.database.set('plate_listener_rule', {
-        platform: session.platform,
-        userId: session.userId,
-      }, {
-        channelId: session.channelId,
-        guildId,
-        botSelfId,
-        mentionId,
-        updatedAt: now,
-      })
-      for (const row of rows) {
-        row.channelId = session.channelId
-        row.guildId = guildId
-        row.botSelfId = botSelfId
-        row.mentionId = mentionId
-        row.updatedAt = now
+      const group = { channelId: session.channelId, guildId: session.guildId || '' }
+      if (!(await rememberRule(target, group))) return false
+      const otherIds = active.filter((row) => row.id !== target.id && isReminderGroup(row, session)).map((row) => row.id)
+      if (otherIds.length) {
+        await ctx.database.remove('plate_listener_rule', {
+          id: { $in: otherIds },
+          platform: session.platform,
+          userId: session.userId,
+          ...group,
+        })
       }
-      logger.info(`retarget platform=${session.platform} user=${session.userId} channel=${session.channelId}`)
-    }
-    return { changed, rows }
-  }
+      logger.info(`pause rules by reply platform=${session.platform} channel=${session.channelId} user=${session.userId}`)
+      return true
+    })
+    return cancelled ? '好的' : next()
+  })
 
   ctx.command('监听车牌 <...keywords:string>', '在当前群开启车牌关键词监听', commandConfig)
     .alias('车牌监听')
     .option('time', '-t, --time <time:number> 监听时长，单位小时，默认 1，最高 5')
-    .option('count', '-c <count:number> 提醒条数，默认 5，最高 30')
+    .option('count', '-c, --count <count:number> 提醒条数，默认 5，最高 30')
     .usage([
-      '在当前群注册车牌关键词监听。仅群聊可用。',
-      '关键词不区分大小写，按包含关系匹配描述。空格分隔的条件必须同时满足。',
-      `同一个条件里可用 /、\\ 或 | 分隔多个词，命中其中任意一个即可。同一次添加只能使用其中一种，混用不会添加。每个词至少 ${MIN_KEYWORD_LENGTH} 个字符，单独的 ${[...SINGLE_CHARACTER_KEYWORDS].join('、')} 不受此限制。`,
-      '红黄X 和 黄红X 会自动转换为 红X/黄X，例如红黄跳、黄红跳都会变成红跳/黄跳。',
-      '🐷、🐖、㊗️ 和「祝」都会自动转换为「猪」，车牌内容里的这些写法也会先转换再匹配。',
-      '🚗、🚌、🚆 等车辆表情会在关键词和车牌描述中自动转换为「车」。',
-      '匹配时会先去掉 number 字段中的车牌号。描述里所有与该车牌号相同的独立数字都会去掉，避免重复车牌号触发关键词；提醒时这个车牌号只放在描述前面一次。',
-      '同一条规则里的条件共用同一时效和提醒次数。想分开设置时，请分多次添加。',
-      `每人最多 ${MAX_KEYWORDS_PER_USER} 个不重复关键词。完全相同的条件组合不会重复添加。`,
-      '每位用户同时只在一个群收到提醒。在某个群新增或修改监听后，提醒目标改为该群。',
-      '同一群里命中的用户会在同一条消息里被同时 @，后面依次是车牌号和描述。提醒次数用完或超过时效后，对应规则自动失效。',
+      '在当前群注册车牌关键词监听。目前仅群聊可用。',
+      '每人同时只能设置一条有效规则。要换提醒群，请在目标群发送「转移监听」。要修改规则，请先发送「取消监听」再重新设置。',
+      `关键词除了${[...SINGLE_CHARACTER_KEYWORDS].join('/')}以外，必须两个字以上才可以添加`,
+      '关键词不区分大小写。空格隔开多个关键词，使用空格隔开的关键词需要所有关键词满足才会艾特你',
+      '如果需要添加多个条件，则使用/关键词将多个条件接在一起',
+      '例如：监听车牌 37/38w 跳/e  他会首先检查车牌是否有包含关键词37或者38w，然后检查是否包含跳或者e。当二者均满足时才会推送车牌',
+      '例如：监听车牌 37/38w e 他会首先检查车牌是否有包含关键词37或者38w，然后检查是否包含e。当二者均满足时才会推送车牌',
+      '例如：监听车牌 猪车 他会检查车牌是否为猪车（🐷、🐖、㊗️ 和「祝」都会自动转换为「猪」；🚗、🚌、🚆 等车辆表情同理），符合的车牌会被推送',
     ].join('\n'))
     .example('监听车牌 37w')
     .example('监听车牌 38w 猪车')
@@ -384,63 +455,14 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     .example('监听车牌 红黄跳')
     .example('监听车牌 a 38w')
     .example('监听车牌 37w -t 5 -c 30')
-    .action(async ({ session, options }, ...keywords) => {
-      if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) {
-        return '该指令仅支持群聊场景。'
-      }
-      const current = {
-        platform: session.platform,
-        channelId: session.channelId,
-        guildId: session.guildId,
-        selfId: session.selfId,
-        userId: session.userId,
-        qq: (session as { qq?: { d?: { author?: { member_openid?: string } } } }).qq,
-      }
-      const parsed = parseKeywordInput(keywords)
-      if (!parsed.ok) return parsed.error
-      const requestedKeywords = new Set(parsed.groups.flat())
-      if (requestedKeywords.size > MAX_KEYWORDS_PER_USER) {
-        return `单次最多可提交 ${MAX_KEYWORDS_PER_USER} 个关键词。`
-      }
-      const now = Date.now()
-      const userRules = await listUserRules(current)
-      const activeRules = userRules.filter((row) => isActiveRule(row, now))
-      const existingGroups = activeRules.flatMap((row) => keywordGroups(row.keywords))
-      const existingKeywords = new Set(existingGroups.flat())
-      const addedKeywords = [...requestedKeywords].filter((keyword) => !existingKeywords.has(keyword))
-      const remainQuota = Math.max(0, MAX_KEYWORDS_PER_USER - existingKeywords.size)
-      if (addedKeywords.length > remainQuota) {
-        return `你的监听关键词总上限为 ${MAX_KEYWORDS_PER_USER} 个，当前还可新增 ${remainQuota} 个。`
-      }
-      const { changed } = await retargetUserRules(current, now)
-      const targetLine = changed ? '提醒群已切换为本群。' : '提醒群: 本群'
-      const requestedSignature = ruleSignature(parsed.groups)
-      const duplicated = activeRules.some((row) => ruleSignature(keywordGroups(row.keywords)) === requestedSignature)
-      if (duplicated) {
-        return `这条监听条件已存在。${targetLine}你还可新增 ${remainQuota} 个关键词。`
-      }
-      const timeHours = clampInt(options.time, 1, MAX_HOURS, DEFAULT_HOURS)
-      const reminderCount = clampInt(options.count, 1, MAX_COUNT, DEFAULT_COUNT)
-      const expireAt = now + timeHours * 60 * 60 * 1000
-      const payload: Omit<PlateListenerRule, 'id'> = {
-        platform: current.platform,
-        channelId: current.channelId,
-        guildId: current.guildId || '',
-        botSelfId: current.selfId || '',
-        userId: current.userId,
-        mentionId: mentionUserId(session),
-        keywords: parsed.groups,
-        expireAt,
-        remaining: reminderCount,
-        createdAt: now,
-        updatedAt: now,
-      }
-      await ctx.database.create('plate_listener_rule', payload)
-      logger.info(`create rule platform=${current.platform} channel=${current.channelId} user=${current.userId} keywords=${formatKeywords(parsed.groups)} hours=${timeHours} count=${reminderCount}`)
-      return `已开启车牌监听\n条件: ${formatKeywords(parsed.groups)}\n时效: ${timeHours} 小时\n提醒次数: ${reminderCount} 次\n当前关键词: ${existingKeywords.size + addedKeywords.length}/${MAX_KEYWORDS_PER_USER}\n${targetLine}`
-    })
+    .action(({ session, options }, ...keywords) => configureListener(session, { keywords, time: options.time, count: options.count }))
 
-  ctx.command('查看车牌监听', '查看你在当前群的车牌监听规则', commandConfig)
+  ctx.command('继续监听', '在本群继续上一次车牌监听', commandConfig)
+    .usage('取消个人监听或用完提醒次数后，发送「继续监听」即可按原条件、时长和提醒次数开启新一轮，提醒发到发送指令的群。')
+    .example('继续监听')
+    .action(({ session }) => configureListener(session))
+
+  ctx.command('查看车牌监听', '查看你的有效车牌监听规则', commandConfig)
     .alias('车牌监听列表')
     .usage([
       '查看你自己仍然有效的车牌监听，以及当前会提醒到哪个群。仅群聊可用。',
@@ -457,25 +479,56 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
       const rows = await listUserRules(session)
       const active = rows.filter((row) => isActiveRule(row, now))
       if (!active.length) return '你目前没有有效的车牌监听。'
-      const target = latestRule(active)
-      const targetText = target?.channelId === session.channelId ? '本群' : `群 ${target?.channelId}`
-      const lines = active
-        .sort((a, b) => a.id - b.id)
-        .map((row) => {
-          const leftMinutes = Math.max(1, Math.ceil((row.expireAt - now) / 60000))
-          return `#${row.id} 条件=${formatKeywords(row.keywords)} 剩余提醒=${row.remaining} 剩余时长≈${leftMinutes}分钟`
-        })
-      return `你的车牌监听规则:\n提醒群: ${targetText}\n${lines.join('\n')}`
+      return formatActiveRules(active, session, now)
     })
 
-  ctx.command('取消监听 [id:number]', '取消你在当前群的车牌监听', commandConfig)
+  ctx.command('转移监听', '将你的车牌监听提醒移到本群', commandConfig)
+    .usage('在想接收提醒的群发送「转移监听」，即可按原有关键词、剩余次数和时效在该群接收提醒。仅群聊可用。')
+    .example('转移监听')
+    .action(async ({ session }) => {
+      if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) {
+        return '该指令仅支持群聊场景。'
+      }
+      return queueListenerUpdate(async () => {
+        const rows = await listUserRules(session)
+        const now = Date.now()
+        const active = rows.filter((row) => isActiveRule(row, now))
+        if (!active.length) return '你目前没有有效的车牌监听。'
+
+        const { platform, userId, channelId } = session
+        const botSelfId = session.selfId || ''
+        const mentionId = mentionUserId(session)
+        if (active.every((row) => isReminderGroup(row, session) && (row.botSelfId || '') === botSelfId && (row.mentionId || '') === mentionId)) {
+          return '你的车牌监听已在本群。'
+        }
+        const result = await ctx.database.set('plate_listener_rule', {
+          platform,
+          userId,
+          id: { $in: active.map((row) => row.id) },
+          expireAt: { $gt: now },
+          remaining: { $gt: 0 },
+        }, {
+          channelId,
+          guildId: session.guildId || '',
+          botSelfId,
+          mentionId,
+          updatedAt: now,
+        })
+        if (result?.matched === 0) return '你目前没有有效的车牌监听。'
+        logger.info(`retarget platform=${platform} user=${userId} channel=${channelId}`)
+        return '已将车牌监听转移到本群。'
+      })
+    })
+
+  ctx.command('取消监听 [id:number]', '取消你自己的车牌监听', commandConfig)
     .alias('找到车了', '找到了', '上车了', '上了', '已上车', '已上', '删除车牌监听', '取消车牌监听')
     .usage([
-      '取消你自己的车牌监听，表示已经找到车。仅群聊可用，不会影响其他成员。',
+      '在群聊中取消你自己的车牌监听，也可以从其他群取消。',
       '也可以直接发送：找到车了、找到了、上车了、上了、已上车、已上。',
       '在当前提醒群发送或回复 1、11、111、1111 或 11111，可取消你在该群的有效监听。',
       '不填写编号时，取消你的全部规则，不论它们原先登记在哪个群。',
-      '填写编号时，只取消对应规则，其余规则的提醒目标改为当前群。编号可通过「查看车牌监听」查询。',
+      '填写编号时，只取消对应规则。编号可通过「查看车牌监听」查询。',
+      '取消后可发送「继续监听」，按上一次的设置开启新一轮提醒。',
     ].join('\n'))
     .example('找到车了')
     .example('上车了')
@@ -489,34 +542,29 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
       if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) {
         return '该指令仅支持群聊场景。'
       }
-      const current = {
-        platform: session.platform,
-        channelId: session.channelId,
-        guildId: session.guildId,
-        selfId: session.selfId,
-        userId: session.userId,
-        qq: (session as { qq?: { d?: { author?: { member_openid?: string } } } }).qq,
-      }
-      if (id == null) {
-        await ctx.database.remove('plate_listener_rule', {
-          platform: session.platform,
-          userId: session.userId,
-        })
-        logger.info(`remove all rules platform=${session.platform} user=${session.userId}`)
-        return '收到'
-      }
-      const rows = await ctx.database.get('plate_listener_rule', {
-        id,
-        platform: session.platform,
-        userId: session.userId,
-      }) as PlateListenerRule[]
-      if (!rows.length) return '未找到该规则，或该规则不属于你。'
-      await ctx.database.remove('plate_listener_rule', { id })
-      const { changed, rows: rest } = await retargetUserRules(current, Date.now())
-      logger.info(`remove rule id=${id} platform=${session.platform} user=${session.userId} channel=${session.channelId}`)
-      const hasRest = rest.some((row) => row.id !== id && isActiveRule(row, Date.now()))
-      if (changed && hasRest) return `已取消规则 #${id}\n其余监听的提醒群已切换为本群。`
-      return `已取消规则 #${id}`
+      const owner = { platform: session.platform, userId: session.userId }
+      return queueListenerUpdate(async () => {
+        const rows = await listUserRules(session)
+        if (id != null) {
+          const row = rows.find((item) => item.id === id && item.remaining > 0)
+          if (!row || !(await rememberRule(row))) return '未找到该规则，或该规则不属于你。'
+          logger.info(`pause rule id=${id} platform=${owner.platform} user=${owner.userId} channel=${session.channelId}`)
+          return `已取消规则 #${id}`
+        }
+
+        const now = Date.now()
+        const previous = latestRule(rows.filter((row) => isActiveRule(row, now)))
+          ?? latestRule(rows.filter((row) => row.remaining > 0 || isResumableRule(row)))
+        if (previous && !isResumableRule(previous) && !(await rememberRule(previous))) {
+          return '车牌监听状态已变化，请重新发送指令。'
+        }
+        const otherIds = rows.filter((row) => row.id !== previous?.id).map((row) => row.id)
+        if (otherIds.length) {
+          await ctx.database.remove('plate_listener_rule', { ...owner, id: { $in: otherIds } })
+        }
+        logger.info(`pause all rules platform=${owner.platform} user=${owner.userId}`)
+        return 'OK'
+      })
     })
 
   ctx.command('取消全群车牌监听', '清空当前群所有人的车牌监听', commandConfig)
@@ -537,10 +585,10 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
       if (!(session.user?.authority > 1 || hasRequiredRole)) {
         return '你没有权限执行该操作（需要管理员/群主或更高权限）。'
       }
-      await ctx.database.remove('plate_listener_rule', {
+      await queueListenerUpdate(() => ctx.database.remove('plate_listener_rule', {
         platform: session.platform,
         channelId: session.channelId,
-      })
+      }))
       logger.info(`remove group rules platform=${session.platform} channel=${session.channelId}`)
       return '已取消本群全部车牌监听。'
     })
@@ -554,7 +602,8 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     if (!rows.length) return { matchedGroups: 0, matchedRules: 0 }
     const valid = rows.filter((row) => isActiveRule(row, now))
     if (!valid.length) return { matchedGroups: 0, matchedRules: 0 }
-    const text = getMatchText(payload)
+    if (!number) logger.warn('plate payload missing number')
+    const text = stripPlate(normalizePlateText(description), normalizePlateText(number)).toLowerCase()
     const matchedRows = valid.filter((row) => ruleMatches(row.keywords, text))
     if (!matchedRows.length) {
       logger.info(`no keyword hit number=${number || '-'}`)
@@ -569,6 +618,13 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
         latestByUser.set(key, row)
       }
     }
+    const matchedIds = new Set(matchedRows.map((row) => row.id))
+    const usersWithRemaining = new Set(valid
+      .filter((row) => row.remaining > 1 || !matchedIds.has(row.id))
+      .map((row) => `${row.platform}\0${row.userId}`))
+    const lastRuleIds = new Set([...latestByUser]
+      .filter(([key]) => !usersWithRemaining.has(key))
+      .map(([, row]) => row.id))
 
     const grouped = new Map<string, { platform: string, channelId: string, guildId: string, botSelfIds: Set<string>, rows: PlateListenerRule[] }>()
     for (const row of matchedRows) {
@@ -589,13 +645,16 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
       group.rows.push(row)
     }
 
+    const body = [number, stripPlate(description, number)].filter(Boolean).join(' ')
     const notifiedIds = new Set<number>()
     for (const group of grouped.values()) {
       const mentionIds = [...new Set(group.rows.map((row) => {
         const target = latestByUser.get(`${row.platform}\0${row.userId}`)
         return target?.mentionId || row.userId
       }))]
-      const body = buildNotifyBody(payload)
+      const lastMentionIds = [...new Set(group.rows
+        .filter((row) => lastRuleIds.has(row.id))
+        .map((row) => row.mentionId || row.userId))]
       const bots = ctx.bots.filter((bot) => bot.platform === group.platform)
       const selfIds = group.botSelfIds
       const orderedBots = [
@@ -609,7 +668,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
       let sent = false
       for (const bot of orderedBots) {
         try {
-          await deliverNotify(bot, group.channelId, mentionIds, body)
+          await deliverNotify(bot, group.channelId, mentionIds, body, lastMentionIds)
           sent = true
           break
         } catch (error) {
@@ -627,12 +686,13 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     for (const row of matchedRows) {
       if (!notifiedIds.has(row.id)) continue
       const remaining = row.remaining - 1
-      if (remaining <= 0) {
-        await ctx.database.remove('plate_listener_rule', { id: row.id })
+      const query = { id: row.id, createdAt: row.createdAt, remaining: row.remaining }
+      if (lastRuleIds.has(row.id)) {
+        await rememberRule(row)
+      } else if (remaining <= 0) {
+        await ctx.database.remove('plate_listener_rule', query)
       } else {
-        await ctx.database.set('plate_listener_rule', { id: row.id }, {
-          remaining,
-        })
+        await ctx.database.set('plate_listener_rule', query, { remaining })
       }
     }
     return { matchedGroups: grouped.size, matchedRules: notifiedIds.size }
@@ -640,14 +700,11 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
 
   const cleanupTimer = setInterval(async () => {
     try {
-      const now = Date.now()
-      const allRows = await ctx.database.get('plate_listener_rule', {}) as PlateListenerRule[]
-      const expiredIds = allRows.filter((row) => row.expireAt <= now || row.remaining <= 0).map((row) => row.id)
-      if (!expiredIds.length) return
-      for (const id of expiredIds) {
-        await ctx.database.remove('plate_listener_rule', { id })
-      }
-      logger.info(`cleanup expired rules count=${expiredIds.length}`)
+      const result = await queueListenerUpdate(() => ctx.database.remove('plate_listener_rule', {
+        expireAt: { $lte: Date.now() },
+        remaining: { $gt: 0 },
+      }))
+      if (result?.removed) logger.info(`cleanup expired rules count=${result.removed}`)
     } catch (error) {
       logger.warn(error)
     }
@@ -669,7 +726,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
         }
       }
       const payload = await readJsonBody(req)
-      const result = await handlePayload(payload)
+      const result = await queueListenerUpdate(() => handlePayload(payload))
       writeJson(res, 200, { ok: true, ...result })
     } catch (error) {
       logger.warn(error)

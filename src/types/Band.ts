@@ -1,13 +1,16 @@
+import * as path from 'path';
 import mainAPI from '@/types/_Main';
 import { parentPort, threadId, isMainThread } from 'worker_threads';
 import { Character } from '@/types/Character';
 import { Image, loadImage } from 'skia-canvas'
 import { downloadFileCache } from '@/api/downloadFileCache';
 import { formatNumber } from '@/types/utils';
-import { Bestdoriurl } from "@/config"
-import { convertSvgToPngBuffer } from '@/image/utils'
-import { assetErrorImageBuffer } from "@/image/utils";
+import { assetsRootPath, Bestdoriurl } from "@/config"
+import { assetErrorImage, assetErrorImageBuffer, convertSvgToPngBuffer, loadImageFromPath } from '@/image/utils'
 import { logger } from '@/logger';
+
+export const AVE_MUJICA_BAND_ID = 46;
+export const AVE_MUJICA_ICON_PATH = path.join(assetsRootPath, 'res', 'icon', 'band_46.png');
 
 export class Band {
     bandId: number;
@@ -19,7 +22,7 @@ export class Band {
     constructor(bandId: number) {
         this.bandId = bandId
         const bandData = mainAPI['singer'][bandId.toString()]
-        if (mainAPI['bands'][bandId.toString()] != undefined) {
+        if (mainAPI['bands'][bandId.toString()] != undefined || bandId === AVE_MUJICA_BAND_ID) {
             this.hasIcon = true;
         }
         if (bandData == undefined) {
@@ -57,6 +60,14 @@ let bandIconCache: { [bandId: number]: Image } = {}
 export async function getBandIcon(bandId: number): Promise<Image> {
     if (bandIconCache[bandId]) {
         return bandIconCache[bandId]
+    }
+    if (bandId === AVE_MUJICA_BAND_ID) {
+        const image = await loadImageFromPath(AVE_MUJICA_ICON_PATH)
+        if (image !== (await assetErrorImage)) {
+            bandIconCache[bandId] = image
+            logger('getBandIcon', 'Load Built-in Ave Mujica Icon Successful.')
+        }
+        return image
     }
     const iconSvgBuffer = await downloadFileCache(`${Bestdoriurl}/res/icon/band_${bandId}.svg`)
     

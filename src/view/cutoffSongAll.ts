@@ -1,4 +1,4 @@
-import { formatSongCutoffRatio, getSongCutoffData, getSongCutoffPoints } from '@/api/songCutoffData';
+import { canUseFlatSongCutoffs, formatSongCutoffRatio, getSongCutoffData, getSongCutoffPoints } from '@/api/songCutoffData';
 import { getSongT1History } from '@/api/songTopScoreData';
 import { drawCutoffChart, drawCutoffChartSongAll } from '@/components/chart/cutoffChart';
 import { drawDatablock } from '@/components/dataBlock';
@@ -30,11 +30,14 @@ export async function drawCutoffSongAll(
     if (Date.now() < startAt) return ['活动未开始'];
 
     const isMedley = event.eventType === 'medley';
+    const serverSongIds = event.getSongIds(mainServer);
+    const songIds = serverSongIds.length > 0 ? serverSongIds : event.getSongIds(Server.jp);
+    const allowFlatCutoffs = canUseFlatSongCutoffs(event.eventType, songIds.length);
     const t10Points = getSongCutoffData(mainServer, event.eventId, 10)
-        .then(data => getSongCutoffPoints(data, isMedley, songId));
+        .then(data => getSongCutoffPoints(data, isMedley, songId, allowFlatCutoffs));
     const results = await Promise.allSettled(songOverviewTiers.map(async tier => {
         const rawPoints = tier === 10 ? t10Points : getSongCutoffData(mainServer, event.eventId, tier)
-            .then(data => getSongCutoffPoints(data, isMedley, songId));
+            .then(data => getSongCutoffPoints(data, isMedley, songId, allowFlatCutoffs));
         const history = tier === 1 ? await getSongT1History(event, mainServer, songId, rawPoints, undefined, t10Points) : undefined;
         const points = history?.points ?? await rawPoints;
         if (points.length === 0) return undefined;

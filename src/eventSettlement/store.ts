@@ -57,10 +57,14 @@ export class EventSettlementStore {
             if (!record) return false;
             if (record.profile && !force) {
                 savedProfile = record.profile;
-                return false;
+                if (typeof savedProfile.publishUserId === 'boolean' || typeof profile.publishUserId !== 'boolean') {
+                    return false;
+                }
+                savedProfile = { ...savedProfile, publishUserId: profile.publishUserId };
+            } else {
+                savedProfile = profile;
             }
-            record.profile = profile;
-            savedProfile = profile;
+            record.profile = savedProfile;
             return true;
         });
         return savedProfile;

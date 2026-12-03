@@ -31,10 +31,19 @@ export async function getSongCutoffData(server: Server, eventId: number, tier: n
     return await getSongTrackerResponse(url, 1, 2) as SongCutoffData;
 }
 
-export function getSongCutoffPoints(data: SongCutoffData | undefined, isMedley: boolean, songId?: number): SongCutoffPoint[] {
+export function canUseFlatSongCutoffs(eventType: string, songCount?: number): boolean {
+    return eventType === 'medley' || eventType === 'versus' || songCount === 1;
+}
+
+export function getSongCutoffPoints(
+    data: SongCutoffData | undefined,
+    isMedley: boolean,
+    songId?: number,
+    allowFlatCutoffs: boolean = isMedley,
+): SongCutoffPoint[] {
     const cutoffs = data?.result === false ? undefined : data?.cutoffs;
     const points = Array.isArray(cutoffs)
-        ? (isMedley ? cutoffs : undefined)
+        ? (allowFlatCutoffs ? cutoffs : undefined)
         : (isMedley || songId === undefined ? undefined : cutoffs?.[songId]);
     if (!Array.isArray(points)) return [];
     return points.filter(point => Number.isFinite(point?.time) && Number.isFinite(point.ep))

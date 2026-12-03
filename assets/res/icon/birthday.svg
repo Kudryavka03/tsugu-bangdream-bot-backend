@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Sparkles -->
+  <path d="M22 24 L24.5 30 L30.5 32.5 L24.5 35 L22 41 L19.5 35 L13.5 32.5 L19.5 30 Z" fill="#f31864"/>
+  <path d="M104 18 L106 23 L111 25 L106 27 L104 32 L102 27 L97 25 L102 23 Z" fill="#ff7aa8"/>
+  <circle cx="18" cy="54" r="3" fill="#ff94ba"/>
+
+  <!-- 3 Candle flames -->
+  <path d="M40 12 C45 18 46.5 23 44.5 26.5 C43 29 37 29 35.5 26.5 C33.5 23 35 18 40 12 Z" fill="#ff8a1e"/>
+  <path d="M40 17 C42.5 20.5 43 23.5 41.5 25.5 C40.5 26.8 39.5 26.8 38.5 25.5 C37 23.5 37.5 20.5 40 17 Z" fill="#ffd84d"/>
+
+  <path d="M60 8 C65.5 14.5 67 20 65 23.8 C63.3 26.5 56.7 26.5 55 23.8 C53 20 54.5 14.5 60 8 Z" fill="#ff8a1e"/>
+  <path d="M60 13.5 C62.7 17.2 63.3 20.5 61.7 22.7 C60.6 24 59.4 24 58.3 22.7 C56.7 20.5 57.3 17.2 60 13.5 Z" fill="#ffd84d"/>
+
+  <path d="M80 12 C85 18 86.5 23 84.5 26.5 C83 29 77 29 75.5 26.5 C73.5 23 75 18 80 12 Z" fill="#ff8a1e"/>
+  <path d="M80 17 C82.5 20.5 83 23.5 81.5 25.5 C80.5 26.8 79.5 26.8 78.5 25.5 C77 23.5 77.5 20.5 80 17 Z" fill="#ffd84d"/>
+
+  <!-- Candles -->
+  <rect x="35.5" y="29" width="9" height="19" rx="3" fill="#ff5c93"/>
+  <rect x="35.5" y="34" width="9" height="4" fill="#ffeef4"/>
+
+  <rect x="55.5" y="26" width="9" height="22" rx="3" fill="#f31864"/>
+  <rect x="55.5" y="32" width="9" height="4" fill="#ffeef4"/>
+
+  <rect x="75.5" y="29" width="9" height="19" rx="3" fill="#ff5c93"/>
+  <rect x="75.5" y="34" width="9" height="4" fill="#ffeef4"/>
+
+  <!-- Top tier cake -->
+  <rect x="26" y="45" width="68" height="28" rx="9" fill="#f31864"/>
+  <!-- Top tier scalloped cream frosting -->
+  <path d="M26 52 C26 47 30 44 35 44 L85 44 C90 44 94 47 94 52 L94 57 C90.5 61 85.5 61 82 57 C78.5 62 72.5 62 69 57 C65 62.5 58 62.5 54 57 C50 62 44 62 40 57 C36 61 30 61 26 57 Z" fill="#ffeef4"/>
+  <circle cx="38" cy="51" r="2.6" fill="#ff5c93"/>
+  <circle cx="60" cy="52" r="2.8" fill="#f31864"/>
+  <circle cx="82" cy="51" r="2.6" fill="#ff5c93"/>
+
+  <!-- Bottom tier cake -->
+  <rect x="14" y="70" width="92" height="36" rx="11" fill="#d81558"/>
+  <!-- Bottom tier scalloped cream frosting -->
+  <path d="M14 78 C14 73 18 70 23 70 L97 70 C102 70 106 73 106 78 L106 84 C101.5 89 95.5 89 91 84 C86 90 79 90 74 84 C69 90.5 61 90.5 56 84 C51 90 43 90 38 84 C33 89.5 26 89.5 21 84 C18 87 15.5 86 14 84 Z" fill="#ffeef4"/>
+  <circle cx="31" cy="77" r="3" fill="#ff5c93"/>
+  <circle cx="60" cy="78" r="3.2" fill="#f31864"/>
+  <circle cx="89" cy="77" r="3" fill="#ff5c93"/>
+
+  <!-- Cake plate base -->
+  <rect x="8" y="104" width="104" height="10" rx="5" fill="#c2104c"/>
+</svg>

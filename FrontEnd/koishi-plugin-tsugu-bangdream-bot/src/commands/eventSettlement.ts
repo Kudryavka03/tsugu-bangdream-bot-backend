@@ -131,7 +131,7 @@ export function registerEventSettlementCommands(
         });
 
     ctx.command('查结榜图', '查看本群的国服活动 PT 结榜图', { ...settings, checkArgCount: true })
-        .usage('仅限群聊。默认查看最近一期已结束的国服活动。')
+        .usage('仅限群聊。默认查看最近一期已收官的国服活动。')
         .option('eventId', eventOption)
         .option('group', '--group <group:string> 指定群组 ID，也可写为 平台:群组ID')
         .example('查结榜图 --event 329')

@@ -1,4 +1,4 @@
-import { formatSongCutoffRatio, getSongCutoffData, getSongCutoffPoints } from '@/api/songCutoffData';
+import { canUseFlatSongCutoffs, formatSongCutoffRatio, getSongCutoffData, getSongCutoffPoints } from '@/api/songCutoffData';
 import { getSongT1History, SongTopCorrection } from '@/api/songTopScoreData';
 import { Event, hasSongRanking } from '@/types/Event';
 import { Server } from '@/types/Server';
@@ -37,6 +37,7 @@ export async function drawCutoffSongsDetail(
     }
     if (isMedley && songIdFilter !== undefined) return ['错误: 组曲活动只提供整组歌榜'];
     if (songIdFilter !== undefined && !songIds.includes(songIdFilter)) return [`错误: 活动中不存在歌曲${songIdFilter}`];
+    const allowFlatCutoffs = canUseFlatSongCutoffs(event.eventType, songIds.length);
     const selectedSongs = songIdFilter !== undefined ? [songIdFilter] : isMedley ? songIds.slice(0, 1) : songIds;
     const songList = selectedSongs.map(songId => new Song(songId));
 
@@ -49,7 +50,7 @@ export async function drawCutoffSongsDetail(
     const [histories, tierData] = await Promise.all([
         Promise.all(songList.map(song => getSongT1History(
             event, mainServer, isMedley ? undefined : song.songId,
-            t1Data.then(data => getSongCutoffPoints(data, isMedley, song.songId)),
+            t1Data.then(data => getSongCutoffPoints(data, isMedley, song.songId, allowFlatCutoffs)),
         ))),
         tier === 1 ? undefined : getSongCutoffData(mainServer, eventId, tier),
     ]);
@@ -65,7 +66,7 @@ export async function drawCutoffSongsDetail(
     for (const [index, song] of songList.entries()) {
         const songId = song.songId;
         const { points: t1List, latestCorrection } = histories[index];
-        const tierList = tier === 1 ? t1List : getSongCutoffPoints(tierData, isMedley, songId);
+        const tierList = tier === 1 ? t1List : getSongCutoffPoints(tierData, isMedley, songId, allowFlatCutoffs);
         if (!t1List.length || !tierList.length) {
             continue;
         }

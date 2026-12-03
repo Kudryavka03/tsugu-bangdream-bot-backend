@@ -23,7 +23,7 @@ function isPositiveInteger(value: unknown): value is number {
 
 function findSettlementEvent(eventId: number | undefined, now: number): Event | string {
     const selectedId = eventId ?? getLatestEndedEventId(Server.cn, now);
-    if (selectedId === undefined) return '暂无已结束的国服活动。';
+    if (selectedId === undefined) return '暂无已收官的国服活动。';
 
     const event = new Event(selectedId);
     const startAt = event.startAt?.[Server.cn];
@@ -53,7 +53,7 @@ export function createEventSettlementRouter(
     const pendingProfiles = new Map<string, Promise<EventSettlementPlayerSnapshot | undefined>>();
 
     async function withProfile(groupId: string, eventId: number, record: EventSettlementRecord): Promise<EventSettlementRecord> {
-        if (record.profile) return record;
+        if (typeof record.profile?.publishUserId === 'boolean') return record;
         const key = JSON.stringify([groupId, eventId, record.playerId]);
         let pending = pendingProfiles.get(key);
         if (!pending) {

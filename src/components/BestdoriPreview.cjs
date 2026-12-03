@@ -70,7 +70,7 @@ function loadNoteAssets() {
  * @returns Promise<Buffer>
  */
 async function DrawPreview ({ meta, chartData }) {
-    const { id, title, artist, author, diff, level, cover } = meta;
+    const { id, title, artist, author, diff, level, cover, mirror } = meta;
     var chart = chartData
     // 根据BPM和beat计算出真实时间
     /*
@@ -285,6 +285,23 @@ async function DrawPreview ({ meta, chartData }) {
         8 + coverWidth,
         128)
     ctx.restore();
+
+    if (mirror) {
+        ctx.save();
+        ctx.fillStyle = '#d97706';
+        ctx.fillRect(8, 8 + coverWidth + 24, coverWidth, 28);
+        ctx.fillStyle = '#FFF';
+        ctx.font = 'bold 16px "Arial"';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+            'MIRROR',
+            8 + coverWidth / 2,
+            8 + coverWidth + 38,
+            coverWidth
+        );
+        ctx.restore();
+    }
     
     /*
     // 写标题、艺术家、作者和版权信息

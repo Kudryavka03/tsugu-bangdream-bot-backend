@@ -5,13 +5,19 @@ const test = require('node:test')
 const { App } = require('koishi')
 const { registerPlateListener } = require('../lib/plateListener')
 
-async function setupListener(t) {
+const finalReminder = '本次推送为最后一次车牌推送。如需继续，请发送「继续监听」，或重新设置监听规则。'
+
+async function setupListener(t, platform = 'onebot', beforeSend) {
   const app = new App()
   const rows = []
   const messages = []
-  const session = { platform: 'onebot', channelId: 'group', guildId: 'group', userId: 'user', selfId: 'bot' }
+  const notifiedChannels = []
+  const session = { platform, channelId: 'group', guildId: 'group', userId: 'user', selfId: 'bot' }
   const findRows = (query) => rows.filter((row) => Object.entries(query).every(([key, value]) => {
-    return Array.isArray(value?.$in) ? value.$in.includes(row[key]) : row[key] === value
+    if (Array.isArray(value?.$in)) return value.$in.includes(row[key])
+    if (value?.$ne !== undefined) return row[key] !== value.$ne
+    if (value?.$gt !== undefined) return row[key] > value.$gt
+    return row[key] === value
   }))
   const createServer = http.createServer
   let server
@@ -30,7 +36,9 @@ async function setupListener(t) {
       async get(_table, query) { return findRows(query) },
       async create(_table, rule) { rows.push({ ...rule, id: ++nextRuleId }) },
       async set(_table, query, updates) {
-        for (const row of findRows(query)) Object.assign(row, updates)
+        const matches = findRows(query)
+        for (const row of matches) Object.assign(row, updates)
+        return { matched: matches.length }
       },
       async remove(_table, query) {
         const matches = findRows(query)
@@ -41,7 +49,18 @@ async function setupListener(t) {
     bots: [{
       platform: session.platform,
       selfId: session.selfId,
-      async sendMessage(_channelId, content) { messages.push(content.join('')) },
+      internal: {
+        async sendMessage(channelId, { markdown }) {
+          await beforeSend?.()
+          notifiedChannels.push(channelId)
+          messages.push(markdown.content)
+        },
+      },
+      async sendMessage(channelId, content) {
+        await beforeSend?.()
+        notifiedChannels.push(channelId)
+        messages.push(content.join(''))
+      },
     }],
     on(_event, dispose) { t.after(dispose) },
   }, { plateListenerHost: '127.0.0.1', plateListenerPort: 0, plateListenerPath: '/plate' })
@@ -50,6 +69,7 @@ async function setupListener(t) {
   return {
     rows,
     messages,
+    notifiedChannels,
     run(name, args = '', overrides = {}) {
       const command = app.$commander.get(name)
       return command.execute({ ...command.parse(args), session: { ...session, ...overrides } })
@@ -92,14 +112,122 @@ test('an existing rule saved with the old greedy parser is matched with the repa
   assert.match(await listener.run('查看车牌监听'), /猪车 且 跳\/e/)
   assert.equal(await listener.submit('39W150车大E q3 hyqh'), 0)
   assert.equal(await listener.submit('39W150🐷🚗跳 q3 hyqh'), 1)
+  assert.ok(listener.messages[0].endsWith('411392 39W150🐷🚗跳 q3 hyqh'))
 })
 
-test('cancelling all plate rules replies with 收到 without punctuation', async (t) => {
+test('an active rule blocks duplicate and different conditions across groups until cancelled', async (t) => {
+  const listener = await setupListener(t)
+  const otherGroup = { channelId: 'other-group', guildId: 'other-group' }
+  await listener.run('监听车牌', '猪车 跳/e -c 3')
+  const original = { ...listener.rows[0] }
+
+  for (const args of ['猪车 跳/e -t 5 -c 30', '39w', 'x']) {
+    const reply = await listener.run('车牌监听', args)
+    assert.match(reply, /请先发送「取消监听」/)
+    assert.match(reply, /提醒群: 本群/)
+    assert.match(reply, /#1 条件=猪车 且 跳\/e 剩余提醒=3 剩余时长≈\d+分钟/)
+  }
+  for (const args of ['', '39w']) {
+    const crossGroupReply = await listener.run('监听车牌', args, otherGroup)
+    assert.match(crossGroupReply, /提醒群: 群 group/)
+    assert.match(crossGroupReply, /条件=猪车 且 跳\/e/)
+    assert.match(crossGroupReply, /如需在本群监听车牌，可以发送「转移监听」。如需修改规则，请发送「取消监听」再重新设置规则。/)
+  }
+  assert.deepEqual(listener.rows, [original])
+
+  assert.equal(await listener.run('取消监听', '', otherGroup), 'OK')
+  assert.match(await listener.run('监听车牌', '39w', otherGroup), /已开启车牌监听/)
+  assert.equal(listener.rows[0].channelId, otherGroup.channelId)
+})
+
+test('transferring a listener moves delivery and preserves the rule and remaining reminders', async (t) => {
+  const listener = await setupListener(t, 'qq')
+  const target = { channelId: 'other-group', guildId: 'other-group', qq: { d: { author: { member_openid: 'new-mention' } } } }
+  await listener.run('监听车牌', '猪车 跳/e -t 2 -c 3')
+  await listener.run('监听车牌', '39w', { userId: 'other-user' })
+  const own = listener.rows[0]
+  const original = { ...own }
+  const other = { ...listener.rows[1] }
+  const expired = { ...original, id: 1000, expireAt: Date.now() - 1 }
+  listener.rows.push(expired)
+
+  assert.equal(await listener.run('转移监听', '', { ...target, userId: 'unknown-user' }), '你目前没有有效的车牌监听。')
+  assert.equal(await listener.run('转移监听', '', { ...target, isDirect: true }), '该指令仅支持群聊场景。')
+  assert.equal(await listener.run('转移监听', '', target), '已将车牌监听转移到本群。')
+  assert.deepEqual(own, {
+    ...original,
+    channelId: target.channelId,
+    guildId: target.guildId,
+    mentionId: 'new-mention',
+    updatedAt: own.updatedAt,
+  })
+  assert.deepEqual(listener.rows[1], other)
+  assert.equal(expired.channelId, original.channelId)
+  assert.equal(await listener.run('转移监听', '', target), '你的车牌监听已在本群。')
+  assert.match(await listener.run('查看车牌监听', '', target), /提醒群: 本群/)
+
+  assert.equal(await listener.submit('猪车跳'), 1)
+  assert.deepEqual(listener.notifiedChannels, [target.channelId])
+  assert.equal(listener.messages[0], '<qqbot-at-user id="new-mention" /> 411392 猪车跳')
+  assert.equal(own.remaining, original.remaining - 1)
+})
+
+test('cross-group cancellations are owner-scoped and numbered cancellation leaves other rules in place', async (t) => {
+  const listener = await setupListener(t)
+  const otherGroup = { channelId: 'other-group', guildId: 'other-group' }
+  await listener.run('监听车牌', '猪车')
+  await listener.run('监听车牌', '39w', { userId: 'other-user' })
+  const [own, other] = listener.rows
+  const originalOther = { ...other }
+  const legacy = { ...own, id: 1000, keywords: [['40w']] }
+  listener.rows.push(legacy)
+
+  assert.equal(await listener.run('取消监听', String(other.id), otherGroup), '未找到该规则，或该规则不属于你。')
+  assert.equal(await listener.run('取消监听', String(legacy.id), otherGroup), '已取消规则 #1000')
+  assert.deepEqual(listener.rows.filter((row) => row.remaining > 0), [own, other])
+  assert.equal(own.channelId, 'group')
+  assert.equal(await listener.submit('40w'), 0)
+
+  assert.equal(await listener.run('取消监听', '', otherGroup), 'OK')
+  assert.deepEqual(listener.rows.filter((row) => row.remaining > 0), [originalOther])
+})
+
+test('concurrent registrations for the same user create exactly one active rule', async (t) => {
+  const listener = await setupListener(t)
+  const replies = await Promise.all([
+    listener.run('监听车牌', '猪车'),
+    listener.run('车牌监听', '39w', { channelId: 'other-group', guildId: 'other-group' }),
+  ])
+
+  assert.equal(replies.filter((reply) => reply.startsWith('已开启车牌监听')).length, 1)
+  assert.equal(replies.filter((reply) => reply.includes('你已有有效的车牌监听')).length, 1)
+  assert.equal(listener.rows.length, 1)
+})
+
+test('legacy active rules are listed together and expired or exhausted rules allow new registrations', async (t) => {
+  const listener = await setupListener(t)
+  await listener.run('监听车牌', '猪车')
+  const first = listener.rows[0]
+  const legacy = { ...first, id: 1000, keywords: [['39w']] }
+  listener.rows.push(legacy)
+
+  const blocked = await listener.run('监听车牌', '40w')
+  assert.match(blocked, /#1 条件=猪车/)
+  assert.match(blocked, /#1000 条件=39w/)
+  first.expireAt = Date.now() - 1
+  legacy.remaining = 0
+
+  assert.match(await listener.run('监听车牌', '40w'), /已开启车牌监听/)
+  const current = await listener.run('查看车牌监听')
+  assert.deepEqual(current.match(/条件=\S+/g), ['条件=40w'])
+})
+
+test('cancelling all plate rules by command replies with OK without punctuation', async (t) => {
   const listener = await setupListener(t)
   for (const command of ['取消监听', '上了', '上车了', '已上', '已上车']) {
     await listener.run('监听车牌', '猪车 跳/e')
-    assert.equal(await listener.run(command), '收到', command)
-    assert.deepEqual(listener.rows, [])
+    assert.equal(await listener.run(command), 'OK', command)
+    assert.equal(await listener.run('查看车牌监听'), '你目前没有有效的车牌监听。', command)
   }
 })
 
@@ -107,16 +235,17 @@ test('one to five ones cancel the sender’s active rules, including in a quoted
   const listener = await setupListener(t)
   for (let count = 1; count <= 5; count++) {
     await listener.run('监听车牌', '猪车 跳/e')
-    await listener.run('监听车牌', '39w')
-    assert.equal(await listener.receive('1'.repeat(count)), '收到')
-    assert.deepEqual(listener.rows, [])
+    const first = listener.rows.find((row) => row.remaining > 0)
+    listener.rows.push({ ...first, id: 1000 + count, keywords: [['39w']] })
+    assert.equal(await listener.receive('1'.repeat(count)), '好的')
+    assert.equal(await listener.run('查看车牌监听'), '你目前没有有效的车牌监听。')
   }
 
   await listener.run('监听车牌', '猪车')
   assert.equal(await listener.receive('<at id="bot"/>111', {
     quote: { id: 'notification' },
     stripped: { content: '111' },
-  }), '收到')
+  }), '好的')
   assert.equal(await listener.receive('11111'), 'next')
 })
 
@@ -141,19 +270,223 @@ test('numeric replies leave other users, groups, private messages and nonmatchin
   listener.rows[0].expireAt = Date.now() - 1
   assert.equal(await listener.receive('1'), 'next')
   assert.equal(listener.rows.length, 2)
-  assert.equal(await listener.receive('1', { userId: 'other-user' }), '收到')
-  assert.deepEqual(listener.rows.map(({ userId }) => userId), ['user'])
+  assert.equal(await listener.receive('1', { userId: 'other-user' }), '好的')
+  assert.equal(await listener.run('查看车牌监听', '', { userId: 'other-user' }), '你目前没有有效的车牌监听。')
+  assert.equal(await listener.submit('猪车'), 0)
 })
 
-test('every supported vehicle emoji is equivalent to 车 in both keywords and descriptions', async (t) => {
+test('only e, 跳 and a can be added as single-character keywords', async (t) => {
+  const listener = await setupListener(t)
+  for (const keyword of ['车', '🚗', '🏍️', 'x']) {
+    assert.match(await listener.run('车牌监听', keyword), /单独的 e、跳、a 除外/)
+  }
+  assert.deepEqual(listener.rows, [])
+
+  assert.match(await listener.run('车牌监听', '37/38w e/跳/a --time 2 --count 8'), /提醒次数: 8 次/)
+  assert.deepEqual(listener.rows[0].keywords, [['37', '38w'], ['e', '跳', 'a']])
+  assert.equal(listener.rows[0].remaining, 8)
+})
+
+test('vehicle emojis match as 车 inside a keyword and descriptions keep their original glyphs', async (t) => {
   const listener = await setupListener(t)
   const vehicles = Array.from(new Intl.Segmenter().segment('🚗🚕🚙🚌🚎🚓🚑🚒🚐🛻🚚🚛🚜🛴🚲🛵🏍️🛺🚔🚍🚘🚖🚠🚟🚃🚋🚞🚝🚄🚅🚈🚂🚆🚇🚊🚉'), ({ segment }) => segment)
-  assert.match(await listener.run('监听车牌', vehicles[0]), /条件: 车/)
-  assert.deepEqual(listener.rows[0].keywords, [['车']])
-  for (const vehicle of vehicles.slice(1)) {
-    assert.match(await listener.run('监听车牌', vehicle), /这条监听条件已存在/, vehicle)
+  const alternatives = [...vehicles.map((vehicle) => `猪${vehicle}`), '猪车'].join('/')
+  assert.match(await listener.run('监听车牌', alternatives), /条件: 猪🚗/)
+  assert.deepEqual(listener.rows[0].keywords, [['猪🚗']])
+
+  const description = vehicles.map((vehicle) => `祝${vehicle}`).join(' ')
+  assert.equal(await listener.submit(description), 1)
+  assert.ok(listener.messages[0].endsWith(`411392 ${description}`))
+})
+
+test('matching treats pig spellings as equivalent while displays keep the original text', async (t) => {
+  const listener = await setupListener(t, 'qq')
+  assert.match(await listener.run('监听车牌', '🐷🚗 红黄跳/E'), /条件: 🐷🚗 且 红跳\/黄跳\/E/)
+  assert.deepEqual(listener.rows[0].keywords, [['🐷🚗'], ['红跳', '黄跳', 'E']])
+  assert.match(await listener.run('监听车牌', '猪车 红黄跳/e'), /条件=🐷🚗 且 红跳\/黄跳\/E/)
+  assert.match(await listener.run('查看车牌监听'), /条件=🐷🚗 且 红跳\/黄跳\/E/)
+
+  for (const pig of ['猪', '🐷', '🐖', '㊗️', '祝']) {
+    const description = `${pig}🏍️ 红黄跳`
+    assert.equal(await listener.submit(`411392 ${description}`), 1)
+    assert.equal(listener.messages.at(-1).split('\n')[0], `<qqbot-at-user id="user" /> 411392 ${description}`)
+  }
+})
+
+test('traditional red and yellow match independently without changing the notification', async (t) => {
+  const listener = await setupListener(t)
+  assert.match(await listener.run('监听车牌', '紅黃跳 -c 6'), /条件: 红跳\/黄跳/)
+  assert.match(await listener.run('监听车牌', '红黄跳'), /请先发送「取消监听」/)
+  assert.equal(await listener.submit('39W 紅黃'), 0)
+
+  for (const keyword of ['紅跳', '黃跳', '紅黃跳', '黃紅跳', '红黃跳', '黄紅跳']) {
+    const description = `39W ${keyword}`
+    assert.equal(await listener.submit(description), 1, keyword)
+    assert.ok(listener.messages.at(-1).split('\n')[0].endsWith(`411392 ${description}`), keyword)
   }
 
-  assert.equal(await listener.submit(vehicles.join(' ')), 1)
-  assert.ok(listener.messages[0].endsWith(`411392 ${vehicles.map(() => '车').join(' ')}`))
+  assert.match(await listener.run('监听车牌', '紅跳'), /条件: 紅跳/)
+  assert.equal(await listener.submit('39W 红跳'), 1)
+})
+
+test('the last reminder offers another run using the original rule in the group that requests it', async (t) => {
+  const listener = await setupListener(t)
+  const otherGroup = { channelId: 'other-group', guildId: 'other-group' }
+  await listener.run('监听车牌', '猪车 跳/e -t 2 -c 2')
+
+  assert.equal(await listener.submit('猪车跳'), 1)
+  assert.ok(listener.messages[0].endsWith('411392 猪车跳'))
+  assert.ok(!listener.messages[0].includes(finalReminder))
+  assert.equal(await listener.submit('猪车E'), 1)
+  assert.ok(listener.messages[1].endsWith(`411392 猪车E\n${finalReminder}`))
+  assert.equal(await listener.submit('猪车跳'), 0)
+  assert.equal(await listener.run('查看车牌监听'), '你目前没有有效的车牌监听。')
+
+  const beforeResume = Date.now()
+  await listener.run('继续监听', '', otherGroup)
+  const active = listener.rows.find((row) => row.remaining > 0)
+  assert.deepEqual(active?.keywords, [['猪车'], ['跳', 'e']])
+  assert.equal(active.channelId, otherGroup.channelId)
+  assert.equal(active.remaining, 2)
+  assert.ok(active.expireAt >= beforeResume + 2 * 60 * 60 * 1000)
+  assert.ok(active.expireAt <= Date.now() + 2 * 60 * 60 * 1000)
+
+  const blocked = await listener.run('继续监听')
+  assert.match(blocked, /已有有效的车牌监听/)
+  assert.equal(listener.rows.filter((row) => row.remaining > 0).length, 1)
+  assert.equal(await listener.submit('猪车跳'), 1)
+  assert.equal(await listener.submit('猪车E'), 1)
+  assert.deepEqual(listener.notifiedChannels, ['group', 'group', 'other-group', 'other-group'])
+  assert.ok(!listener.messages[2].includes(finalReminder))
+  assert.ok(listener.messages[3].endsWith(`411392 猪车E\n${finalReminder}`))
+
+  assert.equal(await listener.run('取消监听', '', otherGroup), 'OK')
+  assert.equal(await listener.run('查看车牌监听', '', otherGroup), '你目前没有有效的车牌监听。')
+  assert.equal(await listener.submit('猪车跳'), 0)
+  assert.match(await listener.run('继续监听', '', otherGroup), /已继续车牌监听/)
+  assert.equal(await listener.submit('猪车跳'), 1)
+  assert.equal(listener.notifiedChannels.at(-1), otherGroup.channelId)
+})
+
+for (const method of ['command', 'numbered command', 'numeric shortcut']) {
+  test(`a listener cancelled by ${method} resumes with its original settings and a full summary`, async (t) => {
+    const listener = await setupListener(t)
+    const otherGroup = { channelId: 'other-group', guildId: 'other-group' }
+    await listener.run('监听车牌', '猪车 跳/e -t 3 -c 4')
+    assert.equal(await listener.submit('猪车跳'), 1)
+
+    if (method === 'command') {
+      assert.equal(await listener.run('取消监听', '', otherGroup), 'OK')
+    } else if (method === 'numbered command') {
+      const id = listener.rows[0].id
+      assert.equal(await listener.run('取消监听', String(id), otherGroup), `已取消规则 #${id}`)
+    } else {
+      assert.equal(await listener.receive('111'), '好的')
+    }
+    assert.equal(await listener.run('查看车牌监听'), '你目前没有有效的车牌监听。')
+    assert.equal(await listener.submit('猪车E'), 0)
+    assert.match(await listener.run('继续监听', '', { ...otherGroup, userId: 'other-user' }), /没有可继续的车牌监听/)
+
+    const reply = await listener.run('继续监听', '', otherGroup)
+    assert.equal(reply, [
+      '已继续车牌监听',
+      '条件: 猪车 且 跳/e',
+      '时效: 3 小时',
+      '提醒次数: 4 次',
+      '当前关键词: 3/8',
+      '提醒群: 本群',
+    ].join('\n'))
+    assert.match(await listener.run('查看车牌监听', '', otherGroup), /提醒群: 本群\n.* 剩余提醒=4/)
+    assert.equal(await listener.submit('猪车E'), 1)
+    assert.deepEqual(listener.notifiedChannels, ['group', otherGroup.channelId])
+  })
+}
+
+test('continue immediately after cancel waits until the previous settings are saved', async (t) => {
+  const listener = await setupListener(t)
+  const otherGroup = { channelId: 'other-group', guildId: 'other-group' }
+  await listener.run('监听车牌', '猪车 -t 2 -c 3')
+
+  const cancelled = listener.run('取消监听')
+  const resumed = listener.run('继续监听', '', otherGroup)
+  assert.equal(await cancelled, 'OK')
+  assert.match(await resumed, /已继续车牌监听\n条件: 猪车\n时效: 2 小时\n提醒次数: 3 次/)
+  assert.equal(await listener.submit('猪车'), 1)
+  assert.deepEqual(listener.notifiedChannels, [otherGroup.channelId])
+})
+
+test('a shared QQ reminder addresses its last-reminder footer only to users who used up their reminders', async (t) => {
+  const listener = await setupListener(t, 'qq')
+  await listener.run('监听车牌', '猪车 -c 1')
+  await listener.run('监听车牌', '猪车 -c 2', { userId: 'other-user' })
+
+  assert.equal(await listener.submit('猪车'), 2)
+  assert.equal(listener.messages.length, 1)
+  const [body, footer] = listener.messages[0].split(/\n+/)
+  assert.equal(body, '<qqbot-at-user id="user" /> <qqbot-at-user id="other-user" /> 411392 猪车')
+  assert.equal(footer, `<qqbot-at-user id="user" /> ${finalReminder}`)
+
+  assert.equal(await listener.submit('猪车'), 1)
+  const [lastBody, lastFooter] = listener.messages[1].split(/\n+/)
+  assert.equal(lastBody, '<qqbot-at-user id="other-user" /> 411392 猪车')
+  assert.equal(lastFooter, finalReminder)
+})
+
+test('overlapping matching payloads consume the last reminder only once', async (t) => {
+  const listener = await setupListener(t, 'onebot', () => new Promise((resolve) => setTimeout(resolve, 25)))
+  await listener.run('监听车牌', '猪车 -c 1')
+
+  const matched = await Promise.all([listener.submit('猪车'), listener.submit('猪车跳')])
+  assert.deepEqual(matched.sort(), [0, 1])
+  assert.equal(listener.messages.length, 1)
+  assert.ok(listener.messages[0].endsWith(`\n${finalReminder}`))
+})
+
+test('continuing during the last delivery waits for its result', async (t) => {
+  let startSend
+  let finishSend
+  const sending = new Promise((resolve) => { startSend = resolve })
+  const receipt = new Promise((resolve) => { finishSend = resolve })
+  const listener = await setupListener(t, 'onebot', () => {
+    startSend()
+    return receipt
+  })
+  await listener.run('监听车牌', '猪车 -c 1')
+
+  const push = listener.submit('猪车')
+  await sending
+  const resume = listener.run('继续监听')
+  await new Promise((resolve) => setImmediate(resolve))
+  finishSend()
+
+  assert.equal(await push, 1)
+  assert.match(await resume, /已继续车牌监听/)
+  assert.match(await listener.run('查看车牌监听'), /剩余提醒=1/)
+})
+
+test('a legacy listener without a saved initial count resumes with the default reminder count', async (t) => {
+  const listener = await setupListener(t)
+  await listener.run('监听车牌', '猪车 -t 3 -c 1')
+  delete listener.rows[0].initialCount
+
+  assert.equal(await listener.submit('猪车'), 1)
+  assert.ok(listener.messages[0].endsWith(`\n${finalReminder}`))
+  const resume = await listener.run('继续监听')
+  assert.match(resume, /时效: 3 小时/)
+  assert.match(resume, /提醒次数: 5 次/)
+})
+
+test('a failed last reminder leaves the rule active for the next successful push', async (t) => {
+  let attempts = 0
+  const listener = await setupListener(t, 'onebot', () => {
+    if (++attempts === 1) throw new Error('test delivery failure')
+  })
+  await listener.run('监听车牌', '猪车 -c 1')
+
+  assert.equal(await listener.submit('猪车'), 0)
+  assert.deepEqual(listener.messages, [])
+  assert.match(await listener.run('查看车牌监听'), /剩余提醒=1/)
+  assert.equal(await listener.submit('猪车'), 1)
+  assert.ok(listener.messages[0].endsWith(`\n${finalReminder}`))
+  assert.equal(await listener.run('查看车牌监听'), '你目前没有有效的车牌监听。')
 })

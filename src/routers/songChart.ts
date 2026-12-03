@@ -39,7 +39,7 @@ router.post(
 );
 
 
-export async function commandSongChart(displayedServerList: Server[], songId: any, compress: boolean, difficultyId = 3,mirror): Promise<Array<Buffer | string>> {
+export async function commandSongChart(displayedServerList: Server[], songId: any, compress: boolean, difficultyId = 3, mirror = false): Promise<Array<Buffer | string>> {
     /*
     text = text.toLowerCase()
     var fuzzySearchResult = fuzzySearch(text)

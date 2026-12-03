@@ -67,6 +67,7 @@ export async function preCacheIcon() {
         getBandIcon(18)  // 用于缓存RAS
         getBandIcon(21)  // 用于缓存Morfonica
         getBandIcon(45)  // 用于缓存MyGO
+        getBandIcon(46)  // 用于缓存Ave Mujica
     
         for (const key in Server) {
             const value = Number(key)

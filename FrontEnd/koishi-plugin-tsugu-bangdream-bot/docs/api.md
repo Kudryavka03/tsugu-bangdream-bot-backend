@@ -65,14 +65,14 @@
 | `groupId` | string | 两个接口均须传入。Koishi 使用 `平台:群组ID`，没有群组 ID 时使用 `平台:频道ID`。 |
 | `targetGroupId` | string? | 查询接口可指定其他群组，使用 `平台:群组ID`。省略时查询 `groupId`，指定群组须有该期记录。 |
 | `groupTitle` | string? | 查询图片上显示的完整群标题，最多 210 个字符。省略时按查询目标生成标题。 |
-| `eventId` | number? | 指定已结束的活动，默认最近一期已结束的国服活动。登记时指定活动须同时传入 `force: true`。 |
+| `eventId` | number? | 指定已收官的活动，默认最近一期已收官的国服活动。登记时指定活动须同时传入 `force: true`。 |
 | `playerId` | string | 登记、移除或刷新时必填的十进制玩家 ID。Koishi 会将省略的命令参数解析为绑定的国服主 ID。 |
 | `ranking` | number | 登记时必填的正整数排名。 |
 | `pt` | number | 登记时必填的非负整数 PT。 |
 | `signature` | string? | 登记时可填写的自定义签名，最多 120 个字符。 |
-| `force` | boolean? | 覆盖同一玩家的成绩。与 `eventId` 同时使用时，可以补录超过 72 小时的已结束活动。 |
+| `force` | boolean? | 覆盖同一玩家的成绩。与 `eventId` 同时使用时，可以补录超过 72 小时的已收官活动。 |
 | `remove` | boolean? | 设为 `true` 后按玩家 ID 移除成绩，可指定活动，移除不限时。 |
-| `refresh` | boolean? | 设为 `true` 后从上游刷新对应玩家的资料快照，可指定已结束的活动。仅刷新已登记记录的资料。 |
+| `refresh` | boolean? | 设为 `true` 后从上游刷新对应玩家的资料快照，可指定已收官的活动。仅刷新已登记记录的资料。 |
 | `compress` | boolean? | 查询时可启用图片压缩。 |
 
 ### 查询团队 festival 活动舞台数据
@@ -312,12 +312,13 @@
 |:------:|:-------:|:-----:|:-----|
 | `displayedServerList` | [Server](#server-服务器)[] | - | 默认服务器列表，将会按顺序查询第一个有效的服务器。 |
 | `songId` | number | - | 指定的歌曲 ID 。 |
-| `difficultyText` | string | - | 指定谱面难度文本。 |
+| `difficultyId` | number? | `3` | 指定谱面难度 ID 。 |
 | `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `mirror` | boolean? | `false` | 是否生成镜像谱面。为 `true` 时响应将附带提示文本「当前谱面为镜像谱面」。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+一个 [Response](#响应对象) 列表。当生成镜像谱面时，会在谱面图片前包含提示文本「当前谱面为镜像谱面」。
 
 ### 查询歌曲分数表
 
@@ -426,6 +427,7 @@
 | `mainServer` | [Server](#serverid-服务器-id) | 用户的主服务器模式。 |
 | `displayedServerList` | [Server](#serverid-服务器-id)[] | 用户的默认服务器列表。 |
 | `shareRoomNumber` | boolean | 是否转发该用户的房间号。 `false` 则会忽视来自该用户的房间号。 |
+| `defaultMirrorChart` | boolean? | 是否默认生成镜像谱面。默认为 `false`。 |
 | `userPlayerList` | [tsuguUserServerInList](#tsuguuserserverinlist-服务器绑定数据)[] | 该用户绑定的服务器数据列表 |
 
 ##### tsuguUserServerInList 服务器绑定数据
@@ -447,7 +449,7 @@
 
 修改指定用户的数据。
 
-尽管接收一个 [PartialTsuguUser](#partialtsuguuser-修改用户数据) 作为参数，实际上只能够通过该 API 修改 `mainServer` , `displayedServerList` 和 `shareRoomNumber` 字段数据。
+尽管接收一个 [PartialTsuguUser](#partialtsuguuser-修改用户数据) 作为参数，实际上只能够通过该 API 修改 `mainServer` , `displayedServerList` , `shareRoomNumber` 和 `defaultMirrorChart` 字段数据。
 
 终结点: `POST /user/changeUserData`
 
@@ -468,6 +470,7 @@
 | `mainServer` | [Server](#serverid-服务器-id)? | 用户的主服务器模式。 |
 | `displayedServerList` | [Server](#serverid-服务器-id)[]? | 用户的默认服务器列表。 |
 | `shareRoomNumber` | boolean? | 是否转发该用户的房间号。 `false` 则会忽视来自该用户的房间号。 |
+| `defaultMirrorChart` | boolean? | 是否默认生成镜像谱面。 |
 | `userPlayerList` | [tsuguUserServerInList](#tsuguuserserverinlist-服务器绑定数据)[]? | 该用户绑定的服务器数据列表。长度必定等于全部服务器数，列表中每一项代表着对应服务器上的绑定数据，下标与 [Server](#serverid-服务器-id) 对应。 |
 
 #### 响应结构

@@ -217,6 +217,7 @@ export async function commandPlayerList(config, session) {
     }
     result += `当前主服务器: ${config_1.serverNameFullList[user.mainServer]}\n`;
     result += `默认显示服务器顺序: ${user.displayedServerList.map(s => config_1.serverNameFullList[s]).join(", ")}\n`;
+    result += `默认镜像谱面: ${user.defaultMirrorChart ? '开启' : '关闭'}\n`;
     return result;
 }
 // 切换玩家绑定信息ID
@@ -329,4 +330,35 @@ export async function commandSwitchShareRoomNumberMode(config, session, mode) {
         user.shareRoomNumber = mode;
         return `已${mode ? '开启' : '关闭'}车牌转发`;
     }
+}
+export async function setUserDefaultMirrorChart(config, session, mode) {
+    if (typeof mode !== 'boolean') {
+        return { ok: false, message: '错误: 未知的默认镜像谱面模式' };
+    }
+    if (config.RemoteDBSwitch) {
+        let user;
+        try {
+            user = await getUser(session, config);
+        }
+        catch (error) {
+            return { ok: false, message: error.message };
+        }
+        const tempData = await (0, remoteDB_1.changeUserData)(config.RemoteDBUrl, session.platform, session.userId, { defaultMirrorChart: mode });
+        if (tempData?.status != 'success') {
+            return { ok: false, message: tempData?.data || '错误: 修改默认镜像谱面设置失败' };
+        }
+        user.defaultMirrorChart = mode;
+    }
+    else {
+        const user = session.user?.tsugu ?? (await session.observeUser?.(['tsugu']))?.tsugu;
+        if (!user) {
+            return { ok: false, message: '错误: 无法获取当前用户数据' };
+        }
+        user.defaultMirrorChart = mode;
+    }
+    return { ok: true, message: `已${mode ? '开启' : '关闭'}默认镜像谱面（仅对当前用户生效）` };
+}
+export async function commandSwitchDefaultMirrorChart(config, session, mode) {
+    const result = await setUserDefaultMirrorChart(config, session, mode);
+    return result.message;
 }
