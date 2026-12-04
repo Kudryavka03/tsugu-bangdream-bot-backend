@@ -1,71 +1,89 @@
 import { Player } from "@/types/Player";
-import { Canvas, Image } from 'skia-canvas';
-import { drawList } from '@/components/list'
+import { Canvas, Image, loadImage } from 'skia-canvas';
 import { resizeImage } from "@/components/utils";
 import { Band } from "@/types/Band";
-import { drawTextWithImages } from "@/image/text";
+import { drawTextMeasureText, drawTextWithImages, setFontStyle } from "@/image/text";
 import { starList } from '@/components/list/rarity'
 import mainAPI from "@/types/_Main";
-import { Bestdoriurl } from "@/config";
-import { assetsRootPath } from "@/config";
+import { Bestdoriurl, assetsRootPath } from "@/config";
 import * as path from 'path'
 import { loadImageFromPath } from '@/image/utils';
+import { downloadFileCache } from '@/api/downloadFileCache';
+import { drawRoundedRectWithText } from '@/image/drawRect';
+import { drawCrispImage } from '@/image/resample';
+import { GUIDE_THEME } from '@/image/theme';
 
 
 interface drawBandDetailsInListOptions {
     [bandId: number]: Array<Canvas | Image | string>
 }
-//画乐队详情
+//画乐队详情（单画布直绘）
 async function drawBandDetailsInList(BandDetailsInListOptions: drawBandDetailsInListOptions, key?: string) {
+    const keys = Object.keys(BandDetailsInListOptions);
+    const iconCache = await Promise.all(
+        keys.map((id) => new Band(parseInt(id)).getLogo())
+    );
 
-    var getIconPromise:Promise<Image>[] = []
-    // 异步优化：牺牲一点CPU换来少一点的IO等待
-    for(let i in BandDetailsInListOptions){
-         const tempBandAsync = new Band(parseInt(i))
-         const fx = (async()=>{
-              return tempBandAsync.getLogo()
-         })()
-         getIconPromise.push(fx)
+    const cellWidth = 152;
+    const cellHeight = 100;
+    const logoWidth = 110;
+    const colsPerRow = 5; // 760 / 152 = 5
+    const rowCount = Math.max(1, Math.ceil(keys.length / colsPerRow));
+    const gridHeight = keys.length === 0 ? 0 : rowCount * cellHeight;
+    const gridWidth = keys.length < colsPerRow ? Math.max(1, keys.length * cellWidth) : colsPerRow * cellWidth;
+
+    const keyImage = key === undefined ? undefined : drawRoundedRectWithText({
+        text: key,
+        textSize: 30,
+    });
+
+    const leftPadding = 20;
+    const topOffset = keyImage ? keyImage.height + 10 : 0;
+    const canvasWidth = keyImage ? 800 : leftPadding + gridWidth;
+    const canvasHeight = keyImage ? topOffset + gridHeight : Math.max(1, gridHeight);
+
+    const canvas = new Canvas(canvasWidth, canvasHeight);
+    const ctx = canvas.getContext('2d');
+    if (keyImage) {
+        ctx.drawImage(keyImage, 0, 0);
     }
-    var getIconResult = await Promise.all(getIconPromise)
-    var iconCache:Image[] = []
-    for(var fy of getIconResult){
-         iconCache.push(fy)
-    }
 
-    const bandAndContentList: Array<Canvas> = []
-    var iconIndex = 0;
-    for (let i in BandDetailsInListOptions) {
-        const tempBand = new Band(parseInt(i))
-        const content = BandDetailsInListOptions[i]
-        const maxWidth = 152
-        const logoWidth = 110
+    ctx.textBaseline = 'alphabetic';
+    setFontStyle(ctx, 40, 'old');
+    ctx.fillStyle = GUIDE_THEME.text;
+    const textBaselineOffset = 50 + 40 / 2 + 40 / 3;
 
-        const tempBandIcon = resizeImage({
-            image: iconCache[iconIndex],
-            widthMax: logoWidth
-        })
-        const canvas = new Canvas(maxWidth, 100)
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(tempBandIcon, (maxWidth - logoWidth) / 2, 0)
+    for (let idx = 0; idx < keys.length; idx++) {
+        const content = BandDetailsInListOptions[keys[idx]];
+        const col = idx % colsPerRow;
+        const row = Math.floor(idx / colsPerRow);
+        const cellX = leftPadding + col * cellWidth;
+        const cellY = topOffset + row * cellHeight;
+
+        const icon = iconCache[idx];
+        if (icon) {
+            const logoHeight = icon.height * logoWidth / icon.width;
+            drawCrispImage(ctx, icon, cellX + (cellWidth - logoWidth) / 2, cellY, logoWidth, logoHeight);
+        }
+
+        if (content && content.length === 1 && typeof content[0] === 'string') {
+            const text = content[0];
+            const textW = drawTextMeasureText(text, 40, 'old');
+            if (textW <= cellWidth) {
+                ctx.fillText(text, cellX + (cellWidth - textW) / 2, cellY + textBaselineOffset);
+                continue;
+            }
+        }
+
         const tempBandRankText = drawTextWithImages({
             content,
-            maxWidth: maxWidth,
+            maxWidth: cellWidth,
             lineHeight: 40,
-        })
-        ctx.drawImage(tempBandRankText, (maxWidth / 2) - tempBandRankText.width / 2, 50)
-        bandAndContentList.push(canvas)
-        iconIndex++
+        });
+        ctx.drawImage(tempBandRankText, cellX + (cellWidth - tempBandRankText.width) / 2, cellY + 50);
     }
-    const bandAndContentListImage = drawList({
-        key,
-        content: bandAndContentList,
-        spacing: 0,
-        lineHeight: bandAndContentList?.[0].height,
-        textSize: bandAndContentList?.[0].height
-    })
-    return bandAndContentListImage
 
+    return canvas;
 }
 //画玩家信息内乐队等级
 export async function drawPlayerBandRankInList(player: Player, key?: string): Promise<Canvas> {
@@ -115,49 +133,64 @@ const DeckTotalRatingIdList = {
     sss: 6
 }
 
-let rankImage: { [rankImageName: string]: Image } = {}
+const rankImage: { [rankImageName: string]: Image } = {}
+const rankImagePending: { [rankImageName: string]: Promise<Image> } = {}
 async function loadRankImage(rankImageName: string): Promise<Image> {
-    if (rankImage[rankImageName] == undefined) {
-        try {
-            rankImage[rankImageName] = await loadImageFromPath(path.join(assetsRootPath, `/Rank/${rankImageName}.png`))
-        }
-        catch (e) {
-            console.log(e)
-            rankImage[rankImageName] = await loadImageFromPath(`${Bestdoriurl}/res/icon/${rankImageName}.png`)
-        }
+    if (rankImage[rankImageName] !== undefined) {
+        return rankImage[rankImageName]
     }
-    return rankImage[rankImageName]
+    if (rankImagePending[rankImageName] === undefined) {
+        rankImagePending[rankImageName] = (async () => {
+            try {
+                const img = await loadImageFromPath(path.join(assetsRootPath, `/Rank/${rankImageName}.png`))
+                rankImage[rankImageName] = img
+                return img
+            } catch (e) {
+                const buf = await downloadFileCache(`${Bestdoriurl}/res/icon/${rankImageName}.png`)
+                const img = await loadImage(buf)
+                rankImage[rankImageName] = img
+                return img
+            } finally {
+                delete rankImagePending[rankImageName]
+            }
+        })()
+    }
+    return rankImagePending[rankImageName]
 }
 
 export async function drawPlayerDeckTotalRatingInList(player: Player, key?: string) {
     const userDeckTotalRatingMap = player.profile.userDeckTotalRatingMap.entries
-    let BandDetails = {}
-
-    for (let i in mainAPI['bands']) {
-        if (userDeckTotalRatingMap[i] != undefined) {
-            const rankName = userDeckTotalRatingMap[i].rank
-            let rankId = DeckTotalRatingIdList[rankName]
-            const rankImage = await loadRankImage(`rank_${rankId}`)
-            const widthMax = 150, heightMax = 100
-            const canvas = new Canvas(widthMax, heightMax)
-            const ctx = canvas.getContext('2d')
-            ctx.drawImage(rankImage, (widthMax - rankImage.width) / 2, 0)
-            if (userDeckTotalRatingMap[i].level != 0) {
-                //ss与s字体相同
-                if (rankId > 4) {
-                    rankId = 4
+    const bandKeys = Object.keys(mainAPI['bands'])
+    const entries = await Promise.all(
+        bandKeys.map(async (i): Promise<[string, Array<Canvas | string>]> => {
+            if (userDeckTotalRatingMap[i] != undefined) {
+                const rankName = userDeckTotalRatingMap[i].rank
+                let rankId = DeckTotalRatingIdList[rankName]
+                const level = userDeckTotalRatingMap[i].level
+                const levelRankId = rankId > 4 ? 4 : rankId
+                const [baseRankImg, levelImg] = await Promise.all([
+                    loadRankImage(`rank_${rankId}`),
+                    level != 0 ? loadRankImage(`rank_${levelRankId}_${level}`) : Promise.resolve(null),
+                ])
+                const widthMax = 150, heightMax = 100
+                const canvas = new Canvas(widthMax, heightMax)
+                const ctx = canvas.getContext('2d')
+                ctx.drawImage(baseRankImg, (widthMax - baseRankImg.width) / 2, 0)
+                if (levelImg) {
+                    const rankLevelImage = resizeImage({
+                        image: levelImg,
+                        heightMax: 50
+                    })
+                    ctx.drawImage(rankLevelImage, (widthMax + baseRankImg.width) / 2 + 2 - rankLevelImage.width, 45)
                 }
-                const rankLevelImage = resizeImage({
-                    image: await loadRankImage(`rank_${rankId}_${userDeckTotalRatingMap[i].level}`),
-                    heightMax: 50
-                })
-                ctx.drawImage(rankLevelImage, (widthMax + rankImage.width) / 2 + 2 - rankLevelImage.width, 45)
+                return [i, [canvas]]
             }
-            BandDetails[i] = [canvas]
-        }
-        else {
-            BandDetails[i] = ['?']
-        }
+            return [i, ['?']]
+        })
+    )
+    const BandDetails = {}
+    for (const [bandKey, val] of entries) {
+        BandDetails[bandKey] = val
     }
 
     return drawBandDetailsInList(BandDetails, key)

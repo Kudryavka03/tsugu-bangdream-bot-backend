@@ -16,8 +16,10 @@ import { AreaItemType } from '@/types/AreaItem';
 import { Band } from '@/types/Band';
 import { Attribute } from '@/types/Attribute'
 import { buildResult } from '@/teamBuilder/types';
+import { runWithRenderScope } from '@/image/renderScope';
 
 export async function drawResult(data: buildResult, eventId: number, useEasyBG: boolean, compress: boolean) {
+    return runWithRenderScope(async () => {
     const event = new Event(eventId)
     event.initFull()
     const all = [], width = 1020, line: Canvas = drawDottedLine({
@@ -141,6 +143,7 @@ export async function drawResult(data: buildResult, eventId: number, useEasyBG: 
     })
 
     return [buffer];
+    });
 }
 export function print(res: buildResult) {
     console.log(res.totalScore, res.totalStat)

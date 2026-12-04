@@ -1,62 +1,82 @@
 import { Player } from "@/types/Player";
 import { Canvas, Image } from 'skia-canvas';
-import { drawList } from '@/components/list'
-import { resizeImage } from "@/components/utils";
-import { drawTextWithImages } from "@/image/text";
+import { drawRoundedRectWithText } from '@/image/drawRect';
+import { drawCrispImage } from '@/image/resample';
+import { drawTextMeasureText, drawTextWithImages, setFontStyle } from "@/image/text";
+import { GUIDE_THEME } from '@/image/theme';
 import { Character } from "@/types/Character";
 import mainAPI from '@/types/_Main'
 
 interface drawBandDetailsInListOptions {
      [characterId: number]: Array<Canvas | Image | string>
 }
-//画角色等级
+//画角色等级（单画布直绘，避免45×3个中间Canvas分配）
 async function drawCharacterInList(CharacterDetailsInListOptions: drawBandDetailsInListOptions, key?: string) {
-     const characterAndContentList: Array<Canvas> = []
-     var getIconPromise:Promise<Image>[] = []
-     // 异步优化：牺牲一点CPU换来少一点的IO等待
-     for(let i in CharacterDetailsInListOptions){
-          const tempCharacterAsync = new Character(parseInt(i))
-          const fx = (async()=>{
-               return tempCharacterAsync.getIcon()
-          })()
-          getIconPromise.push(fx)
-     }
-     var getIconResult = await Promise.all(getIconPromise)
-     var iconCache:Image[] = []
-     for(var y of getIconResult){
-          iconCache.push(y)
-     }
-     var iconIndex = 0;
+     const keys = Object.keys(CharacterDetailsInListOptions);
+     const iconCache = await Promise.all(
+          keys.map((id) => new Character(parseInt(id)).getIcon())
+     );
 
-     for (let i in CharacterDetailsInListOptions) {
-          const tempCharacter = new Character(parseInt(i))
-          const content = CharacterDetailsInListOptions[parseInt(i)]
-          const maxWidth = 76
-          const logoWidth = 50
-          const tempCharacterIcon = resizeImage({
-               image: iconCache[iconIndex],
-               widthMax: logoWidth
-          })
-          const canvas = new Canvas(maxWidth, 100)
-          const ctx = canvas.getContext('2d')
-          ctx.drawImage(tempCharacterIcon, (maxWidth - logoWidth) / 2, 0)
+     const cellWidth = 76;
+     const cellHeight = 100;
+     const logoWidth = 50;
+     const colsPerRow = 10; // 760 / 76 = 10
+     const rowCount = Math.max(1, Math.ceil(keys.length / colsPerRow));
+     const gridHeight = keys.length === 0 ? 0 : rowCount * cellHeight;
+     const gridWidth = keys.length < colsPerRow ? Math.max(1, keys.length * cellWidth) : colsPerRow * cellWidth;
+
+     const keyImage = key === undefined ? undefined : drawRoundedRectWithText({
+          text: key,
+          textSize: 30,
+     });
+
+     const leftPadding = 20;
+     const topOffset = keyImage ? keyImage.height + 10 : 0;
+     const canvasWidth = keyImage ? 800 : leftPadding + gridWidth;
+     const canvasHeight = keyImage ? topOffset + gridHeight : Math.max(1, gridHeight);
+
+     const canvas = new Canvas(canvasWidth, canvasHeight);
+     const ctx = canvas.getContext('2d');
+     if (keyImage) {
+          ctx.drawImage(keyImage, 0, 0);
+     }
+
+     ctx.textBaseline = 'alphabetic';
+     setFontStyle(ctx, 40, 'old');
+     ctx.fillStyle = GUIDE_THEME.text;
+     const textBaselineOffset = 50 + 40 / 2 + 40 / 3;
+
+     for (let idx = 0; idx < keys.length; idx++) {
+          const content = CharacterDetailsInListOptions[parseInt(keys[idx])];
+          const col = idx % colsPerRow;
+          const row = Math.floor(idx / colsPerRow);
+          const cellX = leftPadding + col * cellWidth;
+          const cellY = topOffset + row * cellHeight;
+
+          const icon = iconCache[idx];
+          if (icon) {
+               const iconHeight = icon.height * logoWidth / icon.width;
+               drawCrispImage(ctx, icon, cellX + (cellWidth - logoWidth) / 2, cellY, logoWidth, iconHeight);
+          }
+
+          if (content && content.length === 1 && typeof content[0] === 'string') {
+               const text = content[0];
+               const textW = drawTextMeasureText(text, 40, 'old');
+               if (textW <= cellWidth) {
+                    ctx.fillText(text, cellX + (cellWidth - textW) / 2, cellY + textBaselineOffset);
+                    continue;
+               }
+          }
+
           const tempCharacterRankText = drawTextWithImages({
                content,
-               maxWidth: maxWidth,
+               maxWidth: cellWidth,
                lineHeight: 40,
-          })
-          ctx.drawImage(tempCharacterRankText, (maxWidth / 2) - tempCharacterRankText.width / 2, 50)
-          characterAndContentList.push(canvas)
-          iconIndex++
+          });
+          ctx.drawImage(tempCharacterRankText, cellX + (cellWidth - tempCharacterRankText.width) / 2, cellY + 50);
      }
-     const characterAndContentListImage = drawList({
-          key,
-          content: characterAndContentList,
-          spacing: 0,
-          lineHeight: characterAndContentList?.[0].height,
-          textSize: characterAndContentList?.[0].height
-     })
-     return characterAndContentListImage
+
+     return canvas;
 }
 
 export async function drawCharacterRankInList(player: Player, key?: string) {

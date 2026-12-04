@@ -2,6 +2,8 @@ import { callAPIAndCacheResponse } from '@/api/getApi';
 import mainAPI from '@/types/_Main';
 import { Image, loadImage } from 'skia-canvas'
 import { checkCache, downloadFileCache, downloadFileCacheWithoutError } from '@/api/downloadFileCache'
+import { isKnownNegativeUrl } from '@/api/downloadFile'
+import { loadImageScoped } from '@/image/renderScope'
 import { Server, getServerByPriority, serverList } from '@/types/Server';
 import { Event, getPresentEvent } from '@/types/Event';
 import { globalDefaultServer, Bestdoriurl  } from '@/config';
@@ -172,21 +174,22 @@ export class Gacha {
     }
     async getBannerImage(displayServerList?:Server[]): Promise<Image> {
         var server = getServerByPriority(this.publishedAt,displayServerList)
-        //console.log(`卡池${this.gachaId} ${this.publishedAt} ${Bestdoriurl}/assets/${Server[server]}/homebanner_rip/${this.bannerAssetBundleName}.png}`)
         if(this.bannerAssetBundleName == undefined) return (this.getGachaLogo([server]))
+        const bannerUrl = `${Bestdoriurl}/assets/${Server[server]}/homebanner_rip/${this.bannerAssetBundleName}.png`
+        const logoUrl = `${Bestdoriurl}/assets/${Server[server]}/gacha/screen/${this.resourceName}_rip/logo.png`
         try {
-            var bannerCache = checkCache(`${Bestdoriurl}/assets/${Server[server]}/homebanner_rip/${this.bannerAssetBundleName}.png`)
-            var LogoCache = checkCache(`${Bestdoriurl}/assets/${Server[server]}/gacha/screen/${this.resourceName}_rip/logo.png`)
-            //var bannerCacheJP = checkCache(`${Bestdoriurl}/assets/jp/homebanner_rip/${this.bannerAssetBundleName}.png`)
-            //console.log(bannerCache,LogoCache)
-            if (bannerCache || (!bannerCache && !LogoCache)){   // 如果BannerCache与LogoCache都不存在或者存在bannerCache
-                var BannerImageBuffer = await downloadFileCache(`${Bestdoriurl}/assets/${Server[server]}/homebanner_rip/${this.bannerAssetBundleName}.png`, false)
-                return await loadImage(BannerImageBuffer)
+            var bannerCache = checkCache(bannerUrl)
+            if (bannerCache) {
+                return await loadImageScoped(bannerUrl, () => downloadFileCache(bannerUrl, false))
             }
-            if (!bannerCache && LogoCache){
-                downloadFileCacheWithoutError(`${Bestdoriurl}/assets/${Server[server]}/homebanner_rip/${this.bannerAssetBundleName}.png`, false)   // 后台下载缺失的bannerImage，争取下次使用bannerCache
-                return await (this.getGachaLogo([server]))
+            var LogoCache = checkCache(logoUrl)
+            if (!bannerCache && LogoCache) {
+                if (!isKnownNegativeUrl(bannerUrl)) {
+                    downloadFileCacheWithoutError(bannerUrl, false)
+                }
+                return await this.getGachaLogo([server])
             }
+            return await loadImageScoped(bannerUrl, () => downloadFileCache(bannerUrl, false))
         }
         catch (e) {
             return (this.getGachaLogo([server]))
@@ -195,20 +198,20 @@ export class Gacha {
     async getGachaBGImage(displayedServerList: Server[] = globalDefaultServer): Promise<Image> {
         if (!displayedServerList) displayedServerList = globalDefaultServer
         var server = getServerByPriority(this.publishedAt,displayedServerList)
-        let BGImageBuffer: Buffer
+        const primaryUrl = `${Bestdoriurl}/assets/${Server[server]}/gacha/screen/${this.resourceName}_rip/bg.png`
+        const fallbackUrl = `${Bestdoriurl}/assets/${Server[server]}/gacha/screen/${this.resourceName}_rip/bg1.png`
         try {
-            BGImageBuffer = await downloadFileCache(`${Bestdoriurl}/assets/${Server[server]}/gacha/screen/${this.resourceName}_rip/bg.png`, false)
+            return await loadImageScoped(primaryUrl, () => downloadFileCache(primaryUrl, false))
         }
         catch (e) {
-            BGImageBuffer = await downloadFileCache(`${Bestdoriurl}/assets/${Server[server]}/gacha/screen/${this.resourceName}_rip/bg1.png`)
+            return await loadImageScoped(fallbackUrl, () => downloadFileCache(fallbackUrl))
         }
-        return await loadImage(BGImageBuffer)
     }
     async getGachaLogo(displayedServerList: Server[] = globalDefaultServer): Promise<Image> {
         if (!displayedServerList) displayedServerList = globalDefaultServer
         var server = getServerByPriority(this.publishedAt,displayedServerList)
-        var LogoImageBuffer = await downloadFileCache(`${Bestdoriurl}/assets/${Server[server]}/gacha/screen/${this.resourceName}_rip/logo.png`)
-        return await loadImage(LogoImageBuffer)
+        const logoUrl = `${Bestdoriurl}/assets/${Server[server]}/gacha/screen/${this.resourceName}_rip/logo.png`
+        return await loadImageScoped(logoUrl, () => downloadFileCache(logoUrl))
     }
     getEventId() {
         var eventList: Array<number> = []

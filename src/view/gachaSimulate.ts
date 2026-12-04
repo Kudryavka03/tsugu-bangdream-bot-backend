@@ -1,6 +1,6 @@
 import { Gacha } from "@/types/Gacha";
 import { Card } from "@/types/Card";
-import { drawCardIcon } from "@/components/card";
+import { drawCardIconCached } from "@/components/card";
 import { drawTitle } from "@/components/title";
 import { Canvas } from 'skia-canvas';
 import { drawTextWithImages, drawText, releaseCanvas } from "@/image/text";
@@ -14,6 +14,7 @@ import { drawTips } from "@/components/tips";
 import { parentPort, threadId,isMainThread  } from'worker_threads';
 import { setMainAPI } from "@/types/_Main";
 import { inheritSurfaceDecorations } from '@/image/surfaceShadow';
+import { runWithRenderScope } from '@/image/renderScope';
 
 if (!isMainThread && parentPort) {
     console.log = (...args) => {
@@ -27,7 +28,7 @@ if (!isMainThread && parentPort) {
 const maxWidth = 230 * 5
 const immediate = () => new Promise(res => setImmediate(res));// 降低优先级用
 export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress: boolean,apiData?:object): Promise<Array<Buffer | string>> {
-    
+    return runWithRenderScope(async () => {
     //console.log(gacha)
     if (apiData && times < 10001) { // 如果是worker且抽卡次数小于10001
         setMainAPI(apiData)
@@ -138,12 +139,13 @@ export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress
         compress: compress,
     })
     return [buffer]
+    });
 }
 
 //画抽卡模拟的卡牌
 async function drawGachaCard(card: Card, numberOfCard: number = 1) {
 
-    const cardIconWithId = await drawCardIcon({
+    const cardIconWithId = await drawCardIconCached({
         card: card,
         trainingStatus: false,
         cardTypeVisible: false,
@@ -153,14 +155,10 @@ async function drawGachaCard(card: Card, numberOfCard: number = 1) {
         const canvas = new Canvas(230, 230);
         const ctx = canvas.getContext('2d');
         const maxTimes = Math.min(6, numberOfCard - 1);
-        const cardIconWithoutId = await drawCardIcon({
-            card: card,
-            trainingStatus: false,
-            cardTypeVisible: false,
-            cardIdVisible: false,
-        });
         for (let i = 1; i <= maxTimes; i++) {
-            ctx.drawImage(cardIconWithoutId, 35 - ((maxTimes - i + 1) * 4), 20 - ((maxTimes - i + 1) * 4), 180, 180);
+            const dx = 35 - ((maxTimes - i + 1) * 4);
+            const dy = 20 - ((maxTimes - i + 1) * 4);
+            ctx.drawImage(cardIconWithId, 0, 0, 180, 180, dx, dy, 180, 180);
         }
         ctx.drawImage(cardIconWithId, 35, 20, 180, 210);
         const numberText = await drawText({

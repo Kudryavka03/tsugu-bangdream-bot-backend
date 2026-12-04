@@ -3,17 +3,17 @@ import * as path from 'node:path';
 import { Canvas, CanvasRenderingContext2D, Image, loadImage } from 'skia-canvas';
 import pLimit from 'p-limit';
 import svg2img from 'svg2img';
-import { drawCardIcon } from '@/components/card';
+import { drawCardIconCached } from '@/components/card';
+import { loadOrCreateDiskPngBuffer, runWithRenderScope } from '@/image/renderScope';
 import { drawDatablock } from '@/components/dataBlock';
 import { drawTips } from '@/components/tips';
 import { drawScheduleTitle } from '@/components/title';
 import { getDateByServerTimezone, getServerUtcOffset } from '@/components/list/time';
 import { assetsRootPath, serverNameFullList } from '@/config';
 import { outputFinalCanv } from '@/image/output';
-import { drawCrispImage as drawCrispImageBase, resampleCrisp } from '@/image/resample';
+import { drawCrispImage as drawCrispImageBase, renderAlignedThumbnail } from '@/image/resample';
 import {
     CornerRadius,
-    drawRoundedImage,
     roundedRectPath,
     titleMatchedRoundedRectPath,
 } from '@/image/surfaceShadow';
@@ -87,6 +87,90 @@ function drawCrispImage(
     height: number,
 ): void {
     drawCrispImageBase(ctx, source, x, y, width, height, { scale: CALENDAR_RENDER_SCALE });
+}
+
+const alignedCalendarThumbCache = new WeakMap<object, Map<string, Canvas>>();
+
+function getOrBuildAlignedCalendarThumb(
+    source: Image | Canvas,
+    physW: number,
+    physH: number,
+): Canvas {
+    let bySize = alignedCalendarThumbCache.get(source);
+    const key = `${physW}x${physH}`;
+    const hit = bySize?.get(key);
+    if (hit) return hit;
+
+    const rendered = renderAlignedThumbnail(source, physW, physH);
+    if (!bySize) {
+        bySize = new Map();
+        alignedCalendarThumbCache.set(source, bySize);
+    }
+    bySize.set(key, rendered);
+    return rendered;
+}
+
+function drawAlignedRoundedCalendarThumb(
+    ctx: CanvasRenderingContext2D,
+    source: Image | Canvas,
+    x: number,
+    y: number,
+    size: number,
+    {
+        radius,
+        titleMatched = false,
+        shadow = false,
+        border = false,
+    }: {
+        radius: number;
+        titleMatched?: boolean;
+        shadow?: boolean;
+        border?: boolean;
+    },
+): { snappedX: number; snappedY: number; snappedSize: number } {
+    const m = ctx.currentTransform;
+    const scaleX = m.a || CALENDAR_RENDER_SCALE;
+    const scaleY = m.d || CALENDAR_RENDER_SCALE;
+    const physSize = Math.max(1, Math.round(size * scaleX));
+    const physX = Math.round(x * scaleX + m.e);
+    const physY = Math.round(y * scaleY + m.f);
+
+    const sx = (physX - m.e) / scaleX;
+    const sy = (physY - m.f) / scaleY;
+    const sw = physSize / scaleX;
+    const sh = physSize / scaleY;
+    const pathFn = titleMatched ? titleMatchedRoundedRectPath : roundedRectPath;
+
+    if (shadow) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(150, 0, 51, 0.09)';
+        pathFn(ctx, sx + 1, sy + 2, sw, sh, radius);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(150, 0, 51, 0.045)';
+        pathFn(ctx, sx + 2, sy + 4, sw, sh, radius);
+        ctx.fill();
+        ctx.restore();
+    }
+
+    const alignedThumb = getOrBuildAlignedCalendarThumb(source, physSize, physSize);
+    ctx.save();
+    pathFn(ctx, sx, sy, sw, sh, radius);
+    ctx.clip();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(alignedThumb, physX, physY);
+    ctx.restore();
+
+    if (border) {
+        ctx.save();
+        ctx.strokeStyle = GUIDE_THEME.border;
+        ctx.lineWidth = 1;
+        pathFn(ctx, sx + 0.5, sy + 0.5, sw - 1, sh - 1, Math.max(0, radius - 0.5));
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    return { snappedX: sx, snappedY: sy, snappedSize: sw };
 }
 const OFFICIAL_PINK = '#f31864';
 const GRID_BORDER_COLOR = '#e1e5e5';
@@ -934,9 +1018,9 @@ function drawSingleSongCard(
     const jx = x + 7;
     const jy = y + (SINGLE_SONG_CARD_HEIGHT - jacketSize) / 2;
     if (jacket) {
-        const crispJacket = resampleCrisp(jacket, jacketSize * CALENDAR_RENDER_SCALE, jacketSize * CALENDAR_RENDER_SCALE);
-        drawRoundedImage(ctx, crispJacket, jx, jy, jacketSize, jacketSize, {
+        drawAlignedRoundedCalendarThumb(ctx, jacket, jx, jy, jacketSize, {
             radius: 7,
+            titleMatched: true,
             shadow: true,
             border: true,
         });
@@ -1064,9 +1148,9 @@ function drawCompactSongCard(
     const jx = x + 5;
     const jy = y + (COMPACT_SONG_CARD_HEIGHT - jacketSize) / 2;
     if (jacket) {
-        const crispJacket = resampleCrisp(jacket, jacketSize * CALENDAR_RENDER_SCALE, jacketSize * CALENDAR_RENDER_SCALE);
-        drawRoundedImage(ctx, crispJacket, jx, jy, jacketSize, jacketSize, {
+        drawAlignedRoundedCalendarThumb(ctx, jacket, jx, jy, jacketSize, {
             radius: 6,
+            titleMatched: true,
             shadow: true,
             border: true,
         });
@@ -1189,12 +1273,19 @@ function drawCardReleaseGroup(
         const iy = gridTop + rowIdx * (itemHeight + layout.rowGap);
         const icon = cardIcons.get(card.cardId) ?? null;
 
+        let boxX = ix;
+        let boxY = iy;
+        let boxSize = layout.iconSize;
         if (icon) {
-            ctx.save();
-            roundedRectPath(ctx, ix, iy, layout.iconSize, layout.iconSize, 5);
-            ctx.clip();
-            drawCrispImage(ctx, icon, ix, iy, layout.iconSize, layout.iconSize);
-            ctx.restore();
+            const snapped = drawAlignedRoundedCalendarThumb(ctx, icon, ix, iy, layout.iconSize, {
+                radius: 5,
+                titleMatched: false,
+                shadow: false,
+                border: false,
+            });
+            boxX = snapped.snappedX;
+            boxY = snapped.snappedY;
+            boxSize = snapped.snappedSize;
         } else {
             drawRoundedBoxWithSoftShadow(ctx, ix, iy, layout.iconSize, layout.iconSize, 5, {
                 fill: '#f7eef2',
@@ -1213,7 +1304,7 @@ function drawCardReleaseGroup(
 
         if (hasMixedPredicted && card.isPredicted) {
             ctx.save();
-            roundedRectPath(ctx, ix + 0.75, iy + 0.75, layout.iconSize - 1.5, layout.iconSize - 1.5, 5);
+            roundedRectPath(ctx, boxX + 0.75, boxY + 0.75, boxSize - 1.5, boxSize - 1.5, 5);
             ctx.strokeStyle = 'rgba(255, 59, 114, 0.85)';
             ctx.lineWidth = 1.5;
             ctx.setLineDash([4, 3]);
@@ -1390,9 +1481,11 @@ function renderSvgToPngBufferHiRes(svgBuffer: Buffer, targetWidth: number): Prom
 function getBirthdayWatermarkIcon(): Promise<Image | null> {
     if (!birthdayWatermarkPromise) {
         const svgPath = path.join(assetsRootPath, 'res', 'icon', 'birthday.svg');
-        birthdayWatermarkPromise = fs
-            .readFile(svgPath)
-            .then((svgBuf) => renderSvgToPngBufferHiRes(svgBuf, 256))
+        birthdayWatermarkPromise = loadOrCreateDiskPngBuffer('svg_icon', `${svgPath}:w256`, async () => {
+            const svgBuf = await fs.readFile(svgPath);
+            const buffer = await renderSvgToPngBufferHiRes(svgBuf, 256);
+            return { buffer };
+        })
             .then((pngBuf) => loadImage(pngBuf))
             .catch(() => {
                 birthdayWatermarkPromise = undefined;
@@ -1532,7 +1625,7 @@ async function loadCalendarAssets(data: CalendarMonthData): Promise<LoadedCalend
                     return;
                 }
                 const cardServer = getServerByPriority(cardObj.releasedAt, [data.server, Server.jp, Server.cn]) ?? Server.jp;
-                const cardCanvas = await drawCardIcon({
+                const cardCanvas = await drawCardIconCached({
                     card: cardObj,
                     trainingStatus: true,
                     skillTypeVisible: true,
@@ -1706,37 +1799,39 @@ export async function drawEventCalendar(
     compress: boolean = true,
     now: number = Date.now(),
 ): Promise<Array<Buffer | string>> {
-    const data = await buildCalendarMonthData(year, month, mainServer, now);
-    const serverName = serverNameFullList[mainServer] ?? Server[mainServer];
-    const ymHeading = `${year}年${month}月`;
+    return runWithRenderScope(async () => {
+        const data = await buildCalendarMonthData(year, month, mainServer, now);
+        const serverName = serverNameFullList[mainServer] ?? Server[mainServer];
+        const ymHeading = `${year}年${month}月`;
 
-    const [titleCanvas, calendarContent] = await Promise.all([
-        drawScheduleTitle('Schedule', `${serverName} · ${ymHeading}`, { allowSubtitleOverflow: true }),
-        renderCalendarContentCanvas(data),
-    ]);
+        const [titleCanvas, calendarContent] = await Promise.all([
+            drawScheduleTitle('Schedule', `${serverName} · ${ymHeading}`, { allowSubtitleOverflow: true }),
+            renderCalendarContentCanvas(data),
+        ]);
 
-    const mainBlock = await drawDatablock({
-        list: [calendarContent],
-        topLeftText: `${serverName}活动日程 · ${year}.${String(month).padStart(2, '0')}`,
-        contentPadding: { horizontal: CARD_PADDING - GRID_GUTTER_X, vertical: CARD_PADDING },
-    });
+        const mainBlock = await drawDatablock({
+            list: [calendarContent],
+            topLeftText: `${serverName}活动日程 · ${year}.${String(month).padStart(2, '0')}`,
+            contentPadding: { horizontal: CARD_PADDING - GRID_GUTTER_X, vertical: CARD_PADDING },
+        });
 
-    const tipsCanvas = await drawTips({
-        text: formatCalendarGeneratedTips(now, mainServer),
-        maxWidth: mainBlock.width - 100,
-    });
+        const tipsCanvas = await drawTips({
+            text: formatCalendarGeneratedTips(now, mainServer),
+            maxWidth: mainBlock.width - 100,
+        });
 
-    const finalCanvas = await outputFinalCanv({
-        imageList: [titleCanvas, mainBlock, tipsCanvas],
-        useEasyBG,
-    });
+        const finalCanvas = await outputFinalCanv({
+            imageList: [titleCanvas, mainBlock, tipsCanvas],
+            useEasyBG,
+        });
 
-    try {
-        if (compress) {
-            return [await finalCanvas.toBuffer('jpeg', { quality: 0.94, downsample: false })];
+        try {
+            if (compress) {
+                return [await finalCanvas.toBuffer('jpeg', { quality: 0.94, downsample: false })];
+            }
+            return [await finalCanvas.toBuffer('png')];
+        } finally {
+            finalCanvas.width = 1;
         }
-        return [await finalCanvas.toBuffer('png')];
-    } finally {
-        finalCanvas.width = 1;
-    }
+    });
 }

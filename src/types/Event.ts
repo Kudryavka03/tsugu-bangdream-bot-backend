@@ -12,6 +12,7 @@ import { Card } from './Card';
 import { GetProbablyTimeDifference, canEstimateEventStart, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
 import { LRUCache } from '@/LRUCache'
 import { assetErrorImageBuffer } from '@/image/utils';
+import { loadImageScoped } from '@/image/renderScope';
 import { arraysEqual } from '@/api/utils';
 
 //var eventDataCache = {}
@@ -309,8 +310,8 @@ export class Event {
             var bannerCache = checkCache(`${Bestdoriurl}/assets/${Server[server]}/event/${this.assetBundleName}/images_rip/banner.png`)
             var LogoCache = checkCache(`${Bestdoriurl}/assets/${Server[serverJp]}/homebanner_rip/${this.bannerAssetBundleName}.png`)
             if (bannerCache || (!bannerCache && !LogoCache)){   // 如果BannerCache与LogoCache都不存在或者存在bannerCache
-                var BannerImageBuffer = await downloadFileCache(`${Bestdoriurl}/assets/${Server[server]}/event/${this.assetBundleName}/images_rip/banner.png`, false)
-                return await loadImage(BannerImageBuffer)
+                const primaryUrl = `${Bestdoriurl}/assets/${Server[server]}/event/${this.assetBundleName}/images_rip/banner.png`
+                return await loadImageScoped(primaryUrl, () => downloadFileCache(primaryUrl, false))
             }
             if (!bannerCache && LogoCache){
                 downloadFileCacheWithoutError(`${Bestdoriurl}/assets/${Server[server]}/event/${this.assetBundleName}/images_rip/banner.png`, false)
@@ -320,8 +321,8 @@ export class Event {
         } catch (e) {
             logger(`Event`, `"${e}"`);
             var server = Server.jp
-            var BannerImageBuffer = await downloadFileCache(`${Bestdoriurl}/assets/${Server[server]}/homebanner_rip/${this.bannerAssetBundleName}.png`)
-            return await loadImage(BannerImageBuffer)
+            const fallbackUrl = `${Bestdoriurl}/assets/${Server[server]}/homebanner_rip/${this.bannerAssetBundleName}.png`
+            return await loadImageScoped(fallbackUrl, () => downloadFileCache(fallbackUrl))
             
         }
     }
@@ -431,9 +432,13 @@ export class Event {
             });
             for (const url of urls) {
                 try {
-                    const buffer = await downloadFileCache(url, false);
-                    if (!buffer?.length || (assetErrorImageBuffer && buffer.equals(assetErrorImageBuffer))) continue;
-                    return await loadImage(buffer);
+                    return await loadImageScoped(url, async () => {
+                        const buffer = await downloadFileCache(url, false);
+                        if (!buffer?.length || (assetErrorImageBuffer && buffer.equals(assetErrorImageBuffer))) {
+                            throw new Error('empty or error stamp asset');
+                        }
+                        return buffer;
+                    });
                 } catch {
                     // A failed download or decode retries the same reward ID's
                     // other localized asset, without dropping unrelated stamps.

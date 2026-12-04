@@ -27,10 +27,18 @@ function loadConfig(): FuzzySearchConfig {
 
 export function manualLoadFuzzyConfig() {
   if (config != undefined) {
-    config = loadConfig();
-    cardSearchAliases = getSearchAliases(config, cardSearchAliasTypes);
-    eventSearchAliases = getSearchAliases(config, eventSearchAliasTypes);
-    songBandAliases = getSearchAliases(config, ['bandId'], true);
+    try {
+      const nextConfig = loadConfig();
+      const nextCardSearchAliases = getSearchAliases(nextConfig, cardSearchAliasTypes);
+      const nextEventSearchAliases = getSearchAliases(nextConfig, eventSearchAliasTypes);
+      const nextSongBandAliases = getSearchAliases(nextConfig, ['bandId'], true);
+      config = nextConfig;
+      cardSearchAliases = nextCardSearchAliases;
+      eventSearchAliases = nextEventSearchAliases;
+      songBandAliases = nextSongBandAliases;
+    } catch (e) {
+      logger('fuzzySearch', `Failed to reload fuzzy search config, keeping previous config: ${e}`);
+    }
   }
 }
 

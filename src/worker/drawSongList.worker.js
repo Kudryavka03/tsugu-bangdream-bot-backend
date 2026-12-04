@@ -1,12 +1,14 @@
-require('ts-node/register');
-require('tsconfig-paths/register');
+const path = require('path');
+if (!__dirname.toLowerCase().includes(`${path.sep}dist`)) {
+  require('ts-node').register({ transpileOnly: true });
+  require('tsconfig-paths/register');
+}
 
-const { drawSongList,initForWorker } = require('@/view/songList');
+const { drawSongList, initForWorker } = require('@/view/songList');
 const { drawEventList } = require('@/view/eventList');
 const { drawCardList } = require('@/view/cardList');
-const {drawRandomGacha} = require('@/view/gachaSimulate')
-const {setMainAPI,setOtherFix} = require('@/types/_Main')
-const {workerDataInit} = require('@/teamBuilder/dataPrepare')
+const { drawRandomGacha } = require('@/view/gachaSimulate');
+const { setMainAPI, setOtherFix } = require('@/types/_Main');
 
 
 module.exports = async function (task) {
@@ -64,7 +66,7 @@ module.exports.setOtherFixToWorker = async function (task) {
   );
 };
 module.exports.dataPrepare = async function (task) {
-  //console.log(task.playerId)
+  const { workerDataInit } = require('@/teamBuilder/dataPrepare');
   return await workerDataInit(
     task.playerId,
     task.mainServer,

@@ -7,14 +7,14 @@ import { Server } from '@/types/Server'
 import { drawEventDatablock } from '@/components/dataBlock/event'
 import { drawDatablock } from '@/components/dataBlock'
 import { outputFinalBuffer } from '@/image/output'
-import { drawListMerge } from '@/components/list'
 import { drawDottedLine } from '@/image/dottedLine'
 import { logger } from '@/logger'
-import { drawText, drawTextMeasureText } from '@/image/text'
+import { drawText, drawTextMeasureText, setFontStyle, wrapText } from '@/image/text'
 import { inheritSurfaceDecorations } from '@/image/surfaceShadow'
 import { getDateByServerTimezone, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time'
 import { GUIDE_THEME } from '@/image/theme'
 import { labelEventTopRooms } from '@/view/cutoffEventTop'
+import { runWithRenderScope } from '@/image/renderScope'
 import type { TopRateTimeWindow } from '@/types/topRateSpeedWindow'
 
 const MINUTE_MS = 60_000
@@ -181,15 +181,8 @@ function formatRowTime(time: number, endTime: number, server: Server): string {
     return formatServerDate(time, server) === formatServerDate(endTime, server) ? clock : `${parts.month}/${parts.day} ${clock}`
 }
 
-function drawSingleLine(text: string, color: string): Canvas {
-    return drawText({
-        text,
-        textSize: TEXT_SIZE,
-        maxWidth: 1,
-        lineHeight: LINE_HEIGHT,
-        color,
-        forceSingleLine: true,
-    })
+function measureSingleLine(text: string): number {
+    return Math.max(1, drawTextMeasureText(text, TEXT_SIZE, 'old'))
 }
 
 function isQuietDelta(text: string): boolean {
@@ -202,16 +195,11 @@ function colorForRoom(room: string): string {
     return ROOM_COLORS[(match[1].charCodeAt(0) - 65) % ROOM_COLORS.length]
 }
 
-function centerRow(images: Canvas[], widths: number[]): Canvas {
-    const height = images.reduce((max, image) => Math.max(max, image.height), 0) + 8
-    const cells = images.map((image, index) => {
-        const canvas = new Canvas(widths[index], height)
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(image, Math.round((widths[index] - image.width) / 2), Math.round((height - image.height) / 2))
-        return canvas
-    })
-    const width = widths.reduce((sum, column) => sum + column, 0)
-    return drawListMerge(cells, width, true, 'center', widths)
+interface CellSpec {
+    lines: string[]
+    width: number
+    height: number
+    color: string
 }
 
 export function composeMinuteSpeedList(
@@ -224,45 +212,77 @@ export function composeMinuteSpeedList(
     const labelColor = GUIDE_THEME.muted
     const textColor = GUIDE_THEME.text
     const columnColors = rooms.map(colorForRoom)
-    const roomImages = [drawSingleLine('房间', labelColor), ...rooms.map((room, index) => drawSingleLine(room, columnColors[index]))]
-    const uidImages = [drawSingleLine('UID', labelColor), ...table.players.map((player, index) => drawSingleLine(String(player.uid), columnColors[index]))]
-    const scoreImages = [drawSingleLine(formatServerDate(endMinute, server), labelColor), ...table.players.map((player, index) => drawSingleLine(String(player.score), columnColors[index]))]
-    const timeRows = [...table.minutes].reverse().map((minute, rowIndex) => {
+
+    const makeSingleCell = (text: string, color: string): CellSpec => ({
+        lines: [text],
+        width: measureSingleLine(text),
+        height: LINE_HEIGHT,
+        color,
+    })
+
+    const roomCells: CellSpec[] = [makeSingleCell('房间', labelColor), ...rooms.map((room, index) => makeSingleCell(room, columnColors[index]))]
+    const uidCells: CellSpec[] = [makeSingleCell('UID', labelColor), ...table.players.map((player, index) => makeSingleCell(String(player.uid), columnColors[index]))]
+    const scoreCells: CellSpec[] = [makeSingleCell(formatServerDate(endMinute, server), labelColor), ...table.players.map((player, index) => makeSingleCell(String(player.score), columnColors[index]))]
+    const timeRowCells: CellSpec[][] = [...table.minutes].reverse().map((minute, rowIndex) => {
         const sourceIndex = table.minutes.length - 1 - rowIndex
         return [
-            drawSingleLine(formatRowTime(minute, endMinute, server), textColor),
+            makeSingleCell(formatRowTime(minute, endMinute, server), textColor),
             ...table.players.map((player, index) => {
                 const text = player.cells[sourceIndex]
-                return drawSingleLine(text, isQuietDelta(text) ? MUTED_DELTA : columnColors[index])
+                return makeSingleCell(text, isQuietDelta(text) ? MUTED_DELTA : columnColors[index])
             }),
         ]
     })
 
-    const singleLineWidths = roomImages.map((image, index) => Math.max(
-        image.width,
-        uidImages[index].width,
-        scoreImages[index].width,
-        ...timeRows.map(row => row[index].width),
-    ))
-    const nameFloor = drawSingleLine('六个汉字宽度', textColor).width
+    const singleLineWidths = roomCells.map((cell, index) => {
+        let maxW = Math.max(cell.width, uidCells[index].width, scoreCells[index].width)
+        for (let r = 0; r < timeRowCells.length; r++) {
+            const w = timeRowCells[r][index].width
+            if (w > maxW) maxW = w
+        }
+        return maxW
+    })
+    const nameFloor = measureSingleLine('六个汉字宽度')
     const nameMaxWidth = Math.max(nameFloor, ...singleLineWidths.slice(1))
-    const nameImages = [
-        drawSingleLine('昵称', labelColor),
-        ...names.map((name, index) => drawText({
-            text: name,
-            textSize: TEXT_SIZE,
-            maxWidth: nameMaxWidth,
-            lineHeight: LINE_HEIGHT,
-            color: columnColors[index],
-        })),
+    const nameCells: CellSpec[] = [
+        makeSingleCell('昵称', labelColor),
+        ...names.map((name, index): CellSpec => {
+            const wrapped = wrapText({
+                text: name,
+                textSize: TEXT_SIZE,
+                maxWidth: nameMaxWidth,
+                lineHeight: LINE_HEIGHT,
+                font: 'old',
+            })
+            const width =
+                wrapped.numberOfLines === 0
+                    ? 1
+                    : wrapped.numberOfLines === 1
+                    ? Math.max(1, drawTextMeasureText(wrapped.wrappedText[0], TEXT_SIZE, 'old'))
+                    : Math.max(1, nameMaxWidth)
+            return {
+                lines: wrapped.wrappedText,
+                width,
+                height: Math.max(1, wrapped.numberOfLines) * LINE_HEIGHT,
+                color: columnColors[index],
+            }
+        }),
     ]
-    const widths = singleLineWidths.map((width, index) => Math.ceil(Math.max(width, nameImages[index].width)) + 24)
+
+    const widths = singleLineWidths.map((width, index) => Math.ceil(Math.max(width, nameCells[index].width)) + 24)
     const playerWidth = Math.max(...widths.slice(1))
     const columnWidths = [widths[0], ...table.players.map(() => playerWidth)]
     const width = columnWidths.reduce((sum, column) => sum + column, 0)
-    const line = drawDottedLine({
+
+    const singleRowHeight = LINE_HEIGHT + 8
+    const nameRowHeight = nameCells.reduce((max, cell) => Math.max(max, cell.height), 0) + 8
+    const hLineHeight = 22
+    const hLineCount = 5 + timeRowCells.length
+    const totalHeight = 3 * singleRowHeight + nameRowHeight + timeRowCells.length * singleRowHeight + hLineCount * hLineHeight
+
+    const hLine = drawDottedLine({
         width,
-        height: 22,
+        height: hLineHeight,
         startX: 8,
         startY: 11,
         endX: width - 8,
@@ -271,18 +291,88 @@ export function composeMinuteSpeedList(
         gap: 10,
         color: GUIDE_THEME.divider,
     })
-    const rows = [
-        centerRow(roomImages, columnWidths),
-        centerRow(uidImages, columnWidths),
-        centerRow(nameImages, columnWidths),
-        centerRow(scoreImages, columnWidths),
-        ...timeRows.map(row => centerRow(row, columnWidths)),
-    ]
-    const list = [rows[0], line, rows[1], line, rows[2], line, rows[3], line, line]
-    for (let index = 4; index < rows.length; index++) {
-        list.push(rows[index], line)
+    const vLineSingle = drawDottedLine({
+        width: 10,
+        height: singleRowHeight,
+        startX: 5,
+        startY: 5,
+        endX: 5,
+        endY: singleRowHeight - 5,
+        radius: 2,
+        gap: 10,
+        color: GUIDE_THEME.divider,
+    })
+    const vLineName = nameRowHeight === singleRowHeight
+        ? vLineSingle
+        : drawDottedLine({
+            width: 10,
+            height: nameRowHeight,
+            startX: 5,
+            startY: 5,
+            endX: 5,
+            endY: nameRowHeight - 5,
+            radius: 2,
+            gap: 10,
+            color: GUIDE_THEME.divider,
+        })
+
+    const tableCanvas = new Canvas(width, totalHeight)
+    const ctx = tableCanvas.getContext('2d')
+    ctx.textBaseline = 'alphabetic'
+    setFontStyle(ctx, TEXT_SIZE, 'old')
+    const baselineOffset = LINE_HEIGHT / 2 + TEXT_SIZE / 3
+
+    const drawRowCells = (cells: CellSpec[], rowY: number, rowH: number, vLine: Canvas) => {
+        let colX = 0
+        for (let colIdx = 0; colIdx < cells.length; colIdx++) {
+            if (colIdx > 0) {
+                ctx.drawImage(vLine, colX - 5, rowY)
+            }
+            const cell = cells[colIdx]
+            const colW = columnWidths[colIdx]
+            const textX = colX + Math.round((colW - cell.width) / 2)
+            const textYTop = rowY + Math.round((rowH - cell.height) / 2)
+            ctx.fillStyle = cell.color
+            let lineY = textYTop + baselineOffset
+            for (let l = 0; l < cell.lines.length; l++) {
+                ctx.fillText(cell.lines[l], textX, lineY)
+                lineY += LINE_HEIGHT
+            }
+            colX += colW
+        }
     }
-    return { list, width }
+
+    let y = 0
+    drawRowCells(roomCells, y, singleRowHeight, vLineSingle)
+    y += singleRowHeight
+    ctx.drawImage(hLine, 0, y)
+    y += hLineHeight
+
+    drawRowCells(uidCells, y, singleRowHeight, vLineSingle)
+    y += singleRowHeight
+    ctx.drawImage(hLine, 0, y)
+    y += hLineHeight
+
+    drawRowCells(nameCells, y, nameRowHeight, vLineName)
+    y += nameRowHeight
+    ctx.drawImage(hLine, 0, y)
+    y += hLineHeight
+
+    drawRowCells(scoreCells, y, singleRowHeight, vLineSingle)
+    y += singleRowHeight
+    ctx.drawImage(hLine, 0, y)
+    y += hLineHeight
+    ctx.drawImage(hLine, 0, y)
+    y += hLineHeight
+
+    for (let r = 0; r < timeRowCells.length; r++) {
+        drawRowCells(timeRowCells[r], y, singleRowHeight, vLineSingle)
+        y += singleRowHeight
+        ctx.drawImage(hLine, 0, y)
+        y += hLineHeight
+    }
+
+    return { list: [tableCanvas], width }
 }
 
 export async function drawEventTopMinuteSpeed(
@@ -291,52 +381,54 @@ export async function drawEventTopMinuteSpeed(
     compress: boolean,
     range?: TopRateTimeWindow,
 ): Promise<Array<Buffer | string>> {
-    const serverName = serverNameFullList[mainServer]
-    const cutoff = new CutoffEventTop(eventId, mainServer)
-    if (!cutoff.isExist || cutoff.status === 'not_start' || !Number.isFinite(cutoff.startAt) || !Number.isFinite(cutoff.endAt)) {
-        return [`错误：${serverName} 活动 ${eventId} 不存在或尚未开始`]
-    }
-    const window = resolveMinuteSpeedRange(cutoff.startAt, cutoff.endAt, cutoff.status, range)
-    if (typeof window === 'string') return [window]
+    return runWithRenderScope(async () => {
+        const serverName = serverNameFullList[mainServer]
+        const cutoff = new CutoffEventTop(eventId, mainServer)
+        if (!cutoff.isExist || cutoff.status === 'not_start' || !Number.isFinite(cutoff.startAt) || !Number.isFinite(cutoff.endAt)) {
+            return [`错误：${serverName} 活动 ${eventId} 不存在或尚未开始`]
+        }
+        const window = resolveMinuteSpeedRange(cutoff.startAt, cutoff.endAt, cutoff.status, range)
+        if (typeof window === 'string') return [window]
 
-    await cutoff.initFull(0)
-    if (!cutoff.isExist || !cutoff.points?.length) return ['该活动的前十榜单数据不足']
+        await cutoff.initFull(0)
+        if (!cutoff.isExist || !cutoff.points?.length) return ['该活动的前十榜单数据不足']
 
-    const table = buildMinuteSpeedTable(
-        cutoff.points,
-        getServerUtcOffset(mainServer) * HOUR_MS,
-        window.from,
-        window.to,
-    )
-    if (typeof table === 'string') return [table]
+        const table = buildMinuteSpeedTable(
+            cutoff.points,
+            getServerUtcOffset(mainServer) * HOUR_MS,
+            window.from,
+            window.to,
+        )
+        if (typeof table === 'string') return [table]
 
-    const names = table.players.map(player => {
-        const name = cutoff.getUserNameById(player.uid)
-        return name && name.trim() ? name : String(player.uid)
+        const names = table.players.map(player => {
+            const name = cutoff.getUserNameById(player.uid)
+            return name && name.trim() ? name : String(player.uid)
+        })
+        const rooms = labelEventTopRooms(table.changeGroups, table.players.map(player => player.uid))
+        const { list, width } = composeMinuteSpeedList(mainServer, table, names, rooms)
+        const firstMinute = table.minutes[0]
+        const lastMinute = table.minutes[table.minutes.length - 1]
+        const tipLines = [
+            { text: `统计时段：${formatServerDateTime(firstMinute, mainServer)} 至 ${formatServerDateTime(lastMinute, mainServer)}（服务器时间）` },
+            { text: '每格是这一分钟的分数减去上一分钟的分数。0 表示没有变化，--- 表示没有这条前十记录。', singleLine: true },
+            { text: '括号表示中间少了采样，括号里是距上一条记录的分数差。' },
+            { text: '同一颜色是同一个房间，颜色按出分节奏估计。玩家中途换房时，房间可能估不准。' },
+        ]
+        const eventInfo = drawEventDatablock(new Event(eventId), [mainServer]).catch(error => {
+            logger('drawEventDatablock error:', error)
+            return null
+        })
+        const [title, block, event] = await Promise.all([
+            drawTitle('分速表', `${serverName} 活动 ${eventId}`),
+            drawDatablock({ list }),
+            eventInfo,
+        ])
+        const tipsWidth = event ? Math.max(360, block.width - event.width - 56) : Math.max(width, 900)
+        const tips = drawMinuteSpeedTips(tipLines, tipsWidth)
+        const footer = event ? placeTipsBesideEvent(event, tips) : tips
+        return [await outputFinalBuffer({ imageList: [title, block, footer], useEasyBG: true, compress })]
     })
-    const rooms = labelEventTopRooms(table.changeGroups, table.players.map(player => player.uid))
-    const { list, width } = composeMinuteSpeedList(mainServer, table, names, rooms)
-    const firstMinute = table.minutes[0]
-    const lastMinute = table.minutes[table.minutes.length - 1]
-    const tipLines = [
-        { text: `统计时段：${formatServerDateTime(firstMinute, mainServer)} 至 ${formatServerDateTime(lastMinute, mainServer)}（服务器时间）` },
-        { text: '每格是这一分钟的分数减去上一分钟的分数。0 表示没有变化，--- 表示没有这条前十记录。', singleLine: true },
-        { text: '括号表示中间少了采样，括号里是距上一条记录的分数差。' },
-        { text: '同一颜色是同一个房间，颜色按出分节奏估计。玩家中途换房时，房间可能估不准。' },
-    ]
-    const eventInfo = drawEventDatablock(new Event(eventId), [mainServer]).catch(error => {
-        logger('drawEventDatablock error:', error)
-        return null
-    })
-    const [title, block, event] = await Promise.all([
-        drawTitle('分速表', `${serverName} 活动 ${eventId}`),
-        drawDatablock({ list }),
-        eventInfo,
-    ])
-    const tipsWidth = event ? Math.max(360, block.width - event.width - 56) : Math.max(width, 900)
-    const tips = drawMinuteSpeedTips(tipLines, tipsWidth)
-    const footer = event ? placeTipsBesideEvent(event, tips) : tips
-    return [await outputFinalBuffer({ imageList: [title, block, footer], useEasyBG: true, compress })]
 }
 
 function drawMinuteSpeedTips(lines: Array<{ text: string, singleLine?: boolean }>, maxWidth: number): Canvas {

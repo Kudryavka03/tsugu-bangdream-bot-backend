@@ -10,7 +10,8 @@ import * as path from 'path'
 import { Skill } from '@/types/Skill'
 import { Bestdoriurl } from "@/config"
 import { drawCrispImage } from '@/image/resample'
-import { loadImageFromPath } from '@/image/utils';
+import { assetErrorImage, loadImageFromPath } from '@/image/utils';
+import { loadOrCreateDiskThumb } from '@/image/renderScope';
 import { parentPort, threadId,isMainThread  } from'worker_threads';
 import { Server } from '@/types/Server'
 var cardTypeIconList: { [type: string]: Image } = {}
@@ -199,6 +200,60 @@ export async function drawCardIcon({
     }
 
     return canvas;
+}
+
+/**
+ * Disk-backed lossless pre-baked 180px card icon for static views
+ * (`limitBreakRank === 0 && skillLevel === undefined`).
+ * Always persists only the canonical `card_180` tier on disk (`180x180` or `180x210`)
+ * so all views share a single disk cache entry per card, scaling in memory when `targetWidth` is requested.
+ */
+export async function drawCardIconCached(
+    options: drawCardIconOptions,
+    targetWidth?: number,
+): Promise<Image | Canvas> {
+    const {
+        card,
+        trainingStatus,
+        illustTrainingStatus,
+        limitBreakRank = 0,
+        cardIdVisible = false,
+        skillTypeVisible = false,
+        cardTypeVisible = true,
+        skillLevel,
+        server,
+    } = options;
+
+    if (limitBreakRank !== 0 || skillLevel !== undefined) {
+        const icon = await drawCardIcon(options);
+        if (!targetWidth || Math.abs(targetWidth - icon.width) < 0.01) return icon;
+        const ratio = targetWidth / icon.width;
+        const scaled = new Canvas(Math.round(targetWidth), Math.round(icon.height * ratio));
+        drawCrispImage(scaled.getContext('2d'), icon, 0, 0, scaled.width, scaled.height);
+        icon.width = 1;
+        return scaled;
+    }
+
+    const effTrain = card.ableToTraining(trainingStatus);
+    const effIllust = card.cardId === 947 ? false : (illustTrainingStatus ?? effTrain);
+    const effServer = card.cardId < 10000 ? 'auto' : (server ?? 'auto');
+    const rawKey = `v1:${card.cardId}:${effTrain ? 1 : 0}:${effIllust ? 1 : 0}:${cardIdVisible ? 1 : 0}:${skillTypeVisible ? 1 : 0}:${cardTypeVisible ? 1 : 0}:${effServer}:w180`;
+
+    const baseImage = await loadOrCreateDiskThumb('card_180', rawKey, async () => {
+        const errImg = await assetErrorImage;
+        const rawPortrait = await card.getCardIconImage(effIllust, server);
+        const cacheable = rawPortrait !== errImg;
+        const fullCanvas = await drawCardIcon(options);
+        return { canvas: fullCanvas, cacheable };
+    });
+
+    if (!targetWidth || Math.abs(targetWidth - baseImage.width) < 0.01) {
+        return baseImage;
+    }
+    const ratio = targetWidth / baseImage.width;
+    const scaled = new Canvas(Math.round(targetWidth), Math.round(baseImage.height * ratio));
+    drawCrispImage(scaled.getContext('2d'), baseImage, 0, 0, scaled.width, scaled.height);
+    return scaled;
 }
 
 interface drawCardIllustrationOptions {

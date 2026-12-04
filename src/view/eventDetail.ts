@@ -3,7 +3,7 @@ import { getEventScoreLeaders, getEventTopTeam, type EventScoreLeader } from '@/
 import { Card } from '@/types/Card'
 import { Character } from '@/types/Character';
 import { drawList, line, drawListByServerList, drawListMerge, drawListTextWithImages } from '@/components/list';
-import { drawCardIcon } from '@/components/card';
+import { drawCardIconCached } from '@/components/card';
 import { drawDatablock } from '@/components/dataBlock'
 import { drawGachaDatablock } from '@/components/dataBlock/gacha'
 import { Image, Canvas } from 'skia-canvas'
@@ -23,20 +23,32 @@ import { drawDegreeListOfEvent } from '@/components/list/degreeList';
 import { Song, SongMetaSkill, getPresentSongList } from '@/types/Song'
 import { drawSongListDataBlock } from '@/components/dataBlock/songList';
 import { globalDefaultServer, serverNameFullList } from '@/config';
-import { drawSongInListForQuerySong, drawSongListInListWithMoreDetail } from '@/components/list/song';
+import { drawSongInListForQuerySongInto, drawSongListInListWithMoreDetail } from '@/components/list/song';
 import { getSongMetaReference } from '@/types/SongQueryMeta';
-import { resizeImage } from '@/components/utils';
+import { getLogicalHeight } from '@/image/surfaceShadow';
 import mainAPI from '@/types/_Main';
 import { drawEventTeamIconBlock } from '@/components/dataBlock/eventTeams';
+import { LRUCacheAny } from '@/LRUCache';
+import { runWithRenderScope } from '@/image/renderScope';
+
+let endedEventGachaCacheRef: object | null = null;
+const endedEventGachaIdsCache = new LRUCacheAny(500);
 
 export async function drawEventDetail(eventId: number, displayedServerList: Server[] = globalDefaultServer, useEasyBG: boolean, compress: boolean, mainServer?: Server, feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
+    return runWithRenderScope(() => drawEventDetailInner(eventId, displayedServerList, useEasyBG, compress, mainServer, feverSkill));
+}
+
+async function drawEventDetailInner(eventId: number, displayedServerList: Server[] = globalDefaultServer, useEasyBG: boolean, compress: boolean, mainServer?: Server, feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
     const event = new Event(eventId)
     if (!event.isExist) {
         return ['错误: 活动不存在']
     }
     const summaryStartAt = event.startAt
     const summaryEndAt = event.endAt
-    await event.initFull()
+    const nowMs = Date.now()
+    const hasAnySchedule = summaryEndAt?.some(t => t != null && Number.isFinite(Number(t)))
+    const isAllEnded = Boolean(hasAnySchedule && summaryEndAt.every(t => t == null || Number(t) < nowMs))
+    await event.initFull(!isAllEnded)
     // The cached event detail can lag behind the schedule when a server starts the event.
     for (const [server, startAt] of summaryStartAt.entries()) {
         event.startAt[server] ??= startAt
@@ -54,9 +66,6 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
     const useFever = eventSongsUseFever(event.eventType)
     var list: Array<Image | Canvas> = []
     const bannerImagePromise: Promise<Image>[] = []; 
-    const BGImagePromise: Promise<Image>[] = []; 
-    BGImagePromise.push(event.getEventBGImage());
-    // const [eventBannerImage,]
     //bannner
     bannerImagePromise.push(event.getBannerImage(displayedServerList))
     // var eventBannerImage = await event.getBannerImage()     // 要改，往后
@@ -136,9 +145,14 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
 
             if (isDuplicate) continue
             const heading = `${serverNameFullList[server]}相关歌曲`
-            drawSongListInListMorePromise.push(drawSongListDataBlock(songList, heading, relatedSongMeta
-                ? song => drawSongInListForQuerySong(song, undefined, undefined, [server], true, undefined, relatedSongMeta)
-                : undefined))
+            drawSongListInListMorePromise.push(drawSongListDataBlock(
+                songList,
+                heading,
+                undefined,
+                relatedSongMeta
+                    ? (ctx, x, y, song) => drawSongInListForQuerySongInto(ctx, x, y, song, undefined, undefined, [server], true, undefined, relatedSongMeta)
+                    : undefined,
+            ))
         }
     }
 
@@ -182,7 +196,7 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         if (event.startAt[server] == null) {
             //getEventGachaAndCardPromiseList.push(null)
         }
-        getEventGachaAndCardPromiseList.push(getEventGachaAndCardList(event, server))
+        getEventGachaAndCardPromiseList.push(getEventGachaAndCardList(event, server, true))
     }
     const getEventGachaAndCardFinalList = await Promise.all(getEventGachaAndCardPromiseList);
     //console.log(getEventGachaAndCardFinalList)
@@ -247,6 +261,8 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
     const eventTeamBlocksPromise: Promise<EventTeamBlocks> = !hasSchedule(leaderServer)
         ? Promise.resolve({ recommendations: [] })
         : getEventScoreLeaders(event, leaderServer).then(leaders => drawEventTeamBlocks(event, leaderServer, leaders))
+    const attributeList = event.getAttributeList()
+    const attributeEntries = Object.keys(attributeList).filter(k => Object.prototype.hasOwnProperty.call(attributeList, k))
     const results = await Promise.all([
         Promise.all(bannerImagePromise),
         Promise.all(drawCharacterInListPromise),
@@ -255,11 +271,15 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         Promise.all(getRewardStampPromise),
         Promise.all(drawCardListInListPromise),
         Promise.all(drawGachaDatablockPromise),
-        Promise.all(BGImagePromise),
         Promise.all(drawSongListInListMorePromise),
         Promise.all(getRewardDecoPromise),
         Promise.all(getTeamIconPromise),
-        eventTeamBlocksPromise
+        eventTeamBlocksPromise,
+        drawListByServerList(event.eventName, '活动名称', displayedServerList),
+        drawTimeInList({ key: '开始时间', content: event.startAt, eventId: event.eventId, estimateCNTime: true }, displayedServerList),
+        drawTimeInList({ key: '结束时间', content: event.endAt, eventId: event.eventId, calcLens: true }, displayedServerList),
+        Promise.all(attributeEntries.map(k => drawAttributeInList({ content: attributeList[k], text: ` +${k}%` }))),
+        drawTitle('查询', '活动'),
     ]);
     const [
         bannerImageResult,
@@ -269,11 +289,15 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         getRewardStampResult,
         drawCardListInListResult,
         drawGachaDatablockResult,
-        BGImageResult,
         drawSongListInListMoreResult,
         getRewardDecoResult,
         teamIconResult,
-        eventTeamBlocks
+        eventTeamBlocks,
+        eventNameImage,
+        startTimeImage,
+        endTimeImage,
+        attributeRowImages,
+        titleHeaderImage,
     ] = results;
 
     var eventBannerImage = bannerImageResult[0]
@@ -281,7 +305,7 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
     list.push(eventBannerImageCanvas)
     list.push(new Canvas(800, 30))
     //标题
-    list.push(await drawListByServerList(event.eventName, '活动名称', displayedServerList)) // 这个已经缓存过的了，不需要并行加载
+    list.push(eventNameImage)
     list.push(line)
     list.push(drawListMerge([typeImage, IdImage]))
     list.push(line)
@@ -290,34 +314,15 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         list.push(drawList({ key: 'Fever规则', text: feverRules.join('\n'), textSize: 32 }))
         list.push(line)
     }
-       //开始时间
-       list.push(await drawTimeInList({
-        key: '开始时间',
-        content: event.startAt,
-        eventId: event.eventId,
-        estimateCNTime: true
-    }, displayedServerList))
+    //开始时间 & 结束时间
+    list.push(startTimeImage)
     list.push(line)
-    list.push(await drawTimeInList({
-        key: '结束时间',
-        content: event.endAt,
-        eventId: event.eventId,
-        calcLens:true
-    }, displayedServerList))
+    list.push(endTimeImage)
     list.push(line)
-        //活动属性加成
-    list.push(await drawList({
-        key: '活动加成'
-    }))
-    var attributeList = event.getAttributeList()    // 活动加成也上缓存了，不需要并行绘制
-    for (const i in attributeList) {
-        if (Object.prototype.hasOwnProperty.call(attributeList, i)) {
-            const element = attributeList[i];
-            list.push(await drawAttributeInList({
-                content: element,
-                text: ` +${i}%`
-            }))
-        }
+    //活动属性加成
+    list.push(drawList({ key: '活动加成' }))
+    for (const attrImg of attributeRowImages) {
+        list.push(attrImg)
     }
     list.push(line)
 
@@ -442,35 +447,28 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
     //创建最终输出数组
 
     var all = []
-    all.push(await drawTitle('查询', '活动'))
+    all.push(titleHeaderImage)
 
     all.push(listImage)
 
-    //const drawSongListInListMoreResult = await Promise.all(drawSongListInListMorePromise)
     for(const i of drawSongListInListMoreResult){
         all.push(i)
     }
-
-
-
-
-
 
     //卡池
     for (let i = 0; i < gachaImageList.length; i++) {
         all.push(gachaImageList[i])
     }
     if (eventTeamBlocks.topTeam) all.push(eventTeamBlocks.topTeam)
-   
-    //var BGimage = await event.getEventBGImage()
-    var BGimage = BGImageResult[0]
 
+    const estimatedTotalHeight = all.reduce((sum, img) => sum + getLogicalHeight(img) + 34, 80)
     var buffer = await outputFinalBuffer({
         imageList: all,
         usePureBG: true,
         text: 'Event',
         compress: compress,
-        highClarity: true,
+        highClarity: estimatedTotalHeight < 12000,
+        releaseCanvasAfterEncode: true,
     })
 
     return [buffer];
@@ -521,7 +519,7 @@ async function drawEventTeamCardRow(card: Card, server: Server, details: string)
     const prefixes = card.prefix ?? []
     const cardName = prefixes[getServerByPriority(prefixes, [server])]
     const title = cardName ? `${characterName}（${cardName}）` : characterName
-    const icon = await drawCardIcon({ card, trainingStatus: true, server })
+    const icon = await drawCardIconCached({ card, trainingStatus: true, server }, 64)
     const description = drawText({
         text: `${title}\n${details}`,
         textSize: 28,
@@ -529,7 +527,7 @@ async function drawEventTeamCardRow(card: Card, server: Server, details: string)
         maxWidth: 690
     })
     return drawListTextWithImages({
-        content: [resizeImage({ image: icon, widthMax: 64 }), description],
+        content: [icon, description],
         spacing: 14,
         lineSpacing: 6
     })
@@ -554,12 +552,27 @@ function isSameSongList(a: Song[], b: Song[]): boolean {    // 这是原本的�
 
 
 export async function getEventGachaAndCardList(event: Event, mainServer: Server, useCache = false) {
-    var gachaList: Gacha[] = []
-    var gachaIdList = []//用于去重
     if (event.startAt[mainServer] == null) {
-        
         return { gachaCardList: [], gachaList: [] }
     }
+    const gachasObj = mainAPI['gachas'];
+    if (gachasObj !== endedEventGachaCacheRef) {
+        endedEventGachaCacheRef = gachasObj;
+        endedEventGachaIdsCache.clear();
+    }
+    const endAtMs = Number(event.endAt[mainServer]);
+    const isEndedEvent = useCache && Number.isFinite(endAtMs) && endAtMs > 0 && endAtMs < Date.now();
+    const endedKey = `${event.eventId}:${mainServer}`;
+    if (isEndedEvent && endedEventGachaIdsCache.has(endedKey)) {
+        const cached = endedEventGachaIdsCache.get(endedKey) as { gachaIds: number[]; cardIds: number[] };
+        return {
+            gachaCardList: cached.cardIds.map(id => new Card(id)),
+            gachaList: cached.gachaIds.map(id => new Gacha(id)),
+        };
+    }
+
+    var gachaList: Gacha[] = []
+    var gachaIdList = []//用于去重
     let tempGachaList = await getPresentGachaList(mainServer, event.startAt[mainServer], event.endAt[mainServer])
     for (var j = 0; j < tempGachaList.length; j++) {
         if (gachaIdList.indexOf(tempGachaList[j].gachaId) == -1 && tempGachaList[j].publishedAt[mainServer]) {
@@ -630,6 +643,11 @@ export async function getEventGachaAndCardList(event: Event, mainServer: Server,
             return a.gachaId - b.gachaId
         }
     })
-    //console.log(gachaList)
+    if (isEndedEvent) {
+        endedEventGachaIdsCache.set(endedKey, {
+            gachaIds: gachaList.map(g => g.gachaId),
+            cardIds: gachaCardList.map(c => c.cardId),
+        });
+    }
     return { gachaCardList, gachaList }
 }

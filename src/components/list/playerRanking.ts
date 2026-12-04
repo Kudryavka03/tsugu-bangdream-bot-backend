@@ -1,11 +1,12 @@
-import { Canvas, loadImage } from 'skia-canvas'
+import { Canvas } from 'skia-canvas'
 
 import { Card } from '@/types/Card';
-import { drawCardIcon } from '@/components/card';
+import { drawCardIconCached } from '@/components/card';
 import { drawDegree } from '@/components/degree';
 import { Server } from '@/types/Server';
 import { Degree } from '@/types/Degree';
-import { drawText } from '@/image/text';
+import { drawText, drawTextMeasureText, drawTextToCtx, wrapText } from '@/image/text';
+import { loadImageScoped } from '@/image/renderScope';
 import { downloadFileCache } from '@/api/downloadFileCache';
 import { Bestdoriurl } from "@/config"
 import type { CutoffEventTop } from '@/types/CutoffEventTop';
@@ -51,15 +52,14 @@ export async function drawPlayerRankingInList(
         }
     }
 
+    const badgeUrl = `${Bestdoriurl}/res/image/${Server[server]}_${user.ranking}.png`;
     const badgeImage = user.ranking > 0 && user.ranking <= 3
-        ? loadAsset(async () => loadImage(await downloadFileCache(
-            `${Bestdoriurl}/res/image/${Server[server]}_${user.ranking}.png`, !options,
-        )))
+        ? loadAsset(async () => loadImageScoped(badgeUrl, () => downloadFileCache(badgeUrl, !options)))
         : undefined;
     const headShotImage = user.sid == null ? undefined : loadAsset(async () => {
         const card = new Card(user.sid);
         if (options && !card.isExist) return undefined;
-        return drawCardIcon({
+        return drawCardIconCached({
             card,
             trainingStatus: options ? Boolean(user.strained) : user.strained != 0,
             cardIdVisible: false,
@@ -79,7 +79,12 @@ export async function drawPlayerRankingInList(
     const profileWidth = options ? Math.max(1, Math.min(450, w - 210 - detailsWidth - 25)) : 450;
     const scale = options?.scale ?? 1;
     const introduction = options?.signature ?? removeBraces(user.introduction);
-    const introductionImage = introduction && drawText({ text: introduction, textSize: 20 * scale, maxWidth: profileWidth * scale });
+    const introWrapped = introduction && scale === 1 && !options
+        ? wrapText({ text: introduction, textSize: 20, maxWidth: profileWidth, font: 'old' })
+        : undefined;
+    const introductionImage = introduction && !introWrapped
+        ? drawText({ text: introduction, textSize: 20 * scale, maxWidth: profileWidth * scale })
+        : undefined;
     const rowHeight = options && introductionImage ? Math.max(h * scale, 83 * scale + introductionImage.height) : h * scale;
     const canvas = new Canvas(Math.round(w * scale), Math.ceil(rowHeight));
     const ctx = canvas.getContext('2d');
@@ -88,6 +93,18 @@ export async function drawPlayerRankingInList(
     if (scale !== 1) ctx.scale(scale, scale);
 
     function drawLabel(text: string, x: number, y: number, textSize: number, maxWidth: number, rightAlign = false) {
+        if (scale === 1 && !options) {
+            const wrapped = wrapText({ text, textSize, maxWidth, font: 'old' });
+            const width =
+                wrapped.numberOfLines === 0
+                    ? 1
+                    : wrapped.numberOfLines === 1
+                    ? Math.max(1, drawTextMeasureText(wrapped.wrappedText[0], textSize, 'old'))
+                    : Math.max(1, maxWidth);
+            const left = rightAlign ? x - width : x;
+            drawTextToCtx(ctx, left, y, { text, textSize, maxWidth, font: 'old' });
+            return;
+        }
         const maxPixelWidth = maxWidth * scale;
         const image = drawText({ text, textSize: textSize * scale, maxWidth: maxPixelWidth, forceSingleLine: Boolean(options) });
         const pixelWidth = options ? Math.min(maxPixelWidth, image.width) : image.width;
@@ -105,7 +122,9 @@ export async function drawPlayerRankingInList(
     degrees.filter(Boolean).forEach((degree, i) => {
         ctx.drawImage(degree, 210 + (degree.width / 2 + 10) * i, 46, degree.width / 2, degree.height / 2);
     });
-    if (introductionImage) {
+    if (introWrapped) {
+        drawTextToCtx(ctx, 210, 75, { text: introduction, textSize: 20, maxWidth: profileWidth, font: 'old' });
+    } else if (introductionImage) {
         if (scale === 1) ctx.drawImage(introductionImage, 210, 75);
         else ctx.drawImage(introductionImage, 210, 75, introductionImage.width / scale, introductionImage.height / scale);
     }

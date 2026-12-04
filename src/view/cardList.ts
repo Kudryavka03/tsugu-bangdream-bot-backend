@@ -1,11 +1,10 @@
-import { Card } from "@/types/Card";
+import { Card, getAllCardsCached } from "@/types/Card";
 import { Character } from "@/types/Character";
 import mainAPI, { setMainAPI } from "@/types/_Main"
 import { match, checkRelationList, FuzzySearchResult } from "@/fuzzySearch"
-import { Canvas } from 'skia-canvas'
-import { drawCardIcon, loadImageOnce } from "@/components/card"
+import { Canvas, CanvasRenderingContext2D } from 'skia-canvas'
+import { drawCardIconCached, loadImageOnce } from "@/components/card"
 import { drawDatablockHorizontal } from '@/components/dataBlock';
-import { stackImage } from '@/components/utils'
 import { drawTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
 import { drawCrispImage } from '@/image/resample'
@@ -15,9 +14,10 @@ import { globalDefaultServer } from '@/config';
 import { drawCardDetail } from '@/view/cardDetail';
 import { scheduleQueryList, type QueryListCheckpoint } from '@/view/queryListPriority';
 import { parentPort, threadId, isMainThread } from 'worker_threads';
+import { runWithRenderScope } from '@/image/renderScope';
 import pLimit from "p-limit";
-const limitSub = pLimit(2);
-const limitMain = pLimit(7);
+const limitSub = pLimit(6);
+const limitMain = pLimit(16);
 const limitTask = isMainThread ? limitMain : limitSub;
 if (!isMainThread && parentPort) {
     console.log = (...args) => {
@@ -34,11 +34,10 @@ const characterIconWidth = 100;
 const gridHorizontalPadding = 200;
 const cardColumnWidth = 140;
 
-export async function drawCardList(matches: FuzzySearchResult, displayedServerList: Server[] = globalDefaultServer, useEasyBG: boolean,compress: boolean,after_training:boolean = true,apiData?:object, prioritizeQuery = false): Promise<Array<Buffer | string>> {
+export async function drawCardList(matches: FuzzySearchResult, displayedServerList: Server[] = globalDefaultServer, useEasyBG: boolean, compress: boolean, after_training: boolean = true, apiData?: object, prioritizeQuery = false): Promise<Array<Buffer | string>> {
     if (apiData) {
         setMainAPI(apiData)
     }
-    //计算模糊搜索结果
     const tempCardList: Array<Card> = matchCardList(matches, displayedServerList);
 
     if (tempCardList.length == 0) {
@@ -47,9 +46,11 @@ export async function drawCardList(matches: FuzzySearchResult, displayedServerLi
 
     if (!prioritizeQuery && tempCardList.length > 100 && isMainThread) return null
 
-    const render = (checkpoint?: QueryListCheckpoint) => tempCardList.length === 1
-        ? drawCardDetail(tempCardList[0].cardId, displayedServerList, useEasyBG, compress)
-        : renderCardGrid(tempCardList, compress, after_training, checkpoint, prioritizeQuery);
+    const render = (checkpoint?: QueryListCheckpoint) => runWithRenderScope(() =>
+        tempCardList.length === 1
+            ? drawCardDetail(tempCardList[0].cardId, displayedServerList, useEasyBG, compress)
+            : renderCardGrid(tempCardList, compress, after_training, checkpoint, prioritizeQuery)
+    );
     return prioritizeQuery ? scheduleQueryList(tempCardList.length, render) : render();
 }
 
@@ -61,225 +62,188 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
             return task();
         });
     };
-    //计算表格，X轴为颜色，Y轴为角色
-    var characterIdList: number[] = [];
-    var attributeList: Array<'cool' | 'happy' | 'pure' | 'powerful'> = [];
+
+    // O(N) 单遍分组（替代 4×C×N 重复线性扫描）
+    const characterIdSet = new Set<number>();
+    const attributeSet = new Set<'cool' | 'happy' | 'pure' | 'powerful'>();
+    const groupedMap = new Map<string, Card[]>();
     for (let i = 0; i < tempCardList.length; i++) {
         const tempCard = tempCardList[i];
-        if (!characterIdList.includes(tempCard.characterId)) {
-            characterIdList.push(tempCard.characterId);
+        characterIdSet.add(tempCard.characterId);
+        attributeSet.add(tempCard.attribute);
+        const key = `${tempCard.attribute}:${tempCard.characterId}`;
+        let bucket = groupedMap.get(key);
+        if (!bucket) {
+            bucket = [];
+            groupedMap.set(key, bucket);
         }
-        if (!attributeList.includes(tempCard.attribute)) {
-            attributeList.push(tempCard.attribute);
-        }
+        bucket.push(tempCard);
     }
-    var cardListImage: Canvas;
-    var characterIconImageList: Canvas[] = [];//角色头像列表，画在最左边
-    //画角色头像Icon函数
-    async function drawCharacterIcon(characterId: number | null): Promise<Canvas> {
-        const tempCanvas = new Canvas(characterIconWidth, 140);
-        const ctx = tempCanvas.getContext('2d');
-        if (characterId == null) {
-            return tempCanvas;
-        }
+    const characterIdList = Array.from(characterIdSet).sort((a, b) => a - b);
+    const attributeList = Array.from(attributeSet);
+    const getBucket = (attribute: 'cool' | 'happy' | 'pure' | 'powerful', characterId: number): Card[] =>
+        groupedMap.get(`${attribute}:${characterId}`) ?? [];
+
+    async function drawCharacterIconInto(ctx: CanvasRenderingContext2D, yOffset: number, characterId: number | null): Promise<void> {
+        if (characterId == null) return;
         const character = new Character(characterId);
         const characterIcon = await character.getIcon();
-        drawCrispImage(ctx, characterIcon, 0, 25, 75, 75);
-        return tempCanvas;
+        drawCrispImage(ctx, characterIcon, 0, yOffset + 25, 75, 75);
     }
-    characterIdList.sort((a, b) => {
-        return a - b;
-    })
-    //如果角色数量大于5，则颜色作为X轴，角色作为Y轴
+
     if (characterIdList.length > 5) {
-        const attributeRows = attributeList.map(attribute => characterIdList.map(characterId =>
-            getCardListByAttributeAndCharacterId(tempCardList, attribute, characterId)));
-        const gridWidth = attributeRows.reduce((width, rows) =>
-            width + Math.max(...rows.map(getCardRowWidth)), characterIconWidth + gridHorizontalPadding);
+        const attributeRows = attributeList.map(attribute =>
+            characterIdList.map(characterId => getBucket(attribute, characterId))
+        );
+        const attributeWidths = attributeRows.map(rows => Math.max(1, ...rows.map(getCardRowWidth)));
+        const gridWidth = attributeWidths.reduce((width, colW) => width + colW, characterIconWidth + gridHorizontalPadding);
 
         if (paginateBeforeDrawing && gridWidth > maxWidth) {
             const output: Array<Buffer | string> = ['卡牌列表过长，已经拆分输出'];
-            for (const rows of attributeRows) {
+            for (let pageIdx = 0; pageIdx < attributeRows.length; pageIdx++) {
                 if (checkpoint) await checkpoint();
-                output.push(await renderAttributePage(rows));
+                output.push(await renderAttributePage(attributeRows[pageIdx], attributeWidths[pageIdx]));
             }
             return output;
         }
 
-        let drawCardListLinePromise = []
-        let drawCharacterIconImageListPromise = []
-        var tempAttributeImageList: Canvas[] = []//每一个颜色的所有角色的列
-        for (let i = 0; i < attributeRows.length; i++) {
-            for (let j = 0; j < characterIdList.length; j++) {
-                const characterId = characterIdList[j];
-                const tempAttributeCardList = attributeRows[i][j];
-                //const cardTask = drawCardListLine(tempAttributeCardList).then(result => tempAttributeCardImageList.push(result));
+        const totalHeight = Math.max(140, characterIdList.length * 140);
+        const characterIconImage = new Canvas(characterIconWidth, totalHeight);
+        const charCtx = characterIconImage.getContext('2d');
+        const attributeCanvases = attributeWidths.map(colW => new Canvas(colW, totalHeight));
+        const attributeCtxs = attributeCanvases.map(c => c.getContext('2d'));
 
-                drawCardListLinePromise.push(runRow(() => drawCardListLine(tempAttributeCardList, afterTraining, checkpoint)));
-                //promise.push(tempAttributeCardImageList.push(await drawCardListLine(tempAttributeCardList)));
-                //promise.push(cardTask)
-                //画角色头像
-                if (i == 0) {
-                //const iconTask = drawCharacterIcon(characterId).then(result => characterIconImageList.push(result));
-                   // promise.push(characterIconImageList.push(await drawCharacterIcon(characterId)));
-                   //promise.push(iconTask)
-                   drawCharacterIconImageListPromise.push(runRow(() => drawCharacterIcon(characterId)));
+        const tasks: Promise<void>[] = [];
+        for (let j = 0; j < characterIdList.length; j++) {
+            const characterId = characterIdList[j];
+            const yOffset = j * 140;
+            tasks.push(runRow(() => drawCharacterIconInto(charCtx, yOffset, characterId)));
+        }
+        for (let i = 0; i < attributeRows.length; i++) {
+            const colCtx = attributeCtxs[i];
+            for (let j = 0; j < characterIdList.length; j++) {
+                const cards = attributeRows[i][j];
+                if (cards.length > 0) {
+                    const yOffset = j * 140;
+                    tasks.push(runRow(() => drawCardListLineInto(colCtx, yOffset, cards, afterTraining, checkpoint)));
                 }
             }
+        }
+        await collectCardDraws(tasks, checkpoint);
+        tasks.length = 0;
 
-        }
-        const L5Result = await collectCardDraws([
-            collectCardDraws<Canvas>(drawCardListLinePromise, checkpoint),
-            collectCardDraws<Canvas>(drawCharacterIconImageListPromise, checkpoint),
-        ], checkpoint);
-        drawCardListLinePromise.length = 0
-        drawCharacterIconImageListPromise.length = 0    // clear mem
-        //await Promise.all(promise)
-        var k = 0;
-        for (let i = 0; i < attributeList.length; i++) {
-            if (checkpoint) await checkpoint();
-            var tempAttributeCardImageList: Canvas[] = []//这个颜色的所有角色的行
-            for (let j = 0; j < characterIdList.length; j++) {
-                tempAttributeCardImageList.push(L5Result[0][k++])
-            }
-            tempAttributeImageList.push(stackImage(
-                tempAttributeCardImageList,true
-            ));
-            //characterIconImageList.push(L5Result[1][i])
-        }
-        L5Result[0].length = 0
-        for(var l5r2 of L5Result[1]){
-            characterIconImageList.push(l5r2)
-        }
-        //console.log(tempAttributeCardImageList)
-        const characterIconImage = stackImage(characterIconImageList,true);
-        L5Result[1].length = 0  // clear mem
-        tempAttributeImageList.unshift(characterIconImage);
-        // 横向数据块默认额外占用 200 像素的留白。
+        const tempAttributeImageList: Canvas[] = [characterIconImage, ...attributeCanvases];
         const width = tempAttributeImageList.reduce((sum, image) => sum + image.width, gridHorizontalPadding);
         if (width > maxWidth) {
-            let tempImageList: Array<Buffer | string> = []
-            tempImageList.push('卡牌列表过长，已经拆分输出')
-            for (const tempCanv of tempAttributeImageList.slice(1)) {
+            const tempImageList: Array<Buffer | string> = ['卡牌列表过长，已经拆分输出'];
+            for (const tempCanv of attributeCanvases) {
                 if (checkpoint) await checkpoint();
-                const all = []
-                all.push(await drawDatablockHorizontal({ list: [characterIconImage, tempCanv] }))
+                const block = await drawDatablockHorizontal({ list: [characterIconImage, tempCanv] });
                 if (checkpoint) await checkpoint();
                 const buffer = await outputFinalBuffer({
-                    imageList: all,
+                    imageList: [block],
                     useEasyBG: true,
                     compress: compress,
                     highClarity: true,
-                })
-                tempImageList.push(buffer)
+                });
+                tempImageList.push(buffer);
             }
-            return tempImageList
+            return tempImageList;
         }
         if (checkpoint) await checkpoint();
-        cardListImage = await drawDatablockHorizontal({ list: tempAttributeImageList });
-        var all = []
-        all.push(await drawTitle('查询', '卡牌列表'))
-        all.push(cardListImage)
+        const [titleImage, cardListImage] = await Promise.all([
+            drawTitle('查询', '卡牌列表'),
+            drawDatablockHorizontal({ list: tempAttributeImageList }),
+        ]);
         if (checkpoint) await checkpoint();
-        var buffer = await outputFinalBuffer({
-            imageList: all,
+        const buffer = await outputFinalBuffer({
+            imageList: [titleImage, cardListImage],
             useEasyBG: true,
             compress: compress,
             highClarity: true,
-        })
-        return [buffer]
-    }
-    else {
-        var tempCardImageList: Canvas[] = []//总列
-        let promise = []
-        let promiseList =[]
+        });
+        return [buffer];
+    } else {
+        const activeRows: Array<{ cards: Card[]; avatarId: number | null }> = [];
         for (let i = 0; i < characterIdList.length; i++) {
             const characterId = characterIdList[i];
-            let icon = true
+            let firstForChar = true;
             for (let j = 0; j < attributeList.length; j++) {
-                const attribute = attributeList[j];
-                let tempAttributeCardList = getCardListByAttributeAndCharacterId(tempCardList, attribute, characterId);
-               
-                if (tempAttributeCardList.length != 0) {
-                    //promise.push(tempCardImageList.push(await drawCardListLine(tempAttributeCardList)));
-                    //const drawLine =drawCardListLine(tempAttributeCardList).then(ra=>tempCardImageList.push(ra))
-                    //promise.push(drawLine)
-                    //console.log(characterId)
-                    promiseList.push(runRow(() => drawCardListLine(tempAttributeCardList, afterTraining, checkpoint)));
-                    //画角色头像
-                    if (icon) {
-                      //icon = false
-                        //promise.push(characterIconImageList.push(await drawCharacterIcon(characterId)));
-                        //const drawIconTask = drawCharacterIcon(characterId).then(rb=>characterIconImageList.push(rb))
-                        //promise.push(drawIconTask)
-                        promise.push(runRow(() => drawCharacterIcon(characterId)));
-                      icon = false
-                      
-                    }
-                    else {
-                    //const drawIconTask = drawCharacterIcon(null).then(rc=>characterIconImageList.push(rc))
-                        //promise.push(characterIconImageList.push(await drawCharacterIcon(null)));
-                        //promise.push(drawIconTask)
-                        promise.push(runRow(() => drawCharacterIcon(null)));
-                    }
+                const cards = getBucket(attributeList[j], characterId);
+                if (cards.length !== 0) {
+                    activeRows.push({
+                        cards,
+                        avatarId: firstForChar ? characterId : null,
+                    });
+                    firstForChar = false;
                 }
             }
         }
-        const results = await collectCardDraws([
-            collectCardDraws<Canvas>(promiseList, checkpoint),
-            collectCardDraws<Canvas>(promise, checkpoint),
-        ], checkpoint);
-        promiseList.length = 0
-        promise.length = 0
-        for(var n = 0;n<results[0].length;n++){
-            tempCardImageList.push(results[0][n])
-            characterIconImageList.push(results[1][n])
+
+        const totalHeight = Math.max(140, activeRows.length * 140);
+        const maxCardWidth = Math.max(1, ...activeRows.map(r => getCardRowWidth(r.cards)));
+        const characterIconImage = new Canvas(characterIconWidth, totalHeight);
+        const charCtx = characterIconImage.getContext('2d');
+        const cardListImageWithoutCharacterIcon = new Canvas(maxCardWidth, totalHeight);
+        const cardCtx = cardListImageWithoutCharacterIcon.getContext('2d');
+
+        const tasks: Promise<void>[] = [];
+        for (let rowIdx = 0; rowIdx < activeRows.length; rowIdx++) {
+            const { cards, avatarId } = activeRows[rowIdx];
+            const yOffset = rowIdx * 140;
+            tasks.push(runRow(() => drawCardListLineInto(cardCtx, yOffset, cards, afterTraining, checkpoint)));
+            if (avatarId != null) {
+                tasks.push(runRow(() => drawCharacterIconInto(charCtx, yOffset, avatarId)));
+            }
         }
-        results[0].length = 0
-        results[1].length = 0
+        await collectCardDraws(tasks, checkpoint);
+        tasks.length = 0;
 
-
-        
         if (checkpoint) await checkpoint();
-        const cardListImageWithoutCharacterIcon = stackImage(
-            tempCardImageList,true
-        )
-        var characterIconImage = stackImage(characterIconImageList);
-        cardListImage = await drawDatablockHorizontal({ list: [characterIconImage, cardListImageWithoutCharacterIcon] });
-        var all = []
-        all.push(await drawTitle('查询', '卡牌列表'))
-        all.push(cardListImage)
+        const [titleImage, cardListImage] = await Promise.all([
+            drawTitle('查询', '卡牌列表'),
+            drawDatablockHorizontal({ list: [characterIconImage, cardListImageWithoutCharacterIcon] }),
+        ]);
         if (checkpoint) await checkpoint();
-        var buffer = await outputFinalBuffer({
-            imageList: all,
+        const buffer = await outputFinalBuffer({
+            imageList: [titleImage, cardListImage],
             useNoneBG: true,
             compress: compress,
             highClarity: true,
-        })
-        return [buffer]
+        });
+        return [buffer];
     }
 
-    async function renderAttributePage(cardRows: Card[][]): Promise<Buffer> {
+    async function renderAttributePage(cardRows: Card[][], colWidth: number): Promise<Buffer> {
         const canvases: Canvas[] = [];
         const keep = (canvas: Canvas) => {
             canvases.push(canvas);
             return canvas;
         };
         try {
-            const rowTasks = cardRows.map(cards => runRow(async () => keep(await drawCardListLine(cards, afterTraining, checkpoint))));
-            const avatarTasks = characterIdList.map(id => runRow(async () => keep(await drawCharacterIcon(id))));
-            const images = (await Promise.allSettled([...rowTasks, ...avatarTasks])).map(result => {
+            const totalHeight = Math.max(140, characterIdList.length * 140);
+            const avatarColumn = keep(new Canvas(characterIconWidth, totalHeight));
+            const cardColumn = keep(new Canvas(colWidth, totalHeight));
+            const avatarCtx = avatarColumn.getContext('2d');
+            const cardCtx = cardColumn.getContext('2d');
+
+            const rowTasks = cardRows.map((cards, idx) =>
+                cards.length > 0
+                    ? runRow(() => drawCardListLineInto(cardCtx, idx * 140, cards, afterTraining, checkpoint))
+                    : Promise.resolve()
+            );
+            const avatarTasks = characterIdList.map((id, idx) =>
+                runRow(() => drawCharacterIconInto(avatarCtx, idx * 140, id))
+            );
+            const settled = await Promise.allSettled([...rowTasks, ...avatarTasks]);
+            for (const result of settled) {
                 if (result.status === 'rejected') throw result.reason;
-                return result.value;
-            });
+            }
             if (checkpoint) await checkpoint();
-            const avatarColumn = keep(stackImage(images.slice(cardRows.length)));
-            const cardColumn = keep(stackImage(images.slice(0, cardRows.length)));
             const page = keep(await drawDatablockHorizontal({ list: [avatarColumn, cardColumn] }));
             if (checkpoint) await checkpoint();
             return await outputFinalBuffer({ imageList: [page], useEasyBG: true, compress, highClarity: true, releaseCanvasAfterEncode: true });
         } finally {
-            // These canvases belong only to this page. Reset composites before their source rows.
             for (const canvas of canvases.reverse()) canvas.getContext('2d').reset();
         }
     }
@@ -287,40 +251,21 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
 
 //计算模糊搜索结果
 export function matchCardList(matches: FuzzySearchResult, displayedServerList: Server[]) {
-    var tempCardList: Array<Card> = [];//最终输出的卡牌列表
-    var cardIdList: Array<number> = Object.keys(mainAPI['cards']).map(Number);//所有卡牌ID列表
-    console.log(matches)
-    for (let i = 0; i < cardIdList.length; i++) {
-        const tempCard = new Card(cardIdList[i]);
+    const tempCardList: Array<Card> = [];
+    const allCards = getAllCardsCached();
+    for (let i = 0; i < allCards.length; i++) {
+        const tempCard = allCards[i];
         if (tempCard.type == 'others') {
             continue;
         }
-        
-        var isMatch = match(matches, tempCard, ['cardId']);
-        //console.log(tempCard.cardId, 1, isMatch)
-        /*
-        //如果在所有所选服务器列表中都不存在，则不输出
-        var numberOfReleasedServer = 0;
-        for (var j = 0; j < displayedServerList.length; j++) {
-            var server = displayedServerList[j];
-            if (tempCard.releasedAt[server] != null) {
-                numberOfReleasedServer++;
-            }
-        }
-        if (numberOfReleasedServer == 0) {
-            isMatch = false;
-        }
-        */  // 全服务器输出
-        //console.log(tempCard.cardId, 2, isMatch)
 
-        //如果有数字关系词，则判断关系词
+        let isMatch = match(matches, tempCard, ['cardId']);
+
         if (matches._relationStr != undefined) {
-            //如果之后范围的话则直接判断
             if (isMatch || Object.keys(matches).length == 1) {
-                isMatch = checkRelationList(tempCard.cardId, matches._relationStr as string[])
+                isMatch = checkRelationList(tempCard.cardId, matches._relationStr as string[]);
             }
         }
-        //console.log(tempCard.cardId, 3, isMatch)
 
         if (isMatch) {
             tempCardList.push(tempCard);
@@ -329,62 +274,46 @@ export function matchCardList(matches: FuzzySearchResult, displayedServerList: S
     return tempCardList;
 }
 
-function getCardListByAttributeAndCharacterId(cardFullList: Card[], attribute: 'cool' | 'happy' | 'pure' | 'powerful', characterId: number) {
-    var cardList: Card[] = [];
-    for (let i = 0; i < cardFullList.length; i++) {
-        const tempCard = cardFullList[i];
-        if (tempCard.attribute == attribute && tempCard.characterId == characterId) {
-            cardList.push(tempCard);
-        }
-    }
-    return cardList;
-}
-
 function getCardRowWidth(cards: Card[]): number {
     return Math.max(1, cards.length * cardColumnWidth);
 }
 
-//每个颜色和角色的一行
-async function drawCardListLine(cardList: Card[], afterTraining: boolean, checkpoint?: QueryListCheckpoint) {
-    if (cardList.length == 0) {
-        return new Canvas(1, 140);
-    }
-    const maxX = getCardRowWidth(cardList)
-    const maxY = 140
-    const canvas = new Canvas(maxX, maxY)
-    const ctx = canvas.getContext('2d')
-    //排序，稀有度高的在前面，其中技能加成高的在前面
-    cardList.sort((a, b) => {
-        if (a.rarity > b.rarity) {
-            return -1;
-        } else if (a.rarity < b.rarity) {
-            return 1;
-        } else {
-            if (a.scoreUpMaxValue > b.scoreUpMaxValue) {
-                return -1;
-            } else if (a.scoreUpMaxValue < b.scoreUpMaxValue) {
-                return 1;
+async function drawCardListLineInto(
+    ctx: CanvasRenderingContext2D,
+    yOffset: number,
+    cardList: Card[],
+    afterTraining: boolean,
+    checkpoint?: QueryListCheckpoint,
+): Promise<void> {
+    if (cardList.length === 0) return;
+    const sorted = [...cardList].sort((a, b) => {
+        if (a.rarity !== b.rarity) return b.rarity - a.rarity;
+        return b.scoreUpMaxValue - a.scoreUpMaxValue;
+    });
+    const batchSize = checkpoint ? 4 : sorted.length;
+    for (let start = 0; start < sorted.length; start += batchSize) {
+        if (checkpoint) await checkpoint();
+        const icons = await collectCardDraws(
+            sorted.slice(start, start + batchSize).map(card =>
+                drawCardIconCached({
+                    card,
+                    trainingStatus: afterTraining,
+                    cardIdVisible: true,
+                    skillTypeVisible: true,
+                })
+            ),
+            checkpoint,
+        );
+        for (const [offset, icon] of icons.entries()) {
+            const x = (start + offset) * cardColumnWidth;
+            if (icon.width === 120) {
+                ctx.drawImage(icon, x, yOffset);
             } else {
-                return 0;
+                const ratio = 120 / icon.width;
+                drawCrispImage(ctx, icon, x, yOffset, icon.width * ratio, icon.height * ratio);
             }
         }
-    });
-    //画卡牌，从左到右，宽度120，间隔20
-    const batchSize = checkpoint ? 4 : cardList.length;
-    for (let start = 0; start < cardList.length; start += batchSize) {
-        if (checkpoint) await checkpoint();
-        const icons = await collectCardDraws(cardList.slice(start, start + batchSize).map(card => drawCardIcon({
-            card,
-            trainingStatus: afterTraining,
-            cardIdVisible: true,
-            skillTypeVisible: true
-        })), checkpoint);
-        for (const [offset, icon] of icons.entries()) {
-            const ratio = 120 / icon.width;
-            drawCrispImage(ctx, icon, (start + offset) * cardColumnWidth, 0, icon.width * ratio, icon.height * ratio);
-        }
     }
-    return canvas
 }
 
 async function collectCardDraws<T>(draws: Promise<T>[], checkpoint?: QueryListCheckpoint): Promise<T[]> {

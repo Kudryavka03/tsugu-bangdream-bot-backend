@@ -2,42 +2,70 @@ import Piscina from 'piscina';
 import path from 'path';
 import { isMainThread } from 'worker_threads';
 
-export const piscina = isMainThread?{
-    drawList: new Piscina({ // draw song list
+let mainApiSyncPayload: { mainAPI: object; otherFix: object; version: number } | null = null;
+let syncedWorkerVersion = -1;
+
+export function updateWorkerSyncState(mainAPI: object, otherFix: object) {
+    mainApiSyncPayload = {
+        mainAPI,
+        otherFix,
+        version: (mainApiSyncPayload?.version ?? 0) + 1,
+    };
+}
+
+function createLazyDrawListPool() {
+    const rawPool = new Piscina({
         filename: path.resolve(__dirname, './worker/drawSongList.worker.js'),
-        minThreads: 1,
+        minThreads: 0,
         maxThreads: 1,
-        concurrentTasksPerWorker: 8,
-        idleTimeout:0,
-        execArgv:[]
-        
-    }),/*
-    drawDetail: new Piscina({
-        filename: path.resolve(__dirname, './worker/drawSongDetail.worker.js'),
-        minThreads: 1,
-        maxThreads: 4,
-    })
-    
-   drawEventList: new Piscina({
-    filename: path.resolve(__dirname, './worker/drawEventList.worker.js'),
-    minThreads: 1,
-    maxThreads: 1,
-    concurrentTasksPerWorker: 1,
-    
-}),*/
-}:null;
-if (isMainThread && piscina) {
-    piscina.drawList.on('message', (msg) => {
-        if (msg.type === 'log') {
+        concurrentTasksPerWorker: 4,
+        idleTimeout: 60000,
+        execArgv: [],
+        env: { ...process.env },
+    });
+
+    rawPool.on('message', (msg) => {
+        if (msg && msg.type === 'log') {
             console.log(`[drawList Worker ${msg.threadId}]`, ...msg.args);
         }
     });
 
-    piscina.drawList.run({}, { name: 'initWorker' });
-/*
-    setInterval(() => {
-        piscina.drawList.run({ warmup: true }, { name: 'warmup' });
-    }, 15000);
+    const origRun = rawPool.run.bind(rawPool);
+    let syncingPromise: Promise<void> | null = null;
 
-*/
+    rawPool.run = (async (task: any, options?: any) => {
+        const taskName = options?.name;
+        if (taskName === 'setMainApiToWorker' || taskName === 'setOtherFixToWorker' || taskName === 'initWorker' || taskName === 'warmup') {
+            return origRun(task, options);
+        }
+        const hadThreads = rawPool.threads.length > 0;
+        if (!hadThreads) {
+            syncedWorkerVersion = -1;
+        }
+        if (mainApiSyncPayload && syncedWorkerVersion !== mainApiSyncPayload.version) {
+            if (!syncingPromise) {
+                const targetPayload = mainApiSyncPayload;
+                syncingPromise = (async () => {
+                    await origRun({ data: targetPayload.mainAPI }, { name: 'setMainApiToWorker' });
+                    await origRun({ data: targetPayload.otherFix }, { name: 'setOtherFixToWorker' });
+                    if (!hadThreads) {
+                        await origRun({}, { name: 'initWorker' });
+                    }
+                    syncedWorkerVersion = targetPayload.version;
+                })().finally(() => {
+                    syncingPromise = null;
+                });
+            }
+            await syncingPromise;
+        }
+        return origRun(task, options);
+    }) as typeof rawPool.run;
+
+    return rawPool;
 }
+
+export const piscina = isMainThread
+    ? {
+          drawList: createLazyDrawListPool(),
+      }
+    : null;

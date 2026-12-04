@@ -8,7 +8,7 @@ import { getBandIcon } from './Band'
 import { Server, getIcon, getServerByServerId } from './Server'
 import { Attribute, attributeIconCache } from './Attribute'
 import { parentPort, threadId,isMainThread  } from'worker_threads';
-import { piscina } from '@/WorkerPool';
+import { updateWorkerSyncState } from '@/WorkerPool';
 import { genMetaRankCache } from '@/view/songMetaList'
 import { manualLoadFuzzyConfig } from '@/fuzzySearch'
 import { clearMeasureCache } from '@/image/text'
@@ -25,11 +25,19 @@ if (!isMainThread && parentPort) {
     };
   }
 let mainAPI: object = {}//main对象,用于存放所有api数据,数据来源于Bestdori网站
+let mainAPIRevision = 0
+export function getMainAPIRevision(): number {
+    return mainAPIRevision
+}
+export function bumpMainAPIRevision(): number {
+    mainAPIRevision++
+    return mainAPIRevision
+}
 const fuzzySearchDebug = false
 export const appStartTime = new Date().getTime()
 export let TopRateSpeed = null
  let TopRateSpeedCacheTime
-export let cardsCNfix, skillCNfix, areaItemFix, eventCharacterParameterBonusFix = {}, songNickname,eventNickname,playerNumber
+export let cardsCNfix = {}, skillCNfix = {}, areaItemFix = {}, eventCharacterParameterBonusFix = {}, songNickname: any[] = [], eventNickname: any[] = [], playerNumber: any[] = []
 export function setMainAPI(data) {
     if (data == null){
         logger('setMainAPI','setMainAPI try to set an null value,abort.')
@@ -38,6 +46,7 @@ export function setMainAPI(data) {
     for (const key in data) {
         mainAPI[key] = data[key];
     }
+    mainAPIRevision++
     manualLoadFuzzyConfig()
     logger('setMainAPI','Set apiData to Worker Successfully.')
     clearMeasureCache()
@@ -54,35 +63,42 @@ export function setOtherFix(data) {
     eventCharacterParameterBonusFix = data.eventCharacterParameterBonusFix
     songNickname = data.songNickname
     eventNickname = data.eventNickname
+    if (data.playerNumber !== undefined) {
+        playerNumber = data.playerNumber
+    }
     logger('setOtherFix','Set setOtherFix to Worker Successfully.')
 }
+import { initRoundedJacketFrame65 } from '@/image/surfaceShadow';
 var preCacheIconFlags = false
 //加载mainAPI
 export async function preCacheIcon() {
-    if(!preCacheIconFlags){
+    if (!preCacheIconFlags) {
+        preCacheIconFlags = true;
         logger('mainAPI', 'PreCache Icon...');
-        for(let i = 1;i<6;i++){
-           getBandIcon(i)  // 用于缓存
+        initRoundedJacketFrame65();
+        const tasks: Promise<unknown>[] = [];
+        for (let i = 1; i < 6; i++) {
+            tasks.push(getBandIcon(i));
         }
-        getBandIcon(18)  // 用于缓存RAS
-        getBandIcon(21)  // 用于缓存Morfonica
-        getBandIcon(45)  // 用于缓存MyGO
-        getBandIcon(46)  // 用于缓存Ave Mujica
-    
+        tasks.push(getBandIcon(18));
+        tasks.push(getBandIcon(21));
+        tasks.push(getBandIcon(45));
+        tasks.push(getBandIcon(46));
+
         for (const key in Server) {
-            const value = Number(key)
+            const value = Number(key);
             if (!isNaN(value)) {
-                getIcon(value as Server)
+                tasks.push(getIcon(value as Server));
             }
         }
-        let attributeList = ["cool", "happy", "pure", "powerful"];
-        for(var attributeName of attributeList){
-            if(attributeIconCache[attributeName] == undefined){
-                new Attribute(attributeName).getIcon()
+        const attributeList = ["cool", "happy", "pure", "powerful"];
+        for (const attributeName of attributeList) {
+            if (attributeIconCache[attributeName] == undefined) {
+                tasks.push(new Attribute(attributeName).getIcon());
             }
         }
+        await Promise.allSettled(tasks);
     }
-    preCacheIconFlags = true
 }
 export async function loadMainAPINow(){
     try{
@@ -94,6 +110,119 @@ export async function loadMainAPINow(){
     }
     
 }
+function applyLocalConfigOverlays() {
+    if (mainAPI['cards']) {
+        for (const key in cardsCNfix) {
+            mainAPI['cards'][key] = cardsCNfix[key]
+        }
+    }
+    if (mainAPI['skills']) {
+        for (const key in skillCNfix) {
+            mainAPI['skills'][key] = skillCNfix[key]
+        }
+    }
+    if (mainAPI['areaItems']) {
+        for (const key in areaItemFix) {
+            if (mainAPI['areaItems'][key] == undefined) {
+                mainAPI['areaItems'][key] = areaItemFix[key]
+            }
+        }
+    }
+
+    if (mainAPI['songs']) {
+        for (const song of Object.values(mainAPI['songs']) as any[]) {
+            if (song && typeof song === 'object') {
+                delete song.nickname
+            }
+        }
+        if (Array.isArray(songNickname)) {
+            for (let i = 0; i < songNickname.length; i++) {
+                const element = songNickname[i];
+                const rawId = element?.['Id'];
+                if (rawId == null || rawId === '') continue;
+                const song = mainAPI['songs'][rawId.toString()];
+                if (song && element['Nickname'] != null && String(element['Nickname']).trim() !== '') {
+                    song['nickname'] = String(element['Nickname']);
+                }
+            }
+        }
+    }
+
+    if (mainAPI['events']) {
+        for (const event of Object.values(mainAPI['events']) as any[]) {
+            if (event && typeof event === 'object') {
+                delete event.nickname;
+                delete event.totalPlayerDataCN;
+                delete event.bannedPlayerDataCN;
+            }
+        }
+        if (Array.isArray(eventNickname)) {
+            for (let i = 0; i < eventNickname.length; i++) {
+                const element = eventNickname[i];
+                const rawId = element?.['Id'];
+                if (rawId == null || rawId === '') continue;
+                const event = mainAPI['events'][rawId.toString()];
+                if (event && element['Nickname'] != null && String(element['Nickname']).trim() !== '') {
+                    event['nickname'] = String(element['Nickname']);
+                }
+            }
+        }
+        if (Array.isArray(playerNumber)) {
+            for (let i = 0; i < playerNumber.length; i++) {
+                const element = playerNumber[i];
+                const rawId = element?.['活动编号'];
+                if (rawId == null || rawId === '') continue;
+                const event = mainAPI['events'][rawId.toString()];
+                if (!event) continue;
+                if (element['当期人数'] != null && element['当期人数'] !== '') {
+                    event['totalPlayerDataCN'] = element['当期人数'];
+                }
+                if (element['封挂数'] != null && element['封挂数'] !== '') {
+                    event['bannedPlayerDataCN'] = element['封挂数'];
+                }
+            }
+        }
+    }
+}
+
+export async function reloadLocalConfigFiles(syncWorkers: boolean = true): Promise<void> {
+    if (!isMainThread) {
+        return;
+    }
+
+    try { //能够实时更新而不重启清空缓存
+        const songNicknameData = await readExcelFile(path.join(configPath, fuzzySearchDebug ? 'nickname_song_test.xlsx' : 'nickname_song.xlsx'));
+        if (songNicknameData != null) songNickname = songNicknameData;  // 尽量避免定时更新api的时候无法查询到任何歌曲
+    } catch (e) {
+        logger('mainAPI', `读取nickname_song.xlsx失败: ${e}`);
+    }
+
+    try { //能够实时更新而不重启清空缓存    EventNickname Fix
+        const eventNicknameData = await readExcelFileForOther(path.join(configPath, 'nickname_event.xlsx'));
+        if (eventNicknameData != null) eventNickname = eventNicknameData;
+    } catch (e) {
+        logger('mainAPI', `读取nickname_event.xlsx失败: ${e}`);
+    }
+
+    try { //能够实时更新而不重启清空缓存    PlayerNumber Fix
+        const playerNumberData = await readExcelFileForOther(path.join(configPath, 'playernumber.xlsx'));
+        if (playerNumberData != null) playerNumber = playerNumberData;
+    } catch (e) {
+        logger('mainAPI', `读取playernumber.xlsx失败: ${e}`);
+    }
+
+    applyLocalConfigOverlays();
+    manualLoadFuzzyConfig();
+    mainAPIRevision++;
+
+    if (syncWorkers) {
+        updateWorkerSyncState(
+            mainAPI,
+            { cardsCNfix, skillCNfix, areaItemFix, eventCharacterParameterBonusFix, songNickname, eventNickname, playerNumber }
+        );
+    }
+}
+
 async function loadMainAPI(useCache: boolean = false) {
     if (!isMainThread){
         if(eventCharacterParameterBonusFix) eventCharacterParameterBonusFix = await readJSON(path.join(configPath, 'eventCharacterParameterBonusFix.json'))
@@ -115,108 +244,14 @@ async function loadMainAPI(useCache: boolean = false) {
     });
     await Promise.all(promiseAll);
 
-
-    
-    try { //能够实时更新而不重启清空缓存
-        let songNicknameData = await readExcelFile(path.join(configPath, fuzzySearchDebug?'nickname_song_test.xlsx':'nickname_song.xlsx'))
-        if(songNicknameData!=null) songNickname = songNicknameData  // 尽量避免定时更新api的时候无法查询到任何歌曲，
-    }
-    catch (e) {
-        logger('mainAPI', '读取nickname_song.xlsx失败')
-    }
-    try { //能够实时更新而不重启清空缓存    EventNickname Fix
-        let eventNicknameData = await readExcelFileForOther(path.join(configPath, 'nickname_event.xlsx'))
-        if(eventNicknameData!=null) eventNickname = eventNicknameData
-    }
-    catch (e) {
-        logger('mainAPI', '读取nickname_event.xlsx失败')
-    }
-    try { //能够实时更新而不重启清空缓存    EventNickname Fix
-        let playerNumberData = await readExcelFileForOther(path.join(configPath, 'playernumber.xlsx'))
-        if(playerNumberData!=null) playerNumber = playerNumberData
-    }
-    catch (e) {
-        logger('mainAPI', '读取playernumber.xlsx失败')
-    }
     if (useCache) {
         cardsCNfix = await readJSON(path.join(configPath, 'cardsCNfix.json'))
         skillCNfix = await readJSON(path.join(configPath, 'skillsCNfix.json'))
         areaItemFix = await readJSON(path.join(configPath, 'areaItemFix.json'))
         eventCharacterParameterBonusFix = await readJSON(path.join(configPath, 'eventCharacterParameterBonusFix.json'))
     }
-    for (var key in cardsCNfix) {
-        mainAPI['cards'][key] = cardsCNfix[key]
-    }
-    for (var key in skillCNfix) {
-        mainAPI['skills'][key] = skillCNfix[key]
-    }
-    for (var key in areaItemFix) {
-        if (mainAPI['areaItems'][key] == undefined) {
-            mainAPI['areaItems'][key] = areaItemFix[key]
-        }
-    }
-    for (let i = 0; i < songNickname.length; i++) {
-        const element = songNickname[i];
-        if (mainAPI['songs'][element['Id'].toString()]) {
-            mainAPI['songs'][element['Id'].toString()]['nickname'] = element['Nickname']
-        }
-    }
-    //console.log(songNickname)
-    for (let i = 0; i < eventNickname.length; i++) {
-        const element = eventNickname[i];
-        if (mainAPI['events'][element['Id'].toString()]) {
-            mainAPI['events'][element['Id'].toString()]['nickname'] = element['Nickname']
-        }
-    }
-    for (let i = 0; i < playerNumber.length; i++) {
-        const element = playerNumber[i];
-        if (mainAPI['events'][element['活动编号'].toString()]) {
-            //console.log(`当期活动编号：${element['活动编号'].toString()}  当期人数：${element['当期人数']}   封挂人数：${element['封挂数']}`)
-            mainAPI['events'][element['活动编号'].toString()]['totalPlayerDataCN'] = element['当期人数']
-            mainAPI['events'][element['活动编号'].toString()]['bannedPlayerDataCN'] = element['封挂数']
-        }
-    }
-    // 初始化metaCache
-    /*
-    mainAPI['metaCache'] = {}
-    mainAPI['metaCache'][true] ??= {}
-    mainAPI['metaCache'][true][Server.cn] ??= {}
-    mainAPI['metaCache'][true][Server.jp]??= {}
-    mainAPI['metaCache'][true][Server.tw]??= {}
-    mainAPI['metaCache'][true][Server.en]??= {}
-    mainAPI['metaCache'][true][Server.kr]??= {}
-    mainAPI['metaCache'][false] ??= {}
-    mainAPI['metaCache'][false][Server.cn] ??= {}
-    mainAPI['metaCache'][false][Server.jp] ??= {}
-    mainAPI['metaCache'][false][Server.tw] ??= {}
-    mainAPI['metaCache'][false][Server.en]??= {}
-    mainAPI['metaCache'][false][Server.kr]??= {}
-    genMetaRankCache(true,Server.cn)
-    genMetaRankCache(false,Server.cn)
-    genMetaRankCache(true,Server.jp)
-    genMetaRankCache(false,Server.jp)
-    genMetaRankCache(true,Server.tw)
-    genMetaRankCache(false,Server.tw)
-    genMetaRankCache(true,Server.en)
-    genMetaRankCache(false,Server.en)
-    genMetaRankCache(true,Server.kr)
-    genMetaRankCache(false,Server.kr)
-    //console.log(mainAPI['metaCache'][true][Server.cn])
-    //await preCacheIcon()
-    */
-    manualLoadFuzzyConfig()
-    //clearMeasureCache()
-   // genEasyBGCache()
-    //logger('getPD_Size',getPD_Size())
-    if(isMainThread){
-            await piscina.drawList.run({
-            data: mainAPI,
-        },{name:'setMainApiToWorker'})
-        await piscina.drawList.run({
-            data: {cardsCNfix, skillCNfix, areaItemFix, eventCharacterParameterBonusFix, songNickname,eventNickname},
-        },{name:'setOtherFixToWorker'})
-    }  
-    
+
+    await reloadLocalConfigFiles(true);
 
     logger('mainAPI', 'mainAPI loaded')
 

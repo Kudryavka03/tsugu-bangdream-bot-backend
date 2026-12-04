@@ -1,45 +1,60 @@
 import { cacheRootPath } from '@/config';
 import * as path from 'path';
 
-
-export function getCacheDirectory(url: string): string {
-    const urlObj = new URL(url);
-    var pathname = urlObj.pathname;
-    // 如果结尾是文件名，去掉文件名
-    if (path.basename(pathname).indexOf('.') != -1) {
-        pathname = path.dirname(pathname);
-    }
-    var cacheDir = path.join(urlObj.host, pathname, urlObj.search);
-    // 处理非法字符
-    cacheDir = sanitizeDirectoryName(cacheDir);
-
-    return path.join(cacheRootPath, cacheDir);
+export interface ResolvedCachePath {
+    dir: string;
+    fileName: string;
+    fullPath: string;
 }
 
-export function getFileNameFromUrl(url: string): string {
-    const urlObj = new URL(url);
-    let fileName = path.basename(urlObj.pathname);
+const MAX_URL_PATH_CACHE = 4000;
+const urlPathCache = new Map<string, ResolvedCachePath>();
+const illegalCharsRegex = /[/?<>:*|"]/g;
 
-    // Remove query string if present
+export function resolveCachePath(url: string): ResolvedCachePath {
+    const root = cacheRootPath || '';
+    const cacheKey = `${root}|${url}`;
+    const hit = urlPathCache.get(cacheKey);
+    if (hit) return hit;
+
+    const urlObj = new URL(url);
+    let pathname = urlObj.pathname;
+    let fileName = path.basename(pathname);
+
+    if (fileName.indexOf('.') !== -1) {
+        pathname = path.dirname(pathname);
+    }
+
     const queryStringIndex = fileName.indexOf('?');
     if (queryStringIndex !== -1) {
         fileName = fileName.slice(0, queryStringIndex);
     }
-
-    // Append .json if the file extension is missing
-    const extension = path.extname(fileName);
-    if (extension === '') {
+    if (path.extname(fileName) === '') {
         fileName += '.json';
     }
 
-    return fileName;
+    const cacheDir = path.join(urlObj.host, pathname, urlObj.search).replace(illegalCharsRegex, '_');
+    const dir = path.join(root, cacheDir);
+    const resolved: ResolvedCachePath = {
+        dir,
+        fileName,
+        fullPath: path.join(dir, fileName),
+    };
+
+    if (urlPathCache.size >= MAX_URL_PATH_CACHE) {
+        const oldestKey = urlPathCache.keys().next().value;
+        if (oldestKey !== undefined) urlPathCache.delete(oldestKey);
+    }
+    urlPathCache.set(cacheKey, resolved);
+    return resolved;
 }
 
-function sanitizeDirectoryName(dirName: string): string {
-    const illegalChars = /[/?<>:*|"]/g; // 定义非法字符的正则表达式
-    const replacementChar = '_'; // 替代非法字符的字符
+export function getCacheDirectory(url: string): string {
+    return resolveCachePath(url).dir;
+}
 
-    return dirName.replace(illegalChars, replacementChar);
+export function getFileNameFromUrl(url: string): string {
+    return resolveCachePath(url).fileName;
 }
 export function arraysEqual(a, b) {
     if (a === b) return true;

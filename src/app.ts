@@ -56,6 +56,9 @@ import { monthlyRankingTop10Router } from '@/routers/monthlyRankingTop10';
 import { songTop10Router } from '@/routers/songTop10';
 import { botErrorPageMiddleware } from '@/routers/errorPageMiddleware';
 import { Canvas } from 'skia-canvas';
+import { isMainThread } from 'worker_threads';
+import { startRemoteConfigSync } from '@/api/configSync';
+import { reloadLocalConfigFiles } from '@/types/_Main';
 
 
 
@@ -174,3 +177,8 @@ function measureLag(interval = 350) {
   }
   
   measureLag();
+  if (isMainThread) {
+    startRemoteConfigSync({
+      onUpdated: () => reloadLocalConfigFiles(true),
+    });
+  }

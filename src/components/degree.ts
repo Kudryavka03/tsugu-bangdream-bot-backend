@@ -8,25 +8,20 @@ export async function drawDegree(degree: Degree, server: Server, displayedServer
     if (degree.degreeName[server] == null) {
         server = getServerByPriority(degree.degreeName, displayedServerList)
     }
+    const needExtra = degree.degreeType[server] != "normal" && degree.degreeType[server] != null && degree.degreeId > 12
+    const needFrame = needExtra && Boolean(degree.rank[server] && degree.rank[server] != 'none')
+    const needIcon = needExtra && degree.degreeType[server] != "try_clear"
+
+    const [degreeImage, frame, icon] = await Promise.all([
+        degree.getDegreeImage(server),
+        needFrame ? degree.getDegreeFrame(server) : Promise.resolve(null),
+        needIcon ? degree.getDegreeIcon(server) : Promise.resolve(null),
+    ])
+
     var canvas = new Canvas(230, 50)
     var ctx = canvas.getContext("2d")
-
-    var degreeImage = await degree.getDegreeImage(server) //底图
     ctx.drawImage(degreeImage, 0, 0)
-
-    // 画其他部分,normal类型不需要画
-    if (degree.degreeType[server] != "normal" && degree.degreeType[server] != null && degree.degreeId > 12) {
-        //画框
-        if (degree.rank[server] && degree.rank[server] != 'none') {
-            var frame = await degree.getDegreeFrame(server)
-            ctx.drawImage(frame, 0, 0)
-        }
-        //画icon
-        if (degree.degreeType[server] != "try_clear") {
-            // 如果不是EX牌活动 EX牌活动没有icon在左边
-            var icon = await degree.getDegreeIcon(server)
-            ctx.drawImage(icon, 0, 0)
-        }
-    }
+    if (frame) ctx.drawImage(frame, 0, 0)
+    if (icon) ctx.drawImage(icon, 0, 0)
     return canvas
 }

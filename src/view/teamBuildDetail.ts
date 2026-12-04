@@ -13,7 +13,8 @@ import { outputFinalBuffer } from '@/image/output'
 import { Song } from '@/types/Song'
 import { drawSongInListBig } from '@/components/list/song';
 import { resizeImage, stackImage } from '@/components/utils';
-import { drawCardIcon } from '@/components/card'
+import { drawCardIcon, drawCardIconCached } from '@/components/card'
+import { runWithRenderScope } from '@/image/renderScope'
 import { eventTypeList, playerDetail } from '@/teamBuilder/types';
 import { drawText } from '@/image/text';
 import { AreaItemType, AreaItemTypeList } from '@/types/AreaItem';
@@ -25,6 +26,7 @@ import { drawRoundedRectWithText } from '@/image/drawRect';
 import { medleyLimit, limit } from '@/teamBuilder/types';
 import { checkCard } from '@/teamBuilder/dataPrepare';
 export async function drawTeamBuildDetail(player: playerDetail, server: Server, useEasyBG: boolean, compress: boolean) {
+    return runWithRenderScope(async () => {
     const event = new Event(player.currentEvent)
     if (!event.isExist) {
         return ['错误: 活动不存在']
@@ -136,16 +138,17 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
     for (const i in cardList) {
         if (Object.prototype.hasOwnProperty.call(cardList, i)) {
             // const element = cardList[i];
-            const cardIconList = []
-            for (const card of cardList[i]) {
-                cardIconList.push(await drawCardIcon({
-                    card,
-                    cardIdVisible: true,
-                    skillTypeVisible: true,
-                    cardTypeVisible: true,
-                    trainingStatus: false
-                }))
-            }
+            const cardIconList: Array<Image | Canvas | string> = await Promise.all(
+                cardList[i].map(card =>
+                    drawCardIconCached({
+                        card,
+                        cardIdVisible: true,
+                        skillTypeVisible: true,
+                        cardTypeVisible: true,
+                        trainingStatus: false
+                    })
+                )
+            )
             cardIconList.push(`  +${i}%`)
             list.push(drawListTextWithImages({
                 content: cardIconList,
@@ -163,30 +166,31 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
     all.push(listImage)
 
     //选择歌曲
-    const songList = player.eventSongs[player.currentEvent], songImage = []
-    for (const { songId, difficulty } of songList) {
-        songImage.push(await drawSongInListBig(new Song(songId), difficulty))
-    }
+    const songList = player.eventSongs[player.currentEvent]
+    const songImage = await Promise.all(
+        songList.map(({ songId, difficulty }) => drawSongInListBig(new Song(songId), difficulty))
+    )
     all.push(await drawDatablock({
         topLeftText: '选择歌曲',
         list: [drawListMerge(songImage, widthMax, true, "bottom")]
     }))
 
     //卡牌列表
-    const cardIconList = []
-    for (const cardId in player.cardList) {
-        const { illustTrainingStatus, limitBreakRank, skillLevel } = player.cardList[cardId]
-        cardIconList.push(await drawCardIcon({
-            card: new Card(parseInt(cardId)),
-            trainingStatus: true,
-            illustTrainingStatus: illustTrainingStatus,
-            limitBreakRank,
-            cardIdVisible: true,
-            skillTypeVisible: true,
-            cardTypeVisible: false,
-            skillLevel
-        }))
-    }
+    const cardIconList = await Promise.all(
+        Object.keys(player.cardList).map(cardId => {
+            const { illustTrainingStatus, limitBreakRank, skillLevel } = player.cardList[cardId]
+            return drawCardIcon({
+                card: new Card(parseInt(cardId)),
+                trainingStatus: true,
+                illustTrainingStatus: illustTrainingStatus,
+                limitBreakRank,
+                cardIdVisible: true,
+                skillTypeVisible: true,
+                cardTypeVisible: false,
+                skillLevel
+            })
+        })
+    )
     const cardIconListInList = [], rowMax = 6
     for (var i = 0; i < cardIconList.length && i < limit; i += rowMax) {
         cardIconListInList.push(drawListTextWithImages({
@@ -363,4 +367,5 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
     })
 
     return [buffer];
+    });
 }

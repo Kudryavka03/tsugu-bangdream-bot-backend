@@ -1,4 +1,5 @@
-import { readExcelFile } from '@/types/utils'
+import * as path from 'path';
+import { readExcelFileLatest } from '@/types/utils'
 import { configPath } from '@/config';
 import { Event, getRecentEventListByEventAndServer } from '@/types/Event';
 import { Server } from '@/types/Server';
@@ -21,7 +22,7 @@ export async function drawEventReportPlayerNumber(eventId: number, mainServer: S
         '当期人数': number,
         '封挂数': string,
         '活动类型': string,
-    }[] = await readExcelFile(`${configPath}/playerNumber.xlsx`)
+    }[] = await readExcelFileLatest(path.join(configPath, 'playernumber.xlsx'))
 
     const recentEventCount = 10
     const recentEventList = getRecentEventListByEventAndServer(event, mainServer, recentEventCount, false)

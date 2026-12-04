@@ -4,7 +4,8 @@ import { match, checkRelationList, createFullNameMatcher, FuzzySearchResult } fr
 import { Canvas } from 'skia-canvas'
 import { drawDatablockHorizontal } from '@/components/dataBlock';
 import { line } from '@/components/list';
-import { stackImage, stackImageHorizontal, resizeImage } from '@/components/utils'
+import { stackImage } from '@/components/utils'
+import { drawCrispImage } from '@/image/resample'
 import { drawScheduleTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
 import { Server, getIcon, getServerByName, getServerByPriority } from '@/types/Server'
@@ -25,10 +26,11 @@ import { getLogicalHeight } from '@/image/surfaceShadow';
 import { getEventListPageRanges, planEventListLayout, type EventListColumn, type EventListPage } from './eventListLayout';
 import { appendEventListRewardStamps, drawEventListHeading } from './eventListVisual';
 import { scheduleQueryList, type QueryListCheckpoint } from './queryListPriority';
+import { runWithRenderScope } from '@/image/renderScope';
 const configuredEventConcurrency = Number(process.env.TSUGU_EVENT_LIST_CONCURRENCY)
 const eventSubConcurrency = Number.isFinite(configuredEventConcurrency) && configuredEventConcurrency > 0
     ? Math.floor(configuredEventConcurrency)
-    : 3
+    : 6
 const limitSub = pLimit(eventSubConcurrency);
 const limitMain = pLimit(7);
 const maxHeight = 7000
@@ -102,9 +104,9 @@ export async function drawEventList(matches: FuzzySearchResult, displayedServerL
     if (tempEventList.length === 0) {
         return ['没有搜索到符合条件的活动'];
     }
-    const render = (checkpoint?: QueryListCheckpoint) => tempEventList.length === 1
+    const render = (checkpoint?: QueryListCheckpoint) => runWithRenderScope(() => tempEventList.length === 1
         ? drawEventDetail(tempEventList[0].eventId, [...new Set([mainServer, ...displayedServerList])], true, compress, mainServer, feverSkill)
-        : renderEventList(tempEventList, displayedServerList, compress, mainServer, prioritizeQuery, checkpoint);
+        : renderEventList(tempEventList, displayedServerList, compress, mainServer, prioritizeQuery, checkpoint));
     return prioritizeQuery ? scheduleQueryList(tempEventList.length, render) : render();
 }
 
@@ -118,7 +120,7 @@ async function settleEventBatch<T>(tasks: Promise<T>[]): Promise<T[]> {
 
 async function mapEventBatches<T, U>(items: T[], run: (item: T) => Promise<U>, checkpoint?: QueryListCheckpoint): Promise<U[]> {
     const output: U[] = [];
-    const batchSize = 3;
+    const batchSize = 6;
     for (let start = 0; start < items.length; start += batchSize) {
         if (checkpoint) await checkpoint();
         output.push(...await settleEventBatch(items.slice(start, start + batchSize).map(run)));
@@ -273,17 +275,17 @@ async function prepareEventListRow(event: Event, displayedServerList: Server[], 
     for (const [stat, value] of Object.entries(event.eventCharacterParameterBonus)) {
         if (stat !== 'eventId' && value != 0) statText += ` ${statConfig[stat].name} +${value}%`;
     }
-    const [serverIcons, attributeIcons, characterIcons, gachaResults] = await Promise.all([
+    const [serverIcons, attributeIconGroups, characterIconGroups, gachaResults] = await Promise.all([
         Promise.all(timeServers.map(server => getIcon(server))),
-        Promise.all(attributes.flatMap(([, values]) => values.map(attribute => attribute.getIcon()))),
-        Promise.all(characters.flatMap(([, values]) => values.map(character => character.getIcon()))),
+        Promise.all(attributes.map(([, values]) => Promise.all(values.map(attribute => attribute.getIcon())))),
+        Promise.all(characters.map(([, values]) => Promise.all(values.map(character => character.getIcon())))),
         Promise.all(displayedServerList.map(server => getEventGachaAndCardList(event, server, true))),
     ]);
 
     const content: EventListRow['content'] = [];
     for (const [index, icon] of serverIcons.entries()) content.push(icon, times[index]);
-    for (const [percent] of attributes) content.push(...attributeIcons, `+${percent}% `);
-    for (const [percent] of characters) content.push(...characterIcons, `+${percent}% `);
+    for (const [index, [percent]] of attributes.entries()) content.push(...attributeIconGroups[index], `+${percent}% `);
+    for (const [index, [percent]] of characters.entries()) content.push(...characterIconGroups[index], `+${percent}% `);
     content.push(statText);
 
     const gachaCards = new Map<number, Card>();
@@ -309,23 +311,32 @@ function measureEventListRowHeight(row: EventListRow): number {
 }
 
 async function drawEventInList(event: Event, displayedServerList: Server[], mainServer: Server, prepared?: EventListRow): Promise<Canvas> {
-    const [row, banner, stamps] = await Promise.all([
-        prepared ?? prepareEventListRow(event, displayedServerList, mainServer),
+    const row = prepared ?? await prepareEventListRow(event, displayedServerList, mainServer);
+    const [banner, stamps, cards] = await Promise.all([
         event.getBannerImage([...new Set([mainServer, ...displayedServerList])]),
         event.getRewardStamp(mainServer),
+        drawCardListInList({
+            cardList: row.cards,
+            lineHeight: eventCardLineHeight,
+            trainingStatus: false,
+            cardIdVisible: true,
+            leftPadding: 3,
+            maxWidth: eventCardMaxWidth,
+        }),
     ]);
     const title = drawEventListHeading(row.heading, eventTextSize, eventTextMaxWidth);
     const text = drawTextWithImages({ content: row.content, textSize: eventTextSize, maxWidth: eventTextMaxWidth });
-    const textImage = stackImage([title, text]);
-    const bannerImage = resizeImage({ image: banner, heightMax: eventBannerHeight });
-    const top = stackImageHorizontal([bannerImage, new Canvas(eventBannerGap, 1), textImage]);
-    const cards = await drawCardListInList({
-        cardList: row.cards,
-        lineHeight: eventCardLineHeight,
-        trainingStatus: false,
-        cardIdVisible: true,
-        leftPadding: 3,
-        maxWidth: eventCardMaxWidth,
-    });
-    return stackImage([top, appendEventListRewardStamps(cards, stamps ?? [], eventCardLineHeight)]);
+    const bannerW = Math.floor(banner.width * eventBannerHeight / banner.height);
+    const textX = bannerW + eventBannerGap;
+    const topW = textX + Math.max(title.width, text.width);
+    const topH = Math.max(eventBannerHeight, title.height + text.height);
+    const cardsWithStamps = appendEventListRewardStamps(cards, stamps ?? [], eventCardLineHeight);
+
+    const rowCanvas = new Canvas(Math.max(topW, cardsWithStamps.width), topH + cardsWithStamps.height);
+    const rctx = rowCanvas.getContext('2d');
+    drawCrispImage(rctx, banner, 0, 0, bannerW, eventBannerHeight);
+    rctx.drawImage(title, textX, 0);
+    rctx.drawImage(text, textX, title.height);
+    rctx.drawImage(cardsWithStamps, 0, topH);
+    return rowCanvas;
 }

@@ -4,12 +4,16 @@ import * as fs from 'fs';
 import { logger } from '@/logger';
 import { LRUCacheAny } from '@/LRUCache';
 const pendingDownloads = new Map<string, Promise<Buffer>>();
-const errUrl: string[] = [];
+const knownDirectories = new Set<string>();
+const htmlSignature = Buffer.from("<!DOCTYPE html>");
 const resDebug = false
 const apiDebug = false
 export const showDownloadLog = false
 export function getPD_Size(){
   return 'pendingDownloads Size: '+ `${pendingDownloads.size}`
+}
+export function getPendingDownload(url: string): Promise<Buffer> | undefined {
+  return pendingDownloads.get(url);
 }
 export function getApiDataCacheSize(){
     return memoryCache.getCacheSize()
@@ -32,21 +36,21 @@ export async function download(   // GPT写的
   const task = (async () => {
     await Promise.resolve(); // 保持 async tick 展开
 
-    // 目录处理（不需要 try/catch，目录不存在不会 throw）
-    if (directory && fileName) {
-      createDirIfNonExist(directory);
-    }
-
-    // ========== 1. 本地缓存检查 ==========
+    // ========== 1. 本地缓存直接读取（省去同步 fs.existsSync 系统调用） ==========
     const cachePath = directory && fileName ? path.join(directory, fileName) : null;
 
     if (cachePath) {
-      const exists = await fileExists(cachePath).catch(() => false);
-
-      if (exists) {
+      try {
+        const cachedBuffer = await fs.promises.readFile(cachePath);
         if (showDownloadLog) logger("download", `Match Cache! ${url}`);
-        return loadFile(cachePath); // loadFile 若失败由最外层 catch
+        return cachedBuffer;
+      } catch (err: any) {
+        if (err?.code !== 'ENOENT') throw err;
       }
+    }
+
+    if (directory && fileName) {
+      await createDirIfNonExist(directory);
     }
 
     // ========== 2. 发请求（最小 catch 单元） ==========
@@ -65,14 +69,11 @@ export async function download(   // GPT写的
 
     // ========== 3. 写入缓存（最小 catch 单元） ==========
     if (cachePath) {
-      // 这里部分版本IDE报错，但是执行起来正常
-      if(resDebug)console.trace()
-      const htmlSig = Buffer.from("<!DOCTYPE html>"); // 判断是不是HTML，这里不tostring，直接Byte对比节省时间
-      const slice = Buffer.from(fileBuffer.subarray(0, htmlSig.length));
-      if (!slice.equals(htmlSig)) {
+      if (resDebug) console.trace()
+      if (fileBuffer.length < htmlSignature.length || !fileBuffer.subarray(0, htmlSignature.length).equals(htmlSignature)) {
         await fs.promises
-        .writeFile(cachePath, fileBuffer)
-        .catch(() => {}); // 写失败不影响主流程
+          .writeFile(cachePath, fileBuffer)
+          .catch(() => {}); // 写失败不影响主流程
         logger("download", `Download finish and cache for ${url}.`);
         return fileBuffer;
       }
@@ -81,8 +82,6 @@ export async function download(   // GPT写的
   })()
     .catch((e) => {
       // ========= 最外层 catch，收拢全部错误 ==========
-      errUrl.push(url);
-
       if (url.endsWith(".png")) {
         throw e;
       } else {
@@ -115,10 +114,6 @@ export async function download2(url: string, directory?: string, fileName?: stri
   }
   if (resDebug)console.trace()
   try {
-    if (errUrl.includes(url)) {
-      throw new Error("downloadFile: errUrl.includes(url)");
-      
-    }
     let eTag: string | undefined;
     const cacheFilePath = path.join(directory || '', `${fileName || ''}`);
     if (fileName && directory) {
@@ -168,8 +163,6 @@ export async function download2(url: string, directory?: string, fileName?: stri
     //console.log(`Downloaded file from "${url}"`);
     return fileBuffer;
   } catch (e) {
-    //pendingDownloads.delete(url);
-    errUrl.push(url);
     if (url.includes('.png')) {
       throw e;
     } else {
@@ -189,19 +182,26 @@ return task;
 const memoryCache = new LRUCacheAny(100);
 
 
-export async function getJsonAndSave(url: string, directory?: string, fileName?: string, cacheTime = 0,isForceUseCache = true): Promise<any> { // 在调用档线，基础等API数据的时候检查缓存是否过期才使用缓存
+export async function getJsonAndSave(
+  url: string,
+  directory?: string,
+  fileName?: string,
+  cacheTime = 0,
+  isForceUseCache = true,
+  rateLimitFn?: <T>(fn: () => Promise<T>) => Promise<T>,
+): Promise<any> { // 在调用档线，基础等API数据的时候检查缓存是否过期才使用缓存
  // if (url.includes('312')) throw new Error("模拟错误返回")
  var invaildCacheData = false
  if(showDownloadLog) logger('getJsonAndSave','Start Get API: '+url+' isForceUseCache '+isForceUseCache + ' cacheTime:' + cacheTime)
   if (apiDebug)console.trace()
   var existFiles = false
 
-    if (directory != undefined && fileName != undefined) {
-      createDirIfNonExist(directory);
-    }
     let eTag: string | undefined;
     const cacheFilePath = path.join(directory || '', `${fileName || ''}`);
     if (fileName && directory) {
+      if (isForceUseCache && memoryCache.has(cacheFilePath)) {
+        return memoryCache.get(cacheFilePath);
+      }
       existFiles = await fileExists(cacheFilePath)
       if (existFiles) {
         var isReadCache = false;  // 不读取缓存，做一系列的判断先
@@ -240,6 +240,9 @@ export async function getJsonAndSave(url: string, directory?: string, fileName?:
         }
       }
     }
+    if (directory != undefined && fileName != undefined) {
+      await createDirIfNonExist(directory);
+    }
     const eTagFilePath = path.join(directory, `${fileName}.etag`);
 
     (await fileExists(eTagFilePath) && existFiles && !invaildCacheData) ? eTag = await fs.promises.readFile(eTagFilePath,'utf-8') : undefined;
@@ -248,7 +251,8 @@ export async function getJsonAndSave(url: string, directory?: string, fileName?:
     let response;
     var tempJsonObj = undefined;
     logger('getJsonAndSave',`Start download: ${url}`)
-      response = await axios.get(url, { headers, responseType: 'arraybuffer' }).catch(async (error)=>{
+    const doFetch = () => axios.get(url, { headers, responseType: 'arraybuffer' });
+    response = await (rateLimitFn ? rateLimitFn(doFetch) : doFetch()).catch(async (error)=>{
         if (error.response && error.response.status === 304) {
           logger('getJsonAndSave','API: '+url + ' Bestdori is require client to using Cached data.')
           //console.log(`ETag matches for "${url}". Using cached JSON data.`);
@@ -307,14 +311,19 @@ async function loadFile(p: string): Promise<Buffer> {
   return await fs.promises.readFile(p)
 }
 
-export async function fileExists(path: string) {
-   return fs.existsSync(path)
+export async function fileExists(filepath: string) {
+   try {
+       await fs.promises.access(filepath, fs.constants.F_OK);
+       return true;
+   } catch {
+       return false;
+   }
 }
 
 
 
 async function createDirIfNonExist(filepath: string) {
-  if (!await fileExists(filepath)) {
-      await fs.promises.mkdir(filepath, { recursive: true });
-  }
+  if (knownDirectories.has(filepath)) return;
+  await fs.promises.mkdir(filepath, { recursive: true });
+  knownDirectories.add(filepath);
 }

@@ -2,7 +2,45 @@ import * as XLSX from 'xlsx';
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '@/logger';
-let SongListNicknameStat = null
+
+interface ExcelCacheEntry {
+    signature: string;
+    mtimeMs: number;
+    size: number;
+    rows: any[];
+}
+
+const excelFileCache = new Map<string, ExcelCacheEntry>();
+
+function normalizeExcelCacheKey(filePath: string): string {
+    const resolved = path.resolve(filePath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function parseExcelBuffer(buffer: Buffer): { sheetNames: string[]; rows: any[] } {
+    if (!Buffer.isBuffer(buffer) || buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b || buffer[2] !== 0x03 || buffer[3] !== 0x04) {
+        throw new Error('Invalid xlsx buffer: missing OOXML ZIP signature');
+    }
+    const workbook = XLSX.read(buffer, { type: 'buffer' });
+    if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+        throw new Error('Invalid xlsx buffer: no worksheets found');
+    }
+    const sheetName = workbook.SheetNames[0];
+    const worksheet = workbook.Sheets[sheetName];
+    if (!worksheet) {
+        throw new Error(`Invalid xlsx buffer: worksheet "${sheetName}" is missing`);
+    }
+    const rows = XLSX.utils.sheet_to_json(worksheet);
+    return { sheetNames: workbook.SheetNames, rows };
+}
+
+export function clearExcelFileCache(filePath?: string): void {
+    if (filePath === undefined) {
+        excelFileCache.clear();
+        return;
+    }
+    excelFileCache.delete(normalizeExcelCacheKey(filePath));
+}
 export async function readJSON(filepath: string): Promise<object> {//读取json文件子程序，返回json数据  
     var promise: object = new Promise(function (resolve, reject) {
         var rawdata = fs.readFileSync(filepath);
@@ -23,44 +61,40 @@ export async function writeJSON(filepath: string, data: object) {//写入json文
     fs.writeFileSync(filepath, rawdata);
 }
 
-export async function readExcelFile(filePath: string): Promise<any[]> {
-    const stat = await fs.promises.stat(filePath)
-    
-    if(stat.mtimeMs != SongListNicknameStat){
-        logger('readExcelFile','SongNickname Need to Update. CacheTime：'+SongListNicknameStat + ' File Time:'+stat.mtimeMs)
-        SongListNicknameStat = stat.mtimeMs
-    
-    // 读取Excel文件
-    const workbook = XLSX.readFile(filePath);
-
-    // 获取工作表的名字
-    const sheetName = workbook.SheetNames[0];
-
-    // 获取工作表
-    const worksheet = workbook.Sheets[sheetName];
-
-    // 将工作表转换为JSON
-    const json = XLSX.utils.sheet_to_json(worksheet);
-
-    return json;
+export async function readExcelFile(filePath: string): Promise<any[] | null> {
+    const cacheKey = normalizeExcelCacheKey(filePath);
+    const stat = await fs.promises.stat(filePath);
+    const signature = `${stat.mtimeMs}:${stat.size}`;
+    const cached = excelFileCache.get(cacheKey);
+    if (cached && cached.signature === signature) {
+        return null;
     }
-    return null;
+
+    const buffer = await fs.promises.readFile(filePath);
+    const { rows } = parseExcelBuffer(buffer);
+    logger(
+        'readExcelFile',
+        `${path.basename(filePath)} Need to Update. CacheTime：${cached?.mtimeMs ?? null} File Time:${stat.mtimeMs}`
+    );
+    excelFileCache.set(cacheKey, {
+        signature,
+        mtimeMs: stat.mtimeMs,
+        size: stat.size,
+        rows,
+    });
+    return rows;
 }
 
-export async function readExcelFileForOther(filePath: string): Promise<any[]> {
-    // 读取Excel文件
-    const workbook = XLSX.readFile(filePath);
+export async function readExcelFileForOther(filePath: string): Promise<any[] | null> {
+    return readExcelFile(filePath);
+}
 
-    // 获取工作表的名字
-    const sheetName = workbook.SheetNames[0];
-
-    // 获取工作表
-    const worksheet = workbook.Sheets[sheetName];
-
-    // 将工作表转换为JSON
-    const json = XLSX.utils.sheet_to_json(worksheet);
-
-    return json;
+export async function readExcelFileLatest(filePath: string): Promise<any[]> {
+    const updated = await readExcelFile(filePath);
+    if (updated !== null) {
+        return updated;
+    }
+    return excelFileCache.get(normalizeExcelCacheKey(filePath))?.rows ?? [];
 }
 
 

@@ -4,6 +4,7 @@ import { Image, loadImage } from 'skia-canvas'
 import { downloadFileCache } from '@/api/downloadFileCache'
 import { formatNumber } from '@/types/utils';
 import { Bestdoriurl, globalDefaultServer } from "@/config"
+import { loadImageScoped } from '@/image/renderScope'
 import pLimit from 'p-limit'
 
 let characterDataCache = {}
@@ -226,16 +227,16 @@ export class Character {
         return cardData
     }
     async getIcon(): Promise<Image> {
-        const iconBuffer = await downloadFileCache(`${Bestdoriurl}/res/icon/chara_icon_${this.characterId}.png`)
-        return (await loadImage(iconBuffer))
+        const url = `${Bestdoriurl}/res/icon/chara_icon_${this.characterId}.png`
+        return loadImageScoped(url, () => downloadFileCache(url))
     }
     async getIllustration(): Promise<Image> {
-        const illustrationBuffer = await downloadFileCache(`${Bestdoriurl}/assets/jp/ui/character_kv_image/${formatNumber(this.characterId, 3)}_rip/image.png`)
-        return (await loadImage(illustrationBuffer))
+        const url = `${Bestdoriurl}/assets/jp/ui/character_kv_image/${formatNumber(this.characterId, 3)}_rip/image.png`
+        return loadImageScoped(url, () => downloadFileCache(url))
     }
     async getNameBanner(): Promise<Image> {
-        const nameBannerBuffer = await downloadFileCache(`${Bestdoriurl}/assets/jp/character_name_rip/name_top_chr${formatNumber(this.characterId, 2)}.png`)
-        return (await loadImage(nameBannerBuffer))
+        const url = `${Bestdoriurl}/assets/jp/character_name_rip/name_top_chr${formatNumber(this.characterId, 2)}.png`
+        return loadImageScoped(url, () => downloadFileCache(url))
     }
     getCharacterName(): Array<string | null> {
         const characterNameList = []

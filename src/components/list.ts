@@ -297,8 +297,8 @@ export function drawListMergeMin(
     const canvas = new Canvas(totalWidth, maxHeight);
     const ctx = canvas.getContext("2d");
 
-    // 分割线（保持你的原逻辑）
-    const line: Canvas = drawDottedLine({
+    // 分割线（按需创建）
+    const vLine: Canvas | null = drawLine ? drawDottedLine({
         width: 10,
         height: canvas.height,
         startX: 5,
@@ -308,7 +308,7 @@ export function drawListMergeMin(
         radius: 2,
         gap: 10,
         color: GUIDE_THEME.divider
-    });
+    }) : null;
 
     // 绘制
     let x = 0;
@@ -327,8 +327,8 @@ export function drawListMergeMin(
         inheritSurfaceDecorations(canvas, element, x, y)
 
         // 分隔线：在两项之间
-        if (drawLine && i > 0) {
-            ctx.drawImage(line, x - 5, 0);
+        if (drawLine && vLine && i > 0) {
+            ctx.drawImage(vLine, x - 5, 0);
         }
 
         // 移动 x
@@ -355,7 +355,7 @@ export function drawListMerge(imageList: Array<Canvas | Image>, maxWidth: number
     var canvas = new Canvas(canvasWidth, maxHeight)
     var ctx = canvas.getContext('2d')
     var x = 0
-    const line: Canvas = drawDottedLine({
+    const vLine: Canvas | null = drawLine ? drawDottedLine({
         width: 10,
         height: canvas.height,
         startX: 5,
@@ -365,7 +365,7 @@ export function drawListMerge(imageList: Array<Canvas | Image>, maxWidth: number
         radius: 2,
         gap: 10,
         color: GUIDE_THEME.divider
-    })
+    }) : null
     for (let i = 0; i < imageList.length; i++) {
         const element = imageList[i];
         if (element) {
@@ -378,8 +378,8 @@ export function drawListMerge(imageList: Array<Canvas | Image>, maxWidth: number
                 y = (maxHeight - element.height) / 2
             ctx.drawImage(element, x, y)
             inheritSurfaceDecorations(canvas, element, x, y)
-            if (drawLine && i > 0) {
-                ctx.drawImage(line, x - 5, 0)
+            if (drawLine && vLine && i > 0) {
+                ctx.drawImage(vLine, x - 5, 0)
             }
         }
 
@@ -400,7 +400,7 @@ export function drawListMergeWithoutWidth(imageList: Array<Canvas | Image>, maxW
     var canvas = new Canvas(maxWidth, maxHeight)
     var ctx = canvas.getContext('2d')
     var x = 0
-    const line: Canvas = drawDottedLine({
+    const vLine: Canvas | null = drawLine ? drawDottedLine({
         width: 10,
         height: canvas.height,
         startX: 5,
@@ -410,7 +410,7 @@ export function drawListMergeWithoutWidth(imageList: Array<Canvas | Image>, maxW
         radius: 2,
         gap: 10,
         color: GUIDE_THEME.divider
-    })
+    }) : null
     for (let i = 0; i < imageList.length; i++) {
         const element = imageList[i];
         if (element) {
@@ -423,8 +423,8 @@ export function drawListMergeWithoutWidth(imageList: Array<Canvas | Image>, maxW
                 y = (maxHeight - element.height) / 2
             ctx.drawImage(element, x, y)
             inheritSurfaceDecorations(canvas, element, x, y)
-            if (drawLine && i > 0) {
-                ctx.drawImage(line, x - 5, 0)
+            if (drawLine && vLine && i > 0) {
+                ctx.drawImage(vLine, x - 5, 0)
             }
         }
         //console.log(element.width)

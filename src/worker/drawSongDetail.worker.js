@@ -1,5 +1,8 @@
-require('ts-node/register');
-require('tsconfig-paths/register');
+const path = require('path');
+if (!__dirname.toLowerCase().includes(`${path.sep}dist`)) {
+  require('ts-node').register({ transpileOnly: true });
+  require('tsconfig-paths/register');
+}
 const { Song } = require('@/types/Song');
 const { drawSongDetail } = require('@/view/songDetail');
 

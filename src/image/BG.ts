@@ -101,22 +101,24 @@ export async function CreateBGEazyOpt({
   return target;
 }
 
-export async function CreateBGEazy({ width, height, canv, backgroundStyle }: {
-  width: number; height: number; canv: Canvas; backgroundStyle?: BackgroundStyle;
+export async function CreateBGEazy({ width, height, canv, backgroundStyle, backgroundAlreadyFilled = false }: {
+  width: number; height: number; canv: Canvas; backgroundStyle?: BackgroundStyle; backgroundAlreadyFilled?: boolean;
 }) {
-  await CreateBGEazyOpt({ width, height, canvas: canv, backgroundStyle });
+  await CreateBGEazyOpt({ width, height, canvas: canv, backgroundStyle, backgroundAlreadyFilled });
 }
 
 /** Long guide images keep all three layers; legacy keeps its original light top. */
-export async function CreateBGPure({ width, height, canvas, backgroundStyle = DEFAULT_BACKGROUND_STYLE }: {
-  width: number; height: number; canvas: Canvas; backgroundStyle?: BackgroundStyle;
+export async function CreateBGPure({ width, height, canvas, backgroundStyle = DEFAULT_BACKGROUND_STYLE, backgroundAlreadyFilled = false }: {
+  width: number; height: number; canvas: Canvas; backgroundStyle?: BackgroundStyle; backgroundAlreadyFilled?: boolean;
 }): Promise<Canvas> {
-  if (backgroundStyle !== 'legacy') return CreateBGEazyOpt({ width, height, canvas, backgroundStyle });
+  if (backgroundStyle !== 'legacy') return CreateBGEazyOpt({ width, height, canvas, backgroundStyle, backgroundAlreadyFilled });
   const texture = await getBackgroundImage('bg_object_big.png');
   const ctx = canvas.getContext('2d');
   ctx.save();
-  ctx.fillStyle = getBackgroundColor(backgroundStyle);
-  ctx.fillRect(0, 0, width, height);
+  if (!backgroundAlreadyFilled) {
+    ctx.fillStyle = getBackgroundColor(backgroundStyle);
+    ctx.fillRect(0, 0, width, height);
+  }
   ctx.drawImage(texture, (width - texture.width) / 2, 0);
   ctx.restore();
   return canvas;

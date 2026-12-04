@@ -3,6 +3,7 @@ import { loadImage, Image } from 'skia-canvas'
 import { globalDefaultServer, serverNameFullList } from '@/config'
 import { globalServerPriority, Bestdoriurl } from '@/config'
 import { loadImageFromPath, convertSvgToPngBuffer, assetErrorImageBuffer } from '@/image/utils';
+import { loadOrCreateDiskPngBuffer } from '@/image/renderScope';
 import { logger } from '@/logger';
 
 
@@ -49,12 +50,15 @@ export async function getIcon(server: Server): Promise<Image> {
         image = await loadImageFromPath('./assets/tw.png')
     }
     else {
-        const iconSvgBuffer = await downloadFileCache(`${Bestdoriurl}/res/icon/${Server[server]}.svg`)
-        if (!iconSvgBuffer.equals(assetErrorImageBuffer)){
-            readyToCache = true
-            logger('getServerIcon','Cache HotSpot Image Successful.');
-        }
-        const iconPngBuffer = await convertSvgToPngBuffer(iconSvgBuffer)
+        const svgUrl = `${Bestdoriurl}/res/icon/${Server[server]}.svg`
+        readyToCache = true
+        const iconPngBuffer = await loadOrCreateDiskPngBuffer('svg_icon', svgUrl, async () => {
+            const iconSvgBuffer = await downloadFileCache(svgUrl)
+            readyToCache = !iconSvgBuffer.equals(assetErrorImageBuffer)
+            const buffer = await convertSvgToPngBuffer(iconSvgBuffer)
+            return { buffer, cacheable: readyToCache }
+        })
+        if (readyToCache) logger('getServerIcon','Cache HotSpot Image Successful.');
         image = await loadImage(iconPngBuffer)
     }
     if (readyToCache) serverIconCache[server] = image

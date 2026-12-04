@@ -7,11 +7,12 @@ import { Event } from '@/types/Event'
 import { Image, loadImage } from 'skia-canvas'
 import { downloadFile } from '@/api/downloadFile'
 import { downloadFileCache } from '@/api/downloadFileCache'
-import mainAPI from '@/types/_Main'
+import mainAPI, { getMainAPIRevision } from '@/types/_Main'
 import { globalDefaultServer } from '@/config'
 import { stringToNumberArray, formatNumber } from '@/types/utils'
 import { Bestdoriurl } from "@/config"
 import { LRUCache } from '@/LRUCache'
+import { loadImageScoped } from '@/image/renderScope'
 const MAX_CACHE_SIZE = 300;  // 设置Card最大缓存量
 const ENABLE_CACHE = true; // 是否启用缓存
 const cardDataCache = new LRUCache(MAX_CACHE_SIZE);
@@ -336,9 +337,8 @@ export class Card {
         trainingStatus = this.ableToTraining(trainingStatus)
         const trainingString = trainingStatus ? '_after_training' : '_normal'
         var tempServer = server?server:this.getFirstReleasedServer()
-        var cardIconImageBuffer = await downloadFileCache(`${Bestdoriurl}/assets/${Server[tempServer]}/thumb/chara/card0${this.getRip()}/${this.resourceSetName}${trainingString}.png`)
-        //console.log(this.resourceSetName)
-        return await loadImage(cardIconImageBuffer)
+        const url = `${Bestdoriurl}/assets/${Server[tempServer]}/thumb/chara/card0${this.getRip()}/${this.resourceSetName}${trainingString}.png`
+        return loadImageScoped(url, () => downloadFileCache(url))
     }
     async getCardIllustrationImage(trainingStatus: boolean,server?:Server): Promise<Image> {
         if (this.cardId <10000) server=null
@@ -420,5 +420,36 @@ export class Card {
 }
 
 export { limitBreakRankStat }
+
+let allCardsCacheRef: object | null = null;
+let allCardsSkillsRef: object | null = null;
+let allCardsCharsRef: object | null = null;
+let allCardsCacheCount = -1;
+let allCardsCacheRevision = -1;
+let allCardsCachedList: Card[] = [];
+
+export function getAllCardsCached(): Card[] {
+    const cardsObj = mainAPI['cards'];
+    const skillsObj = mainAPI['skills'];
+    const charsObj = mainAPI['characters'];
+    if (!cardsObj) return [];
+    const keys = Object.keys(cardsObj);
+    const rev = typeof getMainAPIRevision === 'function' ? getMainAPIRevision() : 0;
+    if (
+        cardsObj !== allCardsCacheRef ||
+        skillsObj !== allCardsSkillsRef ||
+        charsObj !== allCardsCharsRef ||
+        keys.length !== allCardsCacheCount ||
+        rev !== allCardsCacheRevision
+    ) {
+        allCardsCacheRef = cardsObj;
+        allCardsSkillsRef = skillsObj;
+        allCardsCharsRef = charsObj;
+        allCardsCacheCount = keys.length;
+        allCardsCacheRevision = rev;
+        allCardsCachedList = keys.map((k) => new Card(Number(k)));
+    }
+    return allCardsCachedList;
+}
 
 

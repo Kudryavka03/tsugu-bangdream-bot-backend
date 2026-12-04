@@ -3,6 +3,7 @@ import { downloadFileCache } from '@/api/downloadFileCache'
 import { Bestdoriurl } from "@/config"
 import { convertSvgToPngBuffer } from '@/image/utils'
 import { assetErrorImageBuffer } from "@/image/utils";
+import { loadOrCreateDiskPngBuffer } from '@/image/renderScope';
 import { logger } from '@/logger';
 
 const attributeColor = {
@@ -36,13 +37,18 @@ async function getAttributeIcon(attributeName: string): Promise<Image> {
     if (attributeIconCache[attributeName]) {
         return attributeIconCache[attributeName]
     }
-    const iconSvgBuffer = await downloadFileCache(`${Bestdoriurl}/res/icon/${attributeName}.svg`)
-
-    const iconPngBuffer = await convertSvgToPngBuffer(iconSvgBuffer)
+    const svgUrl = `${Bestdoriurl}/res/icon/${attributeName}.svg`
+    let cacheable = true
+    const iconPngBuffer = await loadOrCreateDiskPngBuffer('svg_icon', svgUrl, async () => {
+        const iconSvgBuffer = await downloadFileCache(svgUrl)
+        cacheable = !iconSvgBuffer.equals(assetErrorImageBuffer)
+        const buffer = await convertSvgToPngBuffer(iconSvgBuffer)
+        return { buffer, cacheable }
+    })
     const image = await loadImage(iconPngBuffer)
-    if (!iconSvgBuffer.equals(assetErrorImageBuffer)){
+    if (cacheable) {
         attributeIconCache[attributeName] = image
-        logger('getAttributeIcon','Cache HotSpot Image Successful.');
+        logger('getAttributeIcon', 'Cache HotSpot Image Successful.');
     }
 
     return image

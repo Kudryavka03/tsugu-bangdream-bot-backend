@@ -1,34 +1,71 @@
-import { Canvas } from 'skia-canvas'
+import { Canvas, CanvasRenderingContext2D } from 'skia-canvas'
 import { Song } from "@/types/Song"
-import { drawText, releaseCanvas } from "@/image/text"
+import { drawText, drawTextMeasureText, drawTextToCtx, releaseCanvas } from "@/image/text"
 import { difficultyColorList } from "@/types/Song"
 
 const difficultyCanvasCache = new Map<string, Canvas>()
+const notesLineCanvasHeightCache = new Map<number, number>()
+
+function getNotesCanvasHeight(imageHeight: number): number {
+    let cached = notesLineCanvasHeightCache.get(imageHeight)
+    if (cached === undefined) {
+        const textSize = imageHeight / 3.5
+        cached = new Canvas(1, textSize * 4 / 3).height
+        notesLineCanvasHeightCache.set(imageHeight, cached)
+    }
+    return cached
+}
+
+export async function drawDifficulityListInListWithNotesInto(
+    ctx: CanvasRenderingContext2D,
+    rightX: number,
+    centerY: number,
+    song: Song,
+    imageHeight: number = 100,
+    spacing: number = 10,
+): Promise<void> {
+    const difficultyKeys = Object.keys(song.difficulty)
+    const difficultyCount = difficultyKeys.length
+    if (difficultyCount === 0) return
+    const totalWidth = imageHeight * difficultyCount + (difficultyCount - 1) * spacing
+    const totalHeight = imageHeight + 10
+    const baseX = rightX - totalWidth
+    const baseY = centerY - totalHeight / 2
+    const notesTextSize = imageHeight / 3.5
+    const notesLineHeight = notesTextSize * 4 / 3
+    const notesCanvasHeight = getNotesCanvasHeight(imageHeight)
+    const hasNotes = song.notes && Object.keys(song.notes).length > 0
+
+    for (let idx = 0; idx < difficultyKeys.length; idx++) {
+        const i = parseInt(difficultyKeys[idx])
+        const diffCanvas = await drawDifficulity(i, song.difficulty[i].playLevel, imageHeight - 10)
+        const diffW = diffCanvas.width
+        const blockX = baseX + i * (imageHeight + spacing)
+
+        ctx.drawImage(diffCanvas, blockX, baseY + 2)
+
+        const noteStr = !hasNotes ? "?" : song.notes[i].toString()
+        const noteW = Math.max(1, new Canvas(Math.max(1, drawTextMeasureText(noteStr, notesTextSize, 'old')), 1).width)
+        const notesTextX = blockX + diffW / 2 - noteW / 2 + 0.55
+        const notesTextY = baseY + imageHeight - notesCanvasHeight + 11
+
+        drawTextToCtx(ctx, notesTextX, notesTextY, {
+            text: noteStr,
+            textSize: notesTextSize,
+            maxWidth: imageHeight * 3.5,
+            lineHeight: notesLineHeight,
+            forceSingleLine: true,
+        })
+    }
+}
 
 export async function drawDifficulityListInListWithNotes(song: Song, imageHeight: number = 100, spacing: number = 10,dif?:string): Promise<Canvas> {
     var difficultyCount = Object.keys(song.difficulty).length
-    var canvas = new Canvas(imageHeight * difficultyCount + (difficultyCount - 1) * spacing, imageHeight + 10)
+    var totalWidth = imageHeight * difficultyCount + (difficultyCount - 1) * spacing
+    var totalHeight = imageHeight + 10
+    var canvas = new Canvas(totalWidth, totalHeight)
     var ctx = canvas.getContext("2d")
-    for (var d in song.difficulty) {
-        const i = parseInt(d);
-        const diffCanvas = await drawDifficulity(i, song.difficulty[i].playLevel, imageHeight - 10);
-        const diffW = diffCanvas.width;
-        const blockX = i * (imageHeight + spacing);
-
-        ctx.drawImage(diffCanvas, blockX, 2);
-
-        const notesText = await drawText({
-            textSize: imageHeight / 3.5,
-            text: Object.keys(song.notes).length == 0 ?"?": song.notes[i].toString(),
-            maxWidth: imageHeight * 3.5
-        });
-
-        const notesTextX = blockX + diffW / 2 - notesText.width / 2;
-        const notesTextY = imageHeight -  notesText.height + 11;
-
-        ctx.drawImage(notesText, notesTextX + 0.55, notesTextY);
-      
-    }
+    await drawDifficulityListInListWithNotesInto(ctx, totalWidth, totalHeight / 2, song, imageHeight, spacing)
     return canvas
 }
 export async function drawDifficulityList(song: Song, imageHeight: number = 60, spacing: number = 10): Promise<Canvas> {

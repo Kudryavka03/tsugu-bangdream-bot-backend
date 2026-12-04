@@ -10,6 +10,7 @@ import { Canvas, Image } from 'skia-canvas';
 import { changeTimefomant } from '@/components/list/time';
 import { drawTextWithImages } from '@/image/text';
 import { drawDottedLine } from '@/image/dottedLine';
+import { runWithRenderScope } from '@/image/renderScope';
 
 const maxHeight = 7000;
 
@@ -63,67 +64,72 @@ export async function drawMonthlyRankingList(
     compress: boolean = false,
     useEasyBG: boolean,
 ): Promise<Array<Buffer | string>> {
-    if (monthlyRankingList.length == 0) return ['没有搜索到符合条件的月榜'];
+    return runWithRenderScope(async () => {
+        if (monthlyRankingList.length == 0) return ['没有搜索到符合条件的月榜'];
 
-    for (const monthlyRanking of monthlyRankingList) {
-        if (!monthlyRanking.isInitFull) await monthlyRanking.initFull();
-    }
+        await Promise.all(
+            monthlyRankingList.map((mr) => (!mr.isInitFull ? mr.initFull() : Promise.resolve()))
+        );
 
-    const promises: Promise<{ index: number; image: Canvas }>[] = [];
-    for (let i = 0; i < monthlyRankingList.length; i++) {
-        promises.push(drawMonthlyRankingInList(monthlyRankingList[i], displayedServerList).then((image) => ({ index: i, image })));
-    }
+        const promises: Promise<{ index: number; image: Canvas }>[] = [];
+        for (let i = 0; i < monthlyRankingList.length; i++) {
+            promises.push(drawMonthlyRankingInList(monthlyRankingList[i], displayedServerList).then((image) => ({ index: i, image })));
+        }
 
-    const results = await Promise.all(promises);
-    results.sort((a, b) => a.index - b.index);
+        const results = await Promise.all(promises);
+        results.sort((a, b) => a.index - b.index);
 
-    const canvases: Canvas[] = results.map((r) => r.image);
+        const canvases: Canvas[] = results.map((r) => r.image);
 
-    const eventImageListHorizontal: Canvas[] = [];
-    let tempList: Canvas[] = [];
-    let tempH = 0;
-    for (let i = 0; i < canvases.length; i++) {
-        const c = canvases[i];
-        tempH += c.height;
-        if (tempH > maxHeight) {
-            if (tempList.length > 0) {
+        const eventImageListHorizontal: Canvas[] = [];
+        let tempList: Canvas[] = [];
+        let tempH = 0;
+        for (let i = 0; i < canvases.length; i++) {
+            const c = canvases[i];
+            tempH += c.height;
+            if (tempH > maxHeight) {
+                if (tempList.length > 0) {
+                    eventImageListHorizontal.push(stackImage(tempList));
+                    eventImageListHorizontal.push(line2);
+                }
+                tempList = [];
+                tempH = c.height;
+            }
+            tempList.push(c);
+            tempList.push(line);
+            if (i === canvases.length - 1) {
                 eventImageListHorizontal.push(stackImage(tempList));
                 eventImageListHorizontal.push(line2);
             }
-            tempList = [];
-            tempH = c.height;
         }
-        tempList.push(c);
-        tempList.push(line);
-        if (i === canvases.length - 1) {
-            eventImageListHorizontal.push(stackImage(tempList));
-            eventImageListHorizontal.push(line2);
-        }
-    }
 
-    eventImageListHorizontal.pop();
+        eventImageListHorizontal.pop();
 
-    if (eventImageListHorizontal.length > 7) {
-        const out: Array<string | Buffer> = [];
-        out.push('月榜列表过长，已经拆分输出');
-        let times = 0;
-        for (let i = 0; i < eventImageListHorizontal.length; i++) {
-            const tempCanv = eventImageListHorizontal[i];
-            if (tempCanv === line2) continue;
+        if (eventImageListHorizontal.length > 7) {
+            const out: Array<string | Buffer> = [];
+            out.push('月榜列表过长，已经拆分输出');
+            let times = 0;
+            for (let i = 0; i < eventImageListHorizontal.length; i++) {
+                const tempCanv = eventImageListHorizontal[i];
+                if (tempCanv === line2) continue;
+                const all: Array<Canvas> = [];
+                if (times === 0) all.push(await drawTitle('查询', '月榜列表'));
+                all.push(tempCanv);
+                const buffer = await outputFinalBuffer({ imageList: all, useEasyBG: true, compress });
+                out.push(buffer);
+                times += 1;
+            }
+            return out;
+        } else {
             const all: Array<Canvas> = [];
-            if (times === 0) all.push(await drawTitle('查询', '月榜列表'));
-            all.push(tempCanv);
-            const buffer = await outputFinalBuffer({ imageList: all, useEasyBG: true });
-            out.push(buffer);
-            times += 1;
+            const [titleImage, image] = await Promise.all([
+                drawTitle('查询', '月榜列表'),
+                drawDatablockHorizontal({ list: eventImageListHorizontal }),
+            ]);
+            all.push(titleImage);
+            all.push(image);
+            const buffer = await outputFinalBuffer({ imageList: all, useEasyBG, compress });
+            return [buffer];
         }
-        return out;
-    } else {
-        const all: Array<Canvas> = [];
-        const image = await drawDatablockHorizontal({ list: eventImageListHorizontal });
-        all.push(await drawTitle('查询', '月榜列表'));
-        all.push(image);
-        const buffer = await outputFinalBuffer({ imageList: all, useEasyBG, compress });
-        return [buffer];
-    }
+    });
 }

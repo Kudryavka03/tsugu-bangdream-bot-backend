@@ -28,40 +28,50 @@ class ConcurrencyLimiter {
     try {
       return await fn();
     } finally {
-      // 任务完成，减少活跃计数，并检查队列中是否有等待的任务
-      this.activeCount--;
+      // 保持上游并发与间隔限制不变，但不阻塞当前已完成请求的返回
+      const releaseSlot = () => {
+        this.activeCount--;
+        if (this.queue.length > 0) {
+          const next = this.queue.shift();
+          next?.();
+        }
+      };
       if (this.queue.length > 0) {
-        const next = this.queue.shift();
-        await sleep(1000); // 暂停1000ms
-        next?.(); // 释放下一个等待的任务
+        const timer = setTimeout(releaseSlot, 1000);
+        timer.unref?.();
+      } else {
+        releaseSlot();
       }
     }
   }
 }
 
-const limiter = new ConcurrencyLimiter(8); // 限制8个并发请求
+const limiter = new ConcurrencyLimiter(8); // 限制8个并发真实网络请求
 const debugFlags = false
 async function callAPIAndCacheResponse(url: string, cacheTime: number = 0, retryCount: number = 3,isForceUseCache = true,rtLevel=1): Promise<object> {
-  // 仅对Tracker等需要实时更新的API作限制
-  /*
-    if (url.includes('monthlyRank')) {
-    url = url.replace('bestdori.com/api/', 'hhwx.org/api/bandori/');  // HHWX数据源修复
-  }
-    */
-      if (url.includes('hhwx.org/api/tracker/data')) {
+  if (url.includes('hhwx.org/api/tracker/data')) {
     url = url.replace('hhwx.org/api/tracker/data', 'hhwx.org/api/bandori/tracker/data');  // HHWX数据源修复
   }
-  if (url.includes('api/tracker/data') || url.includes('mode=')) return limiter.run(() => callAPIAndCacheResponseF(url, cacheTime,retryCount,isForceUseCache,rtLevel));
+  const rateLimitFn = (url.includes('api/tracker/data') || url.includes('mode='))
+    ? <T>(fn: () => Promise<T>) => limiter.run(fn)
+    : undefined;
   if (debugFlags && url.includes('/api/events/all.6.json')){
     console.log('Debug Flags is set to TRUE and read part json from local')
     var path = "all.6.json"
     var jsonstr = fs.readFileSync(path,'utf-8')
     return JSON.parse(jsonstr)
   }
-  return callAPIAndCacheResponseF(url, cacheTime,retryCount,isForceUseCache,rtLevel);
+  return callAPIAndCacheResponseF(url, cacheTime, retryCount, isForceUseCache, rtLevel, rateLimitFn);
 };
 
-async function callAPIAndCacheResponseF(url: string, cacheTime: number = 0, retryCount: number = 3,isForceUseCache = true,rtLevel=1): Promise<object> {
+async function callAPIAndCacheResponseF(
+  url: string,
+  cacheTime: number = 0,
+  retryCount: number = 3,
+  isForceUseCache = true,
+  rtLevel = 1,
+  rateLimitFn?: <T>(fn: () => Promise<T>) => Promise<T>,
+): Promise<object> {
   
   const cacheDir = getCacheDirectory(url);
   const fileName = getFileNameFromUrl(url);
@@ -87,15 +97,15 @@ async function callAPIAndCacheResponseF(url: string, cacheTime: number = 0, retr
       //const cacheFilePath = path.join(cacheDir || '', `${fileName || ''}`);
       if (isForceUseCache){
         //console.log('isForceUseCache:',isForceUseCache)
-        const data = await getJsonAndSave(url, cacheDir, fileName, cacheTime,isForceUseCache);
+        const data = await getJsonAndSave(url, cacheDir, fileName, cacheTime, isForceUseCache, rateLimitFn);
         return data
       }
       var apiData = null;
       if (rtLevel == 0 || rtLevel){
         if(rtLevel == 0){
           logger('callAPIAndCacheResponse','rtLevel is 0. Return Cache Data First then update data on background to Speed Up')
-          apiData = await getJsonAndSave(url, cacheDir, fileName, 0,true);
-          if (isFinite(cacheTime)) getJsonAndSave(url, cacheDir, fileName, 300, false)
+          apiData = await getJsonAndSave(url, cacheDir, fileName, 0, true, rateLimitFn);
+          if (isFinite(cacheTime)) getJsonAndSave(url, cacheDir, fileName, 300, false, rateLimitFn)
             .catch(err => {
               logger(
                 'callAPIAndCacheResponse',
@@ -105,11 +115,11 @@ async function callAPIAndCacheResponseF(url: string, cacheTime: number = 0, retr
           return apiData
         }
         if(rtLevel == 1){
-          apiData = await getJsonAndSave(url, cacheDir, fileName, cacheTime,false);
+          apiData = await getJsonAndSave(url, cacheDir, fileName, cacheTime, false, rateLimitFn);
           return apiData
         }
       }
-      const data = await getJsonAndSave(url, cacheDir, fileName, cacheTime,isForceUseCache);  // 如果不强制读取缓存但又没有规定实时性。虽然不太可能发生，但是保底。
+      const data = await getJsonAndSave(url, cacheDir, fileName, cacheTime, isForceUseCache, rateLimitFn);  // 如果不强制读取缓存但又没有规定实时性。虽然不太可能发生，但是保底。
       return data;
     } catch (e) {
       

@@ -16,35 +16,43 @@ import { drawList, drawListMerge, STARFX_PRESET_COLORS as presetColorList } from
 import { drawRoundedRectWithText } from "@/image/drawRect";
 import { MonthlyRanking } from "@/types/MonthlyRanking";
 import { getTopRatingDuringTime, getRatingByPlayer, getAverageTime } from "@/monthlyRanking/starfx/topRateHelpers";
+import { runWithRenderScope } from '@/image/renderScope';
 
 export async function drawMonthlyRankingCutoffEventTop(monthlyRankingId: number, mainServer: Server, compress: boolean): Promise<Array<Buffer | string>> {
-    const monthlyRankingCutoffTop = new MonthlyRankingCutoffTop(monthlyRankingId, mainServer);
-    await monthlyRankingCutoffTop.initFull();
-    if (!monthlyRankingCutoffTop.isExist) {
-        return [`错误: ${ serverNameFullList[mainServer] } 月榜不存在或数据不足`];
-    }
-
-    const all: Array<Canvas | Image> = [];
-    all.push(await drawTitle('档线', `${ serverNameFullList[mainServer] } 月榜10档线`));
-    all.push(await drawMonthlyRankingDatablock(monthlyRankingCutoffTop.monthlyRanking, [mainServer]));
-
-    const list: Array<Image | Canvas> = [];
-    const userInRankings = monthlyRankingCutoffTop.getLatestRanking();
-    for (let i = 0; i < userInRankings.length; i++) {
-        const color = i % 2 == 0 ? 'white' : '#f1f1f1';
-        const user = monthlyRankingCutoffTop.getUserByUid(userInRankings[i].uid);
-        const playerRankingImage = await drawPlayerRankingInList(user, color, mainServer);
-        if (playerRankingImage != undefined) {
-            list.push(resizeImage({ image: playerRankingImage, widthMax: 800 }));
+    return runWithRenderScope(async () => {
+        const monthlyRankingCutoffTop = new MonthlyRankingCutoffTop(monthlyRankingId, mainServer);
+        await monthlyRankingCutoffTop.initFull();
+        if (!monthlyRankingCutoffTop.isExist) {
+            return [`错误: ${ serverNameFullList[mainServer] } 月榜不存在或数据不足`];
         }
-    }
 
-    list.push(new Canvas(800, 50));
-    list.push(await drawMonthlyRankingCutoffTopChart(monthlyRankingCutoffTop, false));
+        const userInRankings = monthlyRankingCutoffTop.getLatestRanking();
+        const [titleImage, headerBlock, rankingCards, chartImage] = await Promise.all([
+            drawTitle('档线', `${ serverNameFullList[mainServer] } 月榜10档线`),
+            drawMonthlyRankingDatablock(monthlyRankingCutoffTop.monthlyRanking, [mainServer]),
+            Promise.all(
+                userInRankings.map((item, i) => {
+                    const color = i % 2 == 0 ? 'white' : '#f1f1f1';
+                    const user = monthlyRankingCutoffTop.getUserByUid(item.uid);
+                    return drawPlayerRankingInList(user, color, mainServer, 800);
+                })
+            ),
+            drawMonthlyRankingCutoffTopChart(monthlyRankingCutoffTop, false),
+        ]);
 
-    all.push(await drawDatablock({ list }));
-    const buffer = await outputFinalBuffer({ imageList: all, useEasyBG: true, compress });
-    return [buffer];
+        const list: Array<Image | Canvas> = [];
+        for (const card of rankingCards) {
+            if (card != undefined) {
+                list.push(card.width === 800 ? card : resizeImage({ image: card, widthMax: 800 }));
+            }
+        }
+        list.push(new Canvas(800, 50));
+        list.push(chartImage);
+
+        const all: Array<Canvas | Image> = [titleImage, headerBlock, await drawDatablock({ list })];
+        const buffer = await outputFinalBuffer({ imageList: all, useEasyBG: true, compress });
+        return [buffer];
+    });
 }
 
 export async function drawMonthlyRankingTopRateDetail(monthlyRankingId: number, playerId: number, tier: number, day: number, limit: string, maxCount: number, mainServer: Server, compress: boolean): Promise<Array<Buffer | string>> {

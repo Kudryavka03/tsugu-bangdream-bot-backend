@@ -4,6 +4,7 @@ import { downloadFile } from '@/api/downloadFile';
 import { Canvas, Image, loadImage } from 'skia-canvas';
 import mainAPI from '@/types/_Main';
 import { Bestdoriurl } from '@/config';
+import { loadImageScoped } from '@/image/renderScope';
 import { readJSONFromBuffer } from './utils';
 
 export class Degree {
@@ -43,35 +44,29 @@ export class Degree {
             }
         }
         try{
-            let degreeImageBuffer = await downloadFile(`${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/${this.baseImageName[server]}.png`,false)
-            return loadImage(degreeImageBuffer)
+            const primaryUrl = `${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/${this.baseImageName[server]}.png`
+            return await loadImageScoped(primaryUrl, () => downloadFile(primaryUrl, false))
         }
         catch{
-            let degreeImageBuffer = await downloadFile(`${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/assets-star-forassetbundle-startapp-thumbnail-degree-${this.baseImageName[server]}.png`)
-            return loadImage(degreeImageBuffer)
+            const fallbackUrl = `${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/assets-star-forassetbundle-startapp-thumbnail-degree-${this.baseImageName[server]}.png`
+            return await loadImageScoped(fallbackUrl, () => downloadFile(fallbackUrl))
         }
-
-        // console.log('getDegreeImage'+' '+`${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/${this.baseImageName[server]}.png`)
-        
     }
     async getDegreeFrame(server: Server): Promise<Image | Canvas> {
         var frameName = this.degreeType[server] + "_" + this.rank[server]
         if (frameName == "none_none") {//这个为空底图
             return (new Canvas(1, 1))
         }
-
-        var degreeFrameBuffer = await downloadFileCache(`${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/${frameName}.png`)
-        // console.log('getDegreeFrame'+' '+`${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/${frameName}.png`)
-        return loadImage(degreeFrameBuffer)
+        const url = `${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/${frameName}.png`
+        return loadImageScoped(url, () => downloadFileCache(url))
     }
     async getDegreeIcon(server: Server): Promise<Image | Canvas> {
         var iconName = this.iconImageName[server] + "_" + this.rank[server]
         if (this.iconImageName[server] == "none") {//这个为空底图
             return (new Canvas(1, 1))
         }
-        var degreeIconBuffer = await downloadFileCache(`${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/${iconName}.png`,true)
-        // console.log('getDegreeIcon'+' '+`${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/${iconName}.png`)
-        return loadImage(degreeIconBuffer)
+        const url = `${Bestdoriurl}/assets/${Server[server]}/thumb/degree_rip/${iconName}.png`
+        return loadImageScoped(url, () => downloadFileCache(url, true))
     }
 }
 class Frame {
@@ -118,8 +113,8 @@ export async function getFrameFromAnimatedDegreeAsset(baseImageName: string, ser
             break
         }
     }
-    const textureBuffer = await downloadFileCache(useTextureUrlOld?textureUrlOld:textureUrlNew)
-    const texture = await loadImage(textureBuffer)
+    const texUrl = useTextureUrlOld ? textureUrlOld : textureUrlNew
+    const texture = await loadImageScoped(texUrl, () => downloadFileCache(texUrl))
 
     //get frame data
     const frameData = frames[frame]

@@ -30,6 +30,7 @@ import { getTop10AvgScore } from './cutoffDetail';
 import { checkCutoffEventIfNeedFallbackToUpperServer, Cutoff } from '@/types/Cutoff';
 import { drawT10CutoffSummary } from '@/view/t10CutoffSummary';
 import { getTopTierCutoffs } from '@/types/TrackerTop';
+import { runWithRenderScope } from '@/image/renderScope';
 
 type TopRateLimit = {
     min?: number,
@@ -153,75 +154,78 @@ function drawScatterStatistics(scores: number[], day?: number): Canvas {
 }
 
 export async function drawCutoffEventTop(eventId: number, mainServer: Server, compress: boolean): Promise<Array<Buffer | string>> {
-    mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId,mainServer)
-    var cutoffEventTop = new CutoffEventTop(eventId, mainServer);
-    var event = new Event(eventId);
-    const drawEventDatablockPromise = drawEventDatablock(event, [mainServer]).catch(err => {
-        logger('drawEventDatablock error:', err);
-        return null;
-    });
-    await cutoffEventTop.initFull(0);
-    if (!cutoffEventTop.isExist) {
-        return [`错误: ${serverNameFullList[mainServer]} 活动不存在或数据不足`];
-    }
-    var all = [];
-    all.push(await drawTitle('档线', `${serverNameFullList[mainServer]} 10档线`));
-    var list: Array<Image | Canvas> = [];
-
-    const t10Cutoffs = getTopTierCutoffs(cutoffEventTop.points);
-    if (t10Cutoffs.length == 0) {
-        return [`错误: ${serverNameFullList[mainServer]} ${eventId} 前十数据不足`];
-    }
-    const t10Cutoff = new Cutoff(eventId, mainServer, 10, {
-        startAt: cutoffEventTop.startAt,
-        endAt: cutoffEventTop.endAt,
-        eventType: event.eventType,
-        dataSourceName: cutoffEventTop.dataSourceName,
-    });
-    await t10Cutoff.initFull({
-        cutoffs: t10Cutoffs,
-        dataSourceName: cutoffEventTop.dataSourceName,
-    });
-    list.push(...await drawT10CutoffSummary(t10Cutoff));
-    list.push(line);
-
-
-    // all.push(await drawEventDatablock(event, [mainServer]));
-    var drawPlayerRankingInListPromise = []
-    const drawCutoffEventTopChartPromise = drawCutoffEventTopChart(cutoffEventTop, false, mainServer).catch(err => {
-        logger('drawCutoffEventTopChart error:', err);
-        return null;
-    });
-    //前十名片
-    var userInRankings = cutoffEventTop.getLatestRanking();
-    for (let i = 0; i < userInRankings.length; i++) {
-        var color = i % 2 == 0 ? 'white' : '#f1f1f1';
-        var user = cutoffEventTop.getUserByUid(userInRankings[i].uid);
-        //var playerRankingImage = await drawPlayerRankingInList(user, color, mainServer);
-        drawPlayerRankingInListPromise.push(drawPlayerRankingInList(user, color, mainServer,undefined,undefined,cutoffEventTop))
-
-    }
-    var drawPlayerRankingInListResult = await Promise.all(drawPlayerRankingInListPromise)
-    for(var r of drawPlayerRankingInListResult){
-        if (r != undefined) {
-          list.push(r);
+    return runWithRenderScope(async () => {
+        mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer)
+        const cutoffEventTop = new CutoffEventTop(eventId, mainServer);
+        const event = new Event(eventId);
+        const drawEventDatablockPromise = drawEventDatablock(event, [mainServer]).catch(err => {
+            logger('drawEventDatablock error:', err);
+            return null;
+        });
+        await cutoffEventTop.initFull(0);
+        if (!cutoffEventTop.isExist) {
+            return [`错误: ${serverNameFullList[mainServer]} 活动不存在或数据不足`];
         }
-    }
 
-    list.push(new Canvas(800, 50))
-    
-    //折线图
-    list.push(await drawCutoffEventTopChartPromise)
+        const t10Cutoffs = getTopTierCutoffs(cutoffEventTop.points);
+        if (t10Cutoffs.length == 0) {
+            return [`错误: ${serverNameFullList[mainServer]} ${eventId} 前十数据不足`];
+        }
+        const t10Cutoff = new Cutoff(eventId, mainServer, 10, {
+            startAt: cutoffEventTop.startAt,
+            endAt: cutoffEventTop.endAt,
+            eventType: event.eventType,
+            dataSourceName: cutoffEventTop.dataSourceName,
+        });
 
-    var listImage = await drawDatablock({ list });
-    all.push(await drawEventDatablockPromise)
-    all.push(listImage);
-    all.push(await drawTips({
-        text: `当期顶配：${Math.round(await getTop10AvgScore(event,mainServer,null,cutoffEventTop))}`
-    }))
-    var buffer = await outputFinalBuffer({ imageList: all, useEasyBG: true, compress: compress, })
+        const summaryPromise = t10Cutoff
+            .initFull({
+                cutoffs: t10Cutoffs,
+                dataSourceName: cutoffEventTop.dataSourceName,
+            })
+            .then(() => drawT10CutoffSummary(t10Cutoff));
+        const titlePromise = drawTitle('档线', `${serverNameFullList[mainServer]} 10档线`);
+        const avgScorePromise = getTop10AvgScore(event, mainServer, null, cutoffEventTop);
+        const drawCutoffEventTopChartPromise = drawCutoffEventTopChart(cutoffEventTop, false, mainServer).catch(err => {
+            logger('drawCutoffEventTopChart error:', err);
+            return null;
+        });
 
-    return [buffer];
+        //前十名片
+        const userInRankings = cutoffEventTop.getLatestRanking();
+        const drawPlayerRankingInListPromise = userInRankings.map((item, i) => {
+            const color = i % 2 == 0 ? 'white' : '#f1f1f1';
+            const user = cutoffEventTop.getUserByUid(item.uid);
+            return drawPlayerRankingInList(user, color, mainServer, undefined, undefined, cutoffEventTop);
+        });
+
+        const [titleImage, summaryItems, drawPlayerRankingInListResult, chartImage, eventBlockImage, avgScore] = await Promise.all([
+            titlePromise,
+            summaryPromise,
+            Promise.all(drawPlayerRankingInListPromise),
+            drawCutoffEventTopChartPromise,
+            drawEventDatablockPromise,
+            avgScorePromise,
+        ]);
+
+        const list: Array<Image | Canvas> = [...summaryItems, line];
+        for (const r of drawPlayerRankingInListResult) {
+            if (r != undefined) {
+                list.push(r);
+            }
+        }
+        list.push(new Canvas(800, 50));
+        list.push(chartImage);
+
+        const [listImage, tipsImage] = await Promise.all([
+            drawDatablock({ list }),
+            drawTips({ text: `当期顶配：${Math.round(avgScore)}` }),
+        ]);
+
+        const all = [titleImage, eventBlockImage, listImage, tipsImage];
+        const buffer = await outputFinalBuffer({ imageList: all, useEasyBG: true, compress });
+        return [buffer];
+    });
 }
 
 export async function drawTopRateDetail(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, day?: number, limit?: TopRateLimit): Promise<Array<Buffer | string>> {
@@ -432,95 +436,81 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
 }
 
 export async function drawTopRateSpeedRank(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, apiData?: object, range?: TopRateTimeWindow): Promise<Array<Buffer | string>> {
-    if (range) return drawTopRateSpeedRankInWindow(eventId, mainServer, compress, range);
-    mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId,mainServer)
-    console.log(eventId)
-    var cutoffEventTop = new CutoffEventTop(eventId, mainServer);
-    /*
-    if (cutoffEventTop.status != "in_progress") {
-        return [`当前主服务器: ${serverNameFullList[mainServer]}没有进行中的活动`]
-    }
-    */
-    if (playerId < 1 ){    // 如果不等于114514就返回缓存。缓存每隔5分钟刷新一次
-        if (TopRateSpeed) return TopRateSpeed   // 如果缓存不存在就走正常获取流程
-    }
-    let subTimeTips = (playerId==2)?'上个时段统计':'即刻统计'
-    var event = new Event(eventId);
-    const drawEventDatablockPromise = drawEventDatablock(event, [mainServer]).catch(err => {
-        logger('drawEventDatablock error:', err);
-        return null;
-    });
-    await cutoffEventTop.initFull(0);
-    if (!cutoffEventTop.isExist || !cutoffEventTop.points?.length) return ['该活动的前十榜单数据不足'];
-
-    const points = cutoffEventTop.points.map(point => ({ ...point, time: normalizeTimestamp(point.time) }));
-    const summary = summarizeTopRateSpeedHour(points);
-    if (!summary) return ['至少需要两次前十榜单记录'];
-    const sortUidList = summary.rows.map(row => row.uid);
-
-    // 判断是否在同一房间内
-    // 基本思路：抽取出同一时间value的人，数据越多越纯。但也不要太多
-    // [[1,2,3,4,5,6,8],[7,9]],[[1,2,3,4,5],[6,8],[7,9]]
-    // 就可以判断得出，[1,2,3,4,5]在同一辆车上,[6,8]在同一辆车上,[7,9]在同一辆车上
-    let possibleAtSameRoom = []
-    let tempArr1 = []
-    let tempArr2 = []
-    try{
-        const pureData = points.filter(({ time }) => time >= summary.from && time <= summary.last);
-        var timeList = [];  // 一共有多少个time（采集点）
-        for (let pd of pureData){
-            if (!timeList.includes(pd.time)) timeList.push(pd.time)
+    return runWithRenderScope(async () => {
+        if (range) return drawTopRateSpeedRankInWindow(eventId, mainServer, compress, range);
+        mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer)
+        var cutoffEventTop = new CutoffEventTop(eventId, mainServer);
+        if (playerId < 1) {    // 如果不等于114514就返回缓存。缓存每隔5分钟刷新一次
+            if (TopRateSpeed) return TopRateSpeed   // 如果缓存不存在就走正常获取流程
         }
-        // 获取uid
-        var uidList = []
-        for (let pd of pureData){
-            if (!uidList.includes(pd.uid)) uidList.push(pd.uid)
-        }
-        // 获取到采集点之后，开始对比采集点之间的不同
-        var timeListIndex = 0;
-        var valueChangeData = []
-        // 将每一次采集点之间的变动情况进行记录
-        for (let t = 0;t<timeList.length;t++){  // 便利timeList 。 t为timeList的Index
-            let tempData1 = []
-            let tempData2 = []
-            for(let pd of pureData){
-                if (pd.time == timeList[t]) tempData1.push(pd)
-                if (pd.time == timeList[t+1]) tempData2.push(pd)
+        let subTimeTips = (playerId == 2) ? '上个时段统计' : '即刻统计'
+        var event = new Event(eventId);
+        const drawEventDatablockPromise = drawEventDatablock(event, [mainServer]).catch(err => {
+            logger('drawEventDatablock error:', err);
+            return null;
+        });
+        await cutoffEventTop.initFull(0);
+        if (!cutoffEventTop.isExist || !cutoffEventTop.points?.length) return ['该活动的前十榜单数据不足'];
+
+        const points = cutoffEventTop.points.map(point => ({ ...point, time: normalizeTimestamp(point.time) }));
+        const summary = summarizeTopRateSpeedHour(points);
+        if (!summary) return ['至少需要两次前十榜单记录'];
+        const sortUidList = summary.rows.map(row => row.uid);
+
+        // 判断是否在同一房间内（使用 Map 按时间分组，将 O(T*N + T*U^2) 降为 O(N)）
+        let possibleAtSameRoom = []
+        try {
+            const pureData = points.filter(({ time }) => time >= summary.from && time <= summary.last);
+            const byTime = new Map<number, Map<number, number>>();
+            for (const pd of pureData) {
+                let group = byTime.get(pd.time);
+                if (!group) {
+                    group = new Map<number, number>();
+                    byTime.set(pd.time, group);
+                }
+                group.set(pd.uid, pd.value);
             }
-            let valueChangeUid = []
-            for(let tIndex1 = 0;tIndex1<tempData1.length;tIndex1++){
-                for(let tIndex2 = 0;tIndex2<tempData2.length;tIndex2++){
-                    if (tempData1[tIndex1].uid == tempData2[tIndex2].uid  && tempData1[tIndex1].value != tempData2[tIndex2].value) {
-                        valueChangeUid.push(tempData1[tIndex1].uid)
+            const timeList = Array.from(byTime.keys());
+            const valueChangeData: number[][] = [];
+            for (let t = 0; t < timeList.length; t++) {
+                const tempData1 = byTime.get(timeList[t]);
+                const tempData2 = t + 1 < timeList.length ? byTime.get(timeList[t + 1]) : undefined;
+                const valueChangeUid: number[] = [];
+                if (tempData1 && tempData2) {
+                    for (const [uid, val1] of tempData1) {
+                        const val2 = tempData2.get(uid);
+                        if (val2 !== undefined && val1 !== val2) {
+                            valueChangeUid.push(uid);
+                        }
                     }
                 }
+                valueChangeData.push(valueChangeUid);
             }
-            valueChangeData.push(valueChangeUid)
+            possibleAtSameRoom = inferPossibleRoomsByScoreChange(valueChangeData, sortUidList)
         }
-        possibleAtSameRoom =  inferPossibleRoomsByScoreChange(valueChangeData,sortUidList)
-    }
-    catch{
-        // TODO: 在房间出现变动的时候使用较多数据的一个房间进行判断。（已完成）
-    }
-    const columns: [string, number][] = [
-        ['排名', 200], ['UID', 300], ['昵称', 420], [playerId == 2 ? '统计时分数' : '分数', 275],
-        ['上下分差', 250], ['1小时内分差', 300], ['速度排名', 300], ['分数变动次数', 300],
-        ['把均PT', 200], ['前空白', 200], ['尾空白', 200], ['猜房间', 200],
-    ];
-    const rows = summary.rows.map((row, index) => {
-        const rating = getRatingByPlayer(points, row.uid);
-        const { leadingMinutes, trailingMinutes } = getTopRateBlankMinutes(rating, summary.from, summary.last);
-        return [
-            index + 1, row.uid, cutoffEventTop.getUserNameById(row.uid) || String(row.uid), row.score, row.gap,
-            row.gain ?? '--', row.gain == null ? '--' : 1 + summary.rows.filter(candidate => candidate.gain != null && candidate.gain > row.gain).length,
-            row.changeCount ?? '--', row.averageGain ?? '--',
-            `${leadingMinutes ?? '--'}min`, `${trailingMinutes ?? '--'}min`,
-            getPossibleRoom(possibleAtSameRoom, row.uid),
+        catch {
+            // ignore room inference errors
+        }
+        const columns: [string, number][] = [
+            ['排名', 200], ['UID', 300], ['昵称', 420], [playerId == 2 ? '统计时分数' : '分数', 275],
+            ['上下分差', 250], ['1小时内分差', 300], ['速度排名', 300], ['分数变动次数', 300],
+            ['把均PT', 200], ['前空白', 200], ['尾空白', 200], ['猜房间', 200],
         ];
+        const rows = summary.rows.map((row, index) => {
+            const rating = getRatingByPlayer(points, row.uid);
+            const { leadingMinutes, trailingMinutes } = getTopRateBlankMinutes(rating, summary.from, summary.last);
+            return [
+                index + 1, row.uid, cutoffEventTop.getUserNameById(row.uid) || String(row.uid), row.score, row.gap,
+                row.gain ?? '--', row.gain == null ? '--' : 1 + summary.rows.filter(candidate => candidate.gain != null && candidate.gain > row.gain).length,
+                row.changeCount ?? '--', row.averageGain ?? '--',
+                `${leadingMinutes ?? '--'}min`, `${trailingMinutes ?? '--'}min`,
+                getPossibleRoom(possibleAtSameRoom, row.uid),
+            ];
+        });
+        const timeTips = `统计时段：${changeTimefomant(summary.from, undefined, true)} - ${changeTimefomant(summary.last, undefined, true)}`;
+        return drawTopRateSpeedReport(mainServer, subTimeTips, columns, rows,
+            `${timeTips}\n次数按相邻榜单的增分统计，缺榜或分数回调时显示 --。\n仅在T10用户一直保持在一个房间，猜房间数据才具有可信度`, drawEventDatablockPromise, compress);
     });
-    const timeTips = `统计时段：${changeTimefomant(summary.from, undefined, true)} - ${changeTimefomant(summary.last, undefined, true)}`;
-    return drawTopRateSpeedReport(mainServer, subTimeTips, columns, rows,
-        `${timeTips}\n次数按相邻榜单的增分统计，缺榜或分数回调时显示 --。\n仅在T10用户一直保持在一个房间，猜房间数据才具有可信度`, drawEventDatablockPromise, compress);
 }
 
 function getTopRateBlankMinutes(rating: { time: number; value: number }[], start: number, end: number) {

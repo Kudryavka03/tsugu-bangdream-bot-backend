@@ -101,6 +101,7 @@ export var outputFinalCanv = async function ({ imageList,
             height: canvasH,
             canvas: tempcanv,
             backgroundStyle,
+            backgroundAlreadyFilled: true,
         })
     }
     else if (useEasyBG) {
@@ -109,6 +110,7 @@ export var outputFinalCanv = async function ({ imageList,
             height: canvasH,
             canv: tempcanv,
             backgroundStyle,
+            backgroundAlreadyFilled: true,
         })
             
     }

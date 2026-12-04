@@ -320,7 +320,7 @@ export class Player {
                 const card = this.profile.cardList[i]
                 var isCharacter = false
                 var isAttribute = false
-                for (let j = 0; i < event.characters.length; j++) {
+                for (let j = 0; j < event.characters.length; j++) {
                     const characterPercent = event.characters[j]
                     if (card.characterId == characterPercent.characterId) {
                         let tempStat = {

@@ -21,12 +21,12 @@
   ],
   "license": "MIT",
   "scripts": {
-    "start": "set UV_THREADPOOL_SIZE=48  && set SKIA_CANVAS_THREADS=32 &&  ts-node -r tsconfig-paths/register src/app.ts",
-    "esm": "set UV_THREADPOOL_SIZE=48  && node --loader ts-node/esm  -r tsconfig-paths/register src/app.ts",
-    "start2": "node dist/app.js",
-    "cpu": "set UV_THREADPOOL_SIZE=48  && node --inspect-brk -r  ts-node/register -r tsconfig-paths/register src/app.ts",
-    "cpu2": "node --inspect-brk  dist/app.js",
-    "build": "npx tsc && npx tsc-alias",
+    "start": "set \"UV_THREADPOOL_SIZE=8\" && set \"SKIA_CANVAS_THREADS=2\" && ts-node -r tsconfig-paths/register src/boot.ts",
+    "esm": "set \"UV_THREADPOOL_SIZE=8\" && node --loader ts-node/esm -r tsconfig-paths/register src/app.ts",
+    "start2": "node dist/boot.js",
+    "cpu": "set \"UV_THREADPOOL_SIZE=8\" && node --inspect-brk -r ts-node/register -r tsconfig-paths/register src/app.ts",
+    "cpu2": "node --inspect-brk dist/boot.js",
+    "build": "npx tsc && npx tsc-alias && node -e \"require('fs').copyFileSync('src/components/BestdoriPreview.cjs','dist/components/BestdoriPreview.cjs')\"",
     "test": "tsc --noEmit && node --test tests/*.test.js"
   },
   "keywords": [
