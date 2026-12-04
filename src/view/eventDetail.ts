@@ -296,14 +296,14 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         content: event.startAt,
         eventId: event.eventId,
         estimateCNTime: true
-    }))
+    }, displayedServerList))
     list.push(line)
     list.push(await drawTimeInList({
         key: '结束时间',
         content: event.endAt,
         eventId: event.eventId,
         calcLens:true
-    }))
+    }, displayedServerList))
     list.push(line)
         //活动属性加成
     list.push(await drawList({
@@ -470,6 +470,7 @@ export async function drawEventDetail(eventId: number, displayedServerList: Serv
         usePureBG: true,
         text: 'Event',
         compress: compress,
+        highClarity: true,
     })
 
     return [buffer];

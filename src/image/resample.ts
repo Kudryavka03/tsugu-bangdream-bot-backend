@@ -1,0 +1,126 @@
+import { Canvas, CanvasRenderingContext2D, Image } from 'skia-canvas';
+
+const mipmapCache = new WeakMap<object, Map<string, Canvas>>();
+
+export interface ResampleCrispOptions {
+    cache?: boolean;
+}
+
+export interface DrawCrispImageOptions {
+    scale?: number;
+    cache?: boolean;
+}
+
+/**
+ * Progressively halves an image or canvas before final drawing when shrinking
+ * beyond 2x on either axis, reducing aliasing on icons, jackets, and artwork.
+ * Disposable Canvas sources are not cached by default to avoid retaining
+ * memory across large list renders.
+ */
+export function resampleCrisp(
+    source: Image | Canvas,
+    targetWidth: number,
+    targetHeight: number,
+    options?: ResampleCrispOptions,
+): Image | Canvas {
+    if (
+        source.width <= 0 ||
+        source.height <= 0 ||
+        targetWidth <= 0 ||
+        targetHeight <= 0
+    ) {
+        return source;
+    }
+
+    const tw = Math.max(1, Math.round(targetWidth));
+    const th = Math.max(1, Math.round(targetHeight));
+    if (source.width <= tw * 2 && source.height <= th * 2) {
+        return source;
+    }
+
+    const shouldCache = options?.cache ?? (source instanceof Image);
+    const key = `${tw}x${th}`;
+    let bySize: Map<string, Canvas> | undefined;
+    if (shouldCache) {
+        bySize = mipmapCache.get(source);
+        const cached = bySize?.get(key);
+        if (cached) return cached;
+    }
+
+    let current: Image | Canvas = source;
+    let curW = source.width;
+    let curH = source.height;
+    while (curW > tw * 2 || curH > th * 2) {
+        const nextW = Math.max(tw, Math.ceil(curW / 2));
+        const nextH = Math.max(th, Math.ceil(curH / 2));
+        const step = new Canvas(nextW, nextH);
+        step.gpu = false;
+        const stepCtx = step.getContext('2d');
+        stepCtx.imageSmoothingEnabled = true;
+        stepCtx.imageSmoothingQuality = 'high';
+        stepCtx.drawImage(current, 0, 0, nextW, nextH);
+
+        if (current !== source && current instanceof Canvas) {
+            current.width = 1;
+        }
+        current = step;
+        curW = nextW;
+        curH = nextH;
+    }
+
+    if (shouldCache && current instanceof Canvas) {
+        if (!bySize) {
+            bySize = new Map();
+            mipmapCache.set(source, bySize);
+        }
+        bySize.set(key, current);
+    }
+
+    return current;
+}
+
+/**
+ * Draws a source image or canvas with high-quality smoothing and progressive
+ * 2x mipmap downscaling when shrunk beyond 2x, preserving caller ctx state.
+ */
+export function drawCrispImage(
+    ctx: CanvasRenderingContext2D,
+    source: Image | Canvas,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    options?: DrawCrispImageOptions,
+): void {
+    if (
+        width <= 0 ||
+        height <= 0 ||
+        source.width <= 0 ||
+        source.height <= 0
+    ) {
+        return;
+    }
+
+    const scale = options?.scale ?? 1;
+    if (
+        scale === 1 &&
+        Math.abs(source.width - width) < 0.01 &&
+        Math.abs(source.height - height) < 0.01
+    ) {
+        ctx.drawImage(source, x, y, width, height);
+        return;
+    }
+
+    const shouldCache = options?.cache ?? (source instanceof Image);
+    const prepared = resampleCrisp(source, width * scale, height * scale, { cache: shouldCache });
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(prepared, x, y, width, height);
+    ctx.restore();
+
+    if (!shouldCache && prepared !== source && prepared instanceof Canvas) {
+        prepared.width = 1;
+    }
+}

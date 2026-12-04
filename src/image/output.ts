@@ -3,6 +3,11 @@ import { BackgroundStyle, DEFAULT_BACKGROUND_STYLE, getBackgroundColor, CreateBG
 import { logger } from '@/logger';
 import { drawDecoratedImage, getLogicalHeight } from '@/image/surfaceShadow';
 var useGpu = false  // 控制是否使用GPU
+/** 预判整图压缩体积接近或超过 5MB 的像素阈值（约 1800 万像素），直接启用 q=0.7 + downsample=true */
+export const ESTIMATED_5MB_PIXEL_THRESHOLD = 18_000_000;
+/** 绘制阶段像素上限，超出时在分配画布前按比例降分辨率绘制，兼顾体积与内存性能 */
+export const MAX_PRE_ENCODE_PIXELS = 42_000_000;
+
 interface outputFinalOptions {
     startWithSpace?: boolean;
     imageList: Array<Image | Canvas>;
@@ -10,10 +15,27 @@ interface outputFinalOptions {
     text?: string;
     BGimage?: Image | Canvas;
     compress?: boolean;
+    highClarity?: boolean;
+    maxPixels?: number;
     releaseCanvasAfterEncode?: boolean;
     usePureBG?: boolean;
     useNoneBG?: boolean;
     backgroundStyle?: BackgroundStyle;
+}
+
+export function resolveJpegEncodeOptions(
+    pixels: number,
+    highClarity = false,
+): { quality: number; downsample: boolean } {
+    if (pixels >= ESTIMATED_5MB_PIXEL_THRESHOLD) {
+        return { quality: 0.7, downsample: true };
+    }
+    if (highClarity) {
+        if (pixels >= 6000000) return { quality: 0.85, downsample: false };
+        return { quality: 0.92, downsample: false };
+    }
+    if (pixels >= 6000000) return { quality: 0.7, downsample: true };
+    return { quality: 0.8, downsample: false };
 }
 
 //将图片列表从上到下叠在一起输出为一张图片
@@ -22,6 +44,7 @@ export var outputFinalCanv = async function ({ imageList,
     useEasyBG = true,
     text = 'BanG Dream!',
     BGimage,
+    maxPixels,
     usePureBG = false,
     useNoneBG=false,
     backgroundStyle = DEFAULT_BACKGROUND_STYLE,
@@ -41,36 +64,49 @@ export var outputFinalCanv = async function ({ imageList,
             maxW = imageList[i].width
         }
     }
-    var tempcanv = new Canvas(maxW, allH)
+    const rawSize = maxW * allH
+    let preScale = 1
+    let canvasW = maxW
+    let canvasH = allH
+    if (maxPixels != null && Number.isFinite(maxPixels) && maxPixels > 0 && rawSize > maxPixels) {
+        preScale = Math.sqrt(maxPixels / rawSize)
+        canvasW = Math.max(1, Math.round(maxW * preScale))
+        canvasH = Math.max(1, Math.round(allH * preScale))
+        logger(
+            'imageOutput',
+            `预判像素过大 (${maxW}x${allH}, ${(rawSize / 1e6).toFixed(2)}M px > ${(maxPixels / 1e6).toFixed(1)}M px)，已降分辨率绘制 -> ${canvasW}x${canvasH} (scale=${preScale.toFixed(2)})`,
+        )
+    }
+
+    var tempcanv = new Canvas(canvasW, canvasH)
     tempcanv.gpu = useGpu
     
     var ctx = tempcanv.getContext("2d")
     ctx.imageSmoothingEnabled = false
     const bgColor = getBackgroundColor(backgroundStyle)
     ctx.fillStyle = bgColor;
-    ctx.fillRect(0, 0, maxW, allH);
-    var size = maxW*allH
+    ctx.fillRect(0, 0, canvasW, canvasH);
     // Size-based fallbacks may simplify the default background, but explicit
     // plain or event-artwork choices must not be overwritten.
     if (!useNoneBG && useEasyBG && !usePureBG) {
-        if (size >= 6150000) usePureBG = true
-        if (size >= 78000000) useNoneBG = true
+        if (rawSize >= 6150000) usePureBG = true
+        if (rawSize >= 78000000) useNoneBG = true
     }
     if (useNoneBG){
 
     }
     else if (usePureBG){
         await CreateBGPure({
-            width: maxW,
-            height: allH,
+            width: canvasW,
+            height: canvasH,
             canvas: tempcanv,
             backgroundStyle,
         })
     }
     else if (useEasyBG) {
         await CreateBGEazy({
-            width: maxW,
-            height: allH,
+            width: canvasW,
+            height: canvasH,
             canv: tempcanv,
             backgroundStyle,
         })
@@ -80,8 +116,8 @@ export var outputFinalCanv = async function ({ imageList,
         ctx.drawImage(await CreateBG({
             text,
             image: BGimage,
-            width: maxW,
-            height: allH,
+            width: canvasW,
+            height: canvasH,
             backgroundStyle,
         }), 0, 0)
     }
@@ -91,10 +127,19 @@ export var outputFinalCanv = async function ({ imageList,
     if (startWithSpace) {
         allH2 += 50
     }
+    if (preScale < 1) {
+        ctx.save()
+        ctx.scale(preScale, preScale)
+        ctx.imageSmoothingEnabled = true
+        ctx.imageSmoothingQuality = 'high'
+    }
     for (var i = 0; i < imageList.length; i++) {
         drawDecoratedImage(ctx, imageList[i], 0, allH2)
         allH2 = allH2 + getLogicalHeight(imageList[i])
         allH2 += componentGap
+    }
+    if (preScale < 1) {
+        ctx.restore()
     }
 
     return (tempcanv)
@@ -110,11 +155,14 @@ export var outputFinalBuffer = async function ({
     text,
     BGimage,
     compress = true,
+    highClarity = false,
+    maxPixels,
     releaseCanvasAfterEncode = false,
     usePureBG = false,
     useNoneBG = false,
     backgroundStyle = DEFAULT_BACKGROUND_STYLE,
 }: outputFinalOptions): Promise<Buffer> {
+    const effectiveMaxPixels = compress ? (maxPixels ?? MAX_PRE_ENCODE_PIXELS) : undefined
     var tempcanv = await outputFinalCanv({
         startWithSpace,
         imageList,
@@ -123,17 +171,21 @@ export var outputFinalBuffer = async function ({
         useEasyBG,
         text,
         BGimage,
+        maxPixels: effectiveMaxPixels,
         backgroundStyle,
     })
     var tempBuffer: Buffer
-    let qualityValue: number | undefined
     try {
         if (compress != undefined && compress) {
-            var size = (tempcanv.height * tempcanv.width)
-            qualityValue = 0.8
-            if (size >= 6000000) qualityValue = 0.7
-            if (size >=70000000) qualityValue = 0.6
-            tempBuffer = await tempcanv.toBuffer('jpeg', { quality:qualityValue,downsample:(size >= 6000000)?true:false })
+            const pixels = tempcanv.height * tempcanv.width
+            const jpegOptions = resolveJpegEncodeOptions(pixels, highClarity)
+            if (jpegOptions.downsample) {
+                logger(
+                    'imageOutput',
+                    `触发降采样编码: ${tempcanv.width}x${tempcanv.height} (${(pixels / 1e6).toFixed(2)}M px), quality=${jpegOptions.quality}, downsample=true`,
+                )
+            }
+            tempBuffer = await tempcanv.toBuffer('jpeg', jpegOptions)
         }
         else {
             tempBuffer = await tempcanv.toBuffer('png')

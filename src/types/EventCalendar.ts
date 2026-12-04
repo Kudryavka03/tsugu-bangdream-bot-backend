@@ -1,8 +1,16 @@
 import mainAPI from '@/types/_Main';
-import { getDateByServerTimezone, normalizeTimestamp } from '@/components/list/time';
+import { serverNameFullList } from '@/config';
+import {
+    GetProbablyTimeDifference,
+    canEstimateEventStart,
+    getDateByServerTimezone,
+    normalizeTimestamp,
+} from '@/components/list/time';
+import { createFullNameMatcher, fuzzySearch, match } from '@/fuzzySearch';
 import { AVE_MUJICA_BAND_ID } from '@/types/Band';
 import { Character, CharacterBirthday, getCharacterBirthdayList } from '@/types/Character';
-import { Server } from '@/types/Server';
+import { Event, getPresentEvent } from '@/types/Event';
+import { Server, getServerByPriority } from '@/types/Server';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -56,11 +64,24 @@ export interface CalendarSongItem {
     bandId: number;
     publishedAtMs: number;
     dayUtcMs: number;
+    isPredicted?: boolean;
 }
 
 export interface CalendarBirthdayItem {
     characterId: number;
     character: Character;
+}
+
+export interface CalendarCardItem {
+    cardId: number;
+    characterId: number;
+    bandId: number;
+    rarity: number;
+    attribute: 'cool' | 'happy' | 'pure' | 'powerful';
+    type: string;
+    releasedAtMs: number;
+    dayUtcMs: number;
+    isPredicted?: boolean;
 }
 
 export interface CalendarMonthData {
@@ -74,6 +95,7 @@ export interface CalendarMonthData {
     weekSegments: CalendarWeekSegment[][];
     songsByDayUtc: Map<number, CalendarSongItem[]>;
     birthdaysByDayUtc: Map<number, CalendarBirthdayItem[]>;
+    cardsByDayUtc: Map<number, CalendarCardItem[]>;
 }
 
 const DISTINCT_EVENT_PALETTE: ReadonlyArray<EventCalendarColor> = [
@@ -254,8 +276,39 @@ function getInclusiveEndDayUtc(startMs: number, endMs: number, server: Server): 
     return toServerDayUtc(effectiveEnd, server);
 }
 
+function getCalendarPredictionBaseEvent(rawEvents: Record<string, any>, server: Server): Event | null {
+    if (!canEstimateEventStart(server)) return null;
+
+    const present = getPresentEvent(server);
+    if (
+        present &&
+        present.isExist &&
+        present.eventId < 1000 &&
+        present.startAt?.[server] != null &&
+        present.endAt?.[server] != null
+    ) {
+        return present;
+    }
+
+    let bestId: number | null = null;
+    let bestStartAt = -Infinity;
+    for (const [idKey, ev] of Object.entries(rawEvents)) {
+        const eventId = Number(idKey);
+        if (!Number.isSafeInteger(eventId) || eventId >= 1000 || !ev) continue;
+        const startAtMs = parseTimestampOrNull(ev.startAt?.[server]);
+        const endAtMs = parseTimestampOrNull(ev.endAt?.[server]);
+        if (startAtMs == null || endAtMs == null || endAtMs < startAtMs) continue;
+        if (startAtMs > bestStartAt || (startAtMs === bestStartAt && eventId > (bestId ?? -1))) {
+            bestId = eventId;
+            bestStartAt = startAtMs;
+        }
+    }
+
+    return bestId != null ? new Event(bestId) : null;
+}
+
 /**
- * Collect both officially confirmed events and predicted future events (for servers following JP)
+ * Collect both officially confirmed events and predicted future events (using shared GetProbablyTimeDifference)
  * that overlap [gridStartUtc, gridEndUtc].
  */
 export function collectCalendarEvents(
@@ -265,14 +318,8 @@ export function collectCalendarEvents(
 ): CalendarEventItem[] {
     const rawEvents = (mainAPI['events'] ?? {}) as Record<string, any>;
     const officialEvents: CalendarEventItem[] = [];
-
-    let anchorEvent: {
-        eventId: number;
-        startAtMs: number;
-        endAtMs: number;
-        jpStartAtMs: number;
-        jpEndAtMs: number;
-    } | null = null;
+    const predictedEvents: CalendarEventItem[] = [];
+    const baseEvent = getCalendarPredictionBaseEvent(rawEvents, server);
 
     for (const [idKey, ev] of Object.entries(rawEvents)) {
         const eventId = Number(idKey);
@@ -297,94 +344,188 @@ export function collectCalendarEvents(
                 durationDays,
                 isPredicted: false,
             });
-
-            if (eventId < 1000) {
-                const jpStartAtMs = parseTimestampOrNull(ev.startAt?.[Server.jp]);
-                const jpEndAtMs = parseTimestampOrNull(ev.endAt?.[Server.jp]);
-                if (jpStartAtMs != null && jpEndAtMs != null && jpEndAtMs >= jpStartAtMs) {
-                    if (
-                        !anchorEvent ||
-                        startAtMs > anchorEvent.startAtMs ||
-                        (startAtMs === anchorEvent.startAtMs && eventId > anchorEvent.eventId)
-                    ) {
-                        anchorEvent = { eventId, startAtMs, endAtMs, jpStartAtMs, jpEndAtMs };
-                    }
-                }
-            }
-        }
-    }
-
-    const predictedEvents: CalendarEventItem[] = [];
-    // JP has no upstream server to forecast from, and KR is discontinued.
-    if (server !== Server.jp && server !== Server.kr && anchorEvent) {
-        const candidates: Array<{
-            eventId: number;
-            ev: any;
-            jpStartAtMs: number;
-            jpEndAtMs: number;
-        }> = [];
-
-        for (const [idKey, ev] of Object.entries(rawEvents)) {
-            const eventId = Number(idKey);
-            if (!Number.isSafeInteger(eventId) || eventId >= 1000 || !ev) continue;
-            if (parseTimestampOrNull(ev.startAt?.[server]) != null) continue;
-
-            const jpStartAtMs = parseTimestampOrNull(ev.startAt?.[Server.jp]);
-            const jpEndAtMs = parseTimestampOrNull(ev.endAt?.[Server.jp]);
-            if (jpStartAtMs == null || jpEndAtMs == null || jpEndAtMs < jpStartAtMs) continue;
-
-            if (
-                jpStartAtMs > anchorEvent.jpStartAtMs ||
-                (jpStartAtMs === anchorEvent.jpStartAtMs && eventId > anchorEvent.eventId)
-            ) {
-                candidates.push({ eventId, ev, jpStartAtMs, jpEndAtMs });
-            }
+            continue;
         }
 
-        candidates.sort((a, b) => a.jpStartAtMs - b.jpStartAtMs || a.eventId - b.eventId);
+        if (!baseEvent || eventId >= 1000) continue;
+        const jpStartAtMs = parseTimestampOrNull(ev.startAt?.[Server.jp]);
+        const jpEndAtMs = parseTimestampOrNull(ev.endAt?.[Server.jp]);
+        if (jpStartAtMs == null || jpEndAtMs == null || jpEndAtMs < jpStartAtMs) continue;
 
-        let prevServerEndDayUtc = getInclusiveEndDayUtc(anchorEvent.startAtMs, anchorEvent.endAtMs, server);
-        let prevJpEndDayUtc = getInclusiveEndDayUtc(anchorEvent.jpStartAtMs, anchorEvent.jpEndAtMs, Server.jp);
-        const serverOffsetMs = anchorEvent.startAtMs - toServerDayUtc(anchorEvent.startAtMs, server);
-        const endTimeOffsetMs = Math.max(0, (anchorEvent.endAtMs - toServerDayUtc(anchorEvent.endAtMs - 1, server)));
+        const predStartAtMs = GetProbablyTimeDifference(eventId, baseEvent, server);
+        if (!Number.isFinite(predStartAtMs)) continue;
 
-        for (const candidate of candidates) {
-            const jpStartDayUtc = toServerDayUtc(candidate.jpStartAtMs, Server.jp);
-            const jpEndDayUtc = getInclusiveEndDayUtc(candidate.jpStartAtMs, candidate.jpEndAtMs, Server.jp);
-            const jpDurationDays = Math.max(1, Math.round((jpEndDayUtc - jpStartDayUtc) / DAY_MS) + 1);
+        const jpStartDayUtc = toServerDayUtc(jpStartAtMs, Server.jp);
+        const jpEndDayUtc = getInclusiveEndDayUtc(jpStartAtMs, jpEndAtMs, Server.jp);
+        const jpDurationDays = Math.max(1, Math.round((jpEndDayUtc - jpStartDayUtc) / DAY_MS) + 1);
 
-            const rawGap = Math.round((jpStartDayUtc - prevJpEndDayUtc) / DAY_MS) - 1;
-            const emptyGapDays = rawGap >= 1 && rawGap <= 5 ? rawGap : 1;
+        const predStartDayUtc = toServerDayUtc(predStartAtMs, server);
+        const predEndDayUtc = predStartDayUtc + (jpDurationDays - 1) * DAY_MS;
 
-            const predStartDayUtc = prevServerEndDayUtc + (emptyGapDays + 1) * DAY_MS;
-            const predEndDayUtc = predStartDayUtc + (jpDurationDays - 1) * DAY_MS;
-
-            if (predStartDayUtc > gridEndUtc) {
-                break;
-            }
-
-            predictedEvents.push({
-                eventId: candidate.eventId,
-                eventType: candidate.ev.eventType ?? 'story',
-                eventName: Array.isArray(candidate.ev.eventName) ? candidate.ev.eventName : [],
-                attributes: Array.isArray(candidate.ev.attributes) ? candidate.ev.attributes : [],
-                characters: Array.isArray(candidate.ev.characters) ? candidate.ev.characters : [],
-                startAtMs: predStartDayUtc + serverOffsetMs,
-                endAtMs: predEndDayUtc + endTimeOffsetMs,
-                startDayUtc: predStartDayUtc,
-                endDayUtc: predEndDayUtc,
-                durationDays: jpDurationDays,
-                isPredicted: true,
-            });
-
-            prevServerEndDayUtc = predEndDayUtc;
-            prevJpEndDayUtc = jpEndDayUtc;
-        }
+        predictedEvents.push({
+            eventId,
+            eventType: ev.eventType ?? 'story',
+            eventName: Array.isArray(ev.eventName) ? ev.eventName : [],
+            attributes: Array.isArray(ev.attributes) ? ev.attributes : [],
+            characters: Array.isArray(ev.characters) ? ev.characters : [],
+            startAtMs: predStartAtMs,
+            endAtMs: predStartAtMs + (jpEndAtMs - jpStartAtMs),
+            startDayUtc: predStartDayUtc,
+            endDayUtc: predEndDayUtc,
+            durationDays: jpDurationDays,
+            isPredicted: true,
+        });
     }
 
     return [...officialEvents, ...predictedEvents]
         .filter((item) => item.endDayUtc >= gridStartUtc && item.startDayUtc <= gridEndUtc)
         .sort((a, b) => a.startDayUtc - b.startDayUtc || (a.isPredicted ? 1 : 0) - (b.isPredicted ? 1 : 0) || a.eventId - b.eventId);
+}
+
+export type ResolveCalendarEventMonthResult =
+    | { ok: true; year: number; month: number; eventId: number; isPredicted: boolean }
+    | { ok: false; error: string };
+
+function getLocalizedEventName(eventName: Array<string | null> | undefined, server: Server): string {
+    if (!Array.isArray(eventName)) return '';
+    const priorityOrder: Server[] = [server, Server.cn, Server.jp, Server.tw, Server.en, Server.kr].filter(
+        (item, index, arr) => arr.indexOf(item) === index,
+    );
+    const idx = getServerByPriority(eventName.map((name) => name || null), priorityOrder);
+    return (eventName[idx] ?? '').trim();
+}
+
+/**
+ * Resolve the calendar year/month for an eventId by its official start time on `server`,
+ * falling back to its predicted start date via GetProbablyTimeDifference when available.
+ */
+export function resolveCalendarMonthByEventId(
+    eventId: number,
+    server: Server = Server.cn,
+): ResolveCalendarEventMonthResult {
+    if (!Number.isSafeInteger(eventId) || eventId <= 0) {
+        return { ok: false, error: '错误: 活动不存在' };
+    }
+
+    const rawEvents = (mainAPI['events'] ?? {}) as Record<string, any>;
+    const ev = rawEvents[String(eventId)];
+    if (!ev) {
+        return { ok: false, error: '错误: 活动不存在' };
+    }
+
+    const startAtMs = parseTimestampOrNull(ev.startAt?.[server]);
+    if (startAtMs != null) {
+        const d = getDateByServerTimezone(startAtMs, server);
+        const year = d.getUTCFullYear();
+        const month = d.getUTCMonth() + 1;
+        if (isValidYearMonth(year, month)) {
+            return { ok: true, year, month, eventId, isPredicted: false };
+        }
+    }
+
+    const baseEvent = getCalendarPredictionBaseEvent(rawEvents, server);
+    if (baseEvent) {
+        const predStartAtMs = GetProbablyTimeDifference(eventId, baseEvent, server);
+        if (Number.isFinite(predStartAtMs)) {
+            const d = getDateByServerTimezone(predStartAtMs, server);
+            const year = d.getUTCFullYear();
+            const month = d.getUTCMonth() + 1;
+            if (isValidYearMonth(year, month)) {
+                return { ok: true, year, month, eventId, isPredicted: true };
+            }
+        }
+    }
+
+    const name = getLocalizedEventName(ev.eventName, server);
+    const nameSuffix = name ? `（${name}）` : '';
+    const serverName = serverNameFullList[server] ?? Server[server];
+    return {
+        ok: false,
+        error: `错误: 活动 ${eventId}${nameSuffix} 在${serverName}没有时间信息`,
+    };
+}
+
+/**
+ * Resolve an event ID or keyword/title query into its calendar month on `server`.
+ */
+export function resolveCalendarMonthByEventQuery(
+    query: string,
+    server: Server = Server.cn,
+): ResolveCalendarEventMonthResult {
+    const raw = String(query ?? '').trim();
+    if (!raw) {
+        return { ok: false, error: '错误: 活动不存在' };
+    }
+
+    const directIdMatch = /^(?:#|ev?)?(\d+)$/i.exec(raw);
+    if (directIdMatch) {
+        return resolveCalendarMonthByEventId(Number(directIdMatch[1]), server);
+    }
+
+    const rawEvents = (mainAPI['events'] ?? {}) as Record<string, any>;
+    const matches = fuzzySearch(raw, 'event');
+    if (Object.keys(matches).length === 0) {
+        return { ok: false, error: '错误: 活动不存在' };
+    }
+
+    const matchesName = createFullNameMatcher(matches._all?.flatMap((term) =>
+        typeof term === 'string' ? [term, term.trimStart().replace(/^(?:查活动\s+)+/, '')] : [],
+    ));
+
+    const matchedEvents: Array<{ eventId: number; eventName: Array<string | null> }> = [];
+    const fullMatches: Array<{ eventId: number; eventName: Array<string | null> }> = [];
+
+    for (const [idKey, ev] of Object.entries(rawEvents)) {
+        const eventId = Number(idKey);
+        if (!Number.isSafeInteger(eventId) || !ev) continue;
+
+        const target: Record<string, any> =
+            Array.isArray(ev.attributes) && Array.isArray(ev.characters)
+                ? new Event(eventId)
+                : {
+                    eventId,
+                    eventType: ev.eventType ?? 'story',
+                    eventName: Array.isArray(ev.eventName) ? ev.eventName : [],
+                    nickname: Array.isArray(ev.nickname) ? ev.nickname : [],
+                    characterId: [],
+                    attribute: [],
+                    bandId: [],
+                };
+
+        const isFullMatch = matchesName(target.eventName, target.nickname);
+        if (!isFullMatch && fullMatches.length > 0) continue;
+
+        const isMatch = isFullMatch || match(matches, target, ['eventId']);
+        if (isMatch) {
+            (isFullMatch ? fullMatches : matchedEvents).push({
+                eventId,
+                eventName: Array.isArray(ev.eventName) ? ev.eventName : [],
+            });
+        }
+    }
+
+    const resolvedList = fullMatches.length > 0 ? fullMatches : matchedEvents;
+    if (resolvedList.length === 0) {
+        return { ok: false, error: '错误: 活动不存在' };
+    }
+
+    if (resolvedList.length === 1) {
+        return resolveCalendarMonthByEventId(resolvedList[0].eventId, server);
+    }
+
+    const sorted = [...resolvedList].sort((a, b) => b.eventId - a.eventId);
+    const preview = sorted
+        .slice(0, 5)
+        .map((item) => {
+            const name = getLocalizedEventName(item.eventName, server);
+            return `• ID:${item.eventId}${name ? ` ${name}` : ''}`;
+        })
+        .join('\n');
+
+    return {
+        ok: false,
+        error: `错误: 匹配到多个活动（共 ${sorted.length} 个），请使用活动 ID 或更精确的名称查询：\n${preview}`,
+    };
 }
 
 /**
@@ -468,20 +609,64 @@ export function buildWeekEventSegments(events: CalendarEventItem[], gridStartUtc
     return rows;
 }
 
+const ULTRA_HIGH_DIFFICULTY_TITLE_RE = /超高[難难][易]?度|\[New SPECIAL Difficulty\]/i;
+const ULTRA_HIGH_DIFFICULTY_MAX_LEVEL = 30;
+
+/**
+ * Identify ultra-high-difficulty charts/specials (e.g. `[超高難易度 SPECIAL]` or playLevel > 30)
+ * so they are excluded from predicted song schedules.
+ */
+export function isUltraHighDifficultySong(rawSong: any): boolean {
+    if (!rawSong) return false;
+
+    if (Array.isArray(rawSong.musicTitle)) {
+        for (const title of rawSong.musicTitle) {
+            if (typeof title === 'string' && ULTRA_HIGH_DIFFICULTY_TITLE_RE.test(title)) {
+                return true;
+            }
+        }
+    }
+
+    if (rawSong.difficulty && typeof rawSong.difficulty === 'object') {
+        for (const diff of Object.values(rawSong.difficulty as Record<string, any>)) {
+            const level = Number(diff?.playLevel ?? 0);
+            if (Number.isFinite(level) && level > ULTRA_HIGH_DIFFICULTY_MAX_LEVEL) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 export function collectCalendarSongs(
     gridStartUtc: number,
     gridEndUtc: number,
     server: Server,
+    events: CalendarEventItem[] = [],
 ): Map<number, CalendarSongItem[]> {
     const rawSongs = (mainAPI['songs'] ?? {}) as Record<string, any>;
     const songsByDayUtc = new Map<number, CalendarSongItem[]>();
+    const predictedEvents = canEstimateEventStart(server) ? events.filter((ev) => ev.isPredicted) : [];
+    const jpSongsByJpDayUtc = new Map<number, Array<{ songId: number; rawSong: any; jpPublishedAtMs: number }>>();
 
     for (const [idKey, rawSong] of Object.entries(rawSongs)) {
         const songId = Number(idKey);
         if (!Number.isSafeInteger(songId) || !rawSong) continue;
 
         const publishedAtMs = parseTimestampOrNull(rawSong.publishedAt?.[server]);
-        if (publishedAtMs == null || publishedAtMs <= 0) continue;
+        if (publishedAtMs == null || publishedAtMs <= 0) {
+            if (predictedEvents.length > 0 && !isUltraHighDifficultySong(rawSong)) {
+                const jpPublishedAtMs = parseTimestampOrNull(rawSong.publishedAt?.[Server.jp]);
+                if (jpPublishedAtMs != null && jpPublishedAtMs > 0) {
+                    const jpDayUtc = toServerDayUtc(jpPublishedAtMs, Server.jp);
+                    const bucket = jpSongsByJpDayUtc.get(jpDayUtc) ?? [];
+                    bucket.push({ songId, rawSong, jpPublishedAtMs });
+                    jpSongsByJpDayUtc.set(jpDayUtc, bucket);
+                }
+            }
+            continue;
+        }
 
         const dayUtcMs = toServerDayUtc(publishedAtMs, server);
         if (dayUtcMs < gridStartUtc || dayUtcMs > gridEndUtc) continue;
@@ -497,8 +682,72 @@ export function collectCalendarSongs(
         songsByDayUtc.set(dayUtcMs, list);
     }
 
+    if (predictedEvents.length > 0 && jpSongsByJpDayUtc.size > 0) {
+        for (const bucket of jpSongsByJpDayUtc.values()) {
+            bucket.sort((a, b) => a.jpPublishedAtMs - b.jpPublishedAtMs || a.songId - b.songId);
+        }
+
+        const rawEvents = (mainAPI['events'] ?? {}) as Record<string, any>;
+        const predictedSongIds = new Set<number>();
+
+        const appendPredictedSongsForDay = (jpDayUtc: number, targetDayUtc: number, targetPublishedAtMs: number) => {
+            if (targetDayUtc < gridStartUtc || targetDayUtc > gridEndUtc) return;
+            const candidates = jpSongsByJpDayUtc.get(jpDayUtc);
+            if (!candidates?.length) return;
+
+            const list = songsByDayUtc.get(targetDayUtc) ?? [];
+            for (const { songId, rawSong } of candidates) {
+                if (predictedSongIds.has(songId) || list.some((item) => item.songId === songId)) continue;
+                predictedSongIds.add(songId);
+                list.push({
+                    songId,
+                    musicTitle: Array.isArray(rawSong.musicTitle) ? rawSong.musicTitle : [],
+                    bandId: Number(rawSong.bandId ?? 0),
+                    publishedAtMs: targetPublishedAtMs,
+                    dayUtcMs: targetDayUtc,
+                    isPredicted: true,
+                });
+            }
+            if (list.length > 0) {
+                songsByDayUtc.set(targetDayUtc, list);
+            }
+        };
+
+        for (const ev of predictedEvents) {
+            const rawEv = rawEvents[String(ev.eventId)];
+            const jpStartAtMs = parseTimestampOrNull(rawEv?.startAt?.[Server.jp]);
+            const jpEndAtMs = parseTimestampOrNull(rawEv?.endAt?.[Server.jp]);
+            if (jpStartAtMs == null || jpEndAtMs == null || jpEndAtMs < jpStartAtMs) continue;
+
+            const jpStartDayUtc = toServerDayUtc(jpStartAtMs, Server.jp);
+            const jpEndDayUtc = getInclusiveEndDayUtc(jpStartAtMs, jpEndAtMs, Server.jp);
+            const jpDurationDays = Math.max(1, Math.round((jpEndDayUtc - jpStartDayUtc) / DAY_MS) + 1);
+            const maxIntermediateDayUtc = Math.max(ev.startDayUtc, ev.endDayUtc - DAY_MS);
+
+            // Pin Day 1 songs to predicted event's first day
+            appendPredictedSongsForDay(jpStartDayUtc, ev.startDayUtc, ev.startAtMs);
+
+            // Map intermediate days (Day 2 through second-to-last day) sequentially without overflowing into Last Day
+            for (let offset = 1; offset < jpDurationDays - 1; offset++) {
+                const jpDayUtc = jpStartDayUtc + offset * DAY_MS;
+                const targetDayUtc = Math.min(ev.startDayUtc + offset * DAY_MS, maxIntermediateDayUtc);
+                appendPredictedSongsForDay(jpDayUtc, targetDayUtc, ev.startAtMs + offset * DAY_MS);
+            }
+
+            // Pin Last Day songs to predicted event's last day
+            if (jpEndDayUtc !== jpStartDayUtc) {
+                appendPredictedSongsForDay(jpEndDayUtc, ev.endDayUtc, ev.endAtMs);
+            }
+        }
+    }
+
     for (const list of songsByDayUtc.values()) {
-        list.sort((a, b) => a.publishedAtMs - b.publishedAtMs || a.songId - b.songId);
+        list.sort(
+            (a, b) =>
+                (a.isPredicted ? 1 : 0) - (b.isPredicted ? 1 : 0) ||
+                a.publishedAtMs - b.publishedAtMs ||
+                a.songId - b.songId,
+        );
     }
 
     return songsByDayUtc;
@@ -582,6 +831,244 @@ export function resolveEventSingleBandIconId(
     return info.type === 'icon' ? info.iconBandId : null;
 }
 
+const CARD_TYPE_SORT_PRIORITY: Record<string, number> = {
+    dreamfes: 6,
+    kirafes: 5,
+    birthday: 4,
+    limited: 3,
+    special: 2,
+    campaign: 2,
+    permanent: 1,
+};
+
+/**
+ * Collect newly released 4★ and 5★ cards whose release date on the target server falls inside [gridStartUtc, gridEndUtc],
+ * plus predicted event Day-1 JP 4★/5★ cards that do not yet exist on `server`.
+ */
+export function collectCalendarCards(
+    gridStartUtc: number,
+    gridEndUtc: number,
+    server: Server,
+    events: CalendarEventItem[] = [],
+): Map<number, CalendarCardItem[]> {
+    const rawCards = (mainAPI['cards'] ?? {}) as Record<string, any>;
+    const cardsByDayUtc = new Map<number, CalendarCardItem[]>();
+    const predictedEvents = canEstimateEventStart(server) ? events.filter((ev) => ev.isPredicted) : [];
+    const jpCardsByJpDayUtc = new Map<number, Array<{ cardId: number; rawCard: any; jpReleasedAtMs: number }>>();
+
+    const buildCardItem = (
+        cardId: number,
+        rawCard: any,
+        releasedAtMs: number,
+        dayUtcMs: number,
+        isPredicted: boolean,
+    ): CalendarCardItem => {
+        const characterId = Number(rawCard.characterId ?? 0);
+        const bandId = Number(mainAPI['characters']?.[String(characterId)]?.bandId ?? 0);
+        return {
+            cardId,
+            characterId,
+            bandId,
+            rarity: Number(rawCard.rarity ?? 0),
+            attribute: rawCard.attribute ?? 'pure',
+            type: rawCard.type ?? 'permanent',
+            releasedAtMs,
+            dayUtcMs,
+            ...(isPredicted ? { isPredicted: true } : {}),
+        };
+    };
+
+    for (const [idKey, rawCard] of Object.entries(rawCards)) {
+        const cardId = Number(idKey);
+        if (!Number.isSafeInteger(cardId) || !rawCard) continue;
+
+        const rarity = Number(rawCard.rarity ?? 0);
+        if (rarity !== 4 && rarity !== 5) continue;
+
+        const releasedAtMs = parseTimestampOrNull(rawCard.releasedAt?.[server]);
+        if (releasedAtMs == null || releasedAtMs <= 0) {
+            if (predictedEvents.length > 0 && rawCard.type !== 'birthday') {
+                const jpReleasedAtMs = parseTimestampOrNull(rawCard.releasedAt?.[Server.jp]);
+                if (jpReleasedAtMs != null && jpReleasedAtMs > 0) {
+                    const jpDayUtc = toServerDayUtc(jpReleasedAtMs, Server.jp);
+                    const bucket = jpCardsByJpDayUtc.get(jpDayUtc) ?? [];
+                    bucket.push({ cardId, rawCard, jpReleasedAtMs });
+                    jpCardsByJpDayUtc.set(jpDayUtc, bucket);
+                }
+            }
+            continue;
+        }
+
+        const dayUtcMs = toServerDayUtc(releasedAtMs, server);
+        if (dayUtcMs < gridStartUtc || dayUtcMs > gridEndUtc) continue;
+
+        const list = cardsByDayUtc.get(dayUtcMs) ?? [];
+        list.push(buildCardItem(cardId, rawCard, releasedAtMs, dayUtcMs, false));
+        cardsByDayUtc.set(dayUtcMs, list);
+    }
+
+    if (predictedEvents.length > 0 && jpCardsByJpDayUtc.size > 0) {
+        const rawEvents = (mainAPI['events'] ?? {}) as Record<string, any>;
+        const predictedCardIds = new Set<number>();
+
+        for (const ev of predictedEvents) {
+            if (ev.startDayUtc < gridStartUtc || ev.startDayUtc > gridEndUtc) continue;
+            const rawEv = rawEvents[String(ev.eventId)];
+            const jpStartAtMs = parseTimestampOrNull(rawEv?.startAt?.[Server.jp]);
+            if (jpStartAtMs == null) continue;
+
+            const jpStartDayUtc = toServerDayUtc(jpStartAtMs, Server.jp);
+            const candidates = jpCardsByJpDayUtc.get(jpStartDayUtc);
+            if (!candidates?.length) continue;
+
+            const list = cardsByDayUtc.get(ev.startDayUtc) ?? [];
+            for (const { cardId, rawCard } of candidates) {
+                if (predictedCardIds.has(cardId) || list.some((item) => item.cardId === cardId)) continue;
+                predictedCardIds.add(cardId);
+                list.push(buildCardItem(cardId, rawCard, ev.startAtMs, ev.startDayUtc, true));
+            }
+            if (list.length > 0) {
+                cardsByDayUtc.set(ev.startDayUtc, list);
+            }
+        }
+    }
+
+    for (const list of cardsByDayUtc.values()) {
+        list.sort((a, b) => {
+            if (Boolean(a.isPredicted) !== Boolean(b.isPredicted)) return a.isPredicted ? 1 : -1;
+            if (b.rarity !== a.rarity) return b.rarity - a.rarity;
+            const pa = CARD_TYPE_SORT_PRIORITY[a.type] ?? 0;
+            const pb = CARD_TYPE_SORT_PRIORITY[b.type] ?? 0;
+            if (pb !== pa) return pb - pa;
+            return a.releasedAtMs - b.releasedAtMs || a.cardId - b.cardId;
+        });
+    }
+
+    return cardsByDayUtc;
+}
+
+function resolvePredictedEventForJpDay(
+    jpDayUtc: number,
+    server: Server,
+    includeEntireEventWindow: boolean,
+): { eventId: number; predStartAtMs: number; jpStartDayUtc: number; jpEndDayUtc: number } | null {
+    if (!canEstimateEventStart(server)) return null;
+    const rawEvents = (mainAPI['events'] ?? {}) as Record<string, any>;
+    const baseEvent = getCalendarPredictionBaseEvent(rawEvents, server);
+    if (!baseEvent) return null;
+
+    const candidateEventIds = Object.keys(rawEvents)
+        .map((idKey) => Number(idKey))
+        .filter((eventId) => Number.isSafeInteger(eventId) && eventId > 0 && eventId < 1000)
+        .sort((a, b) => a - b);
+
+    for (const eventId of candidateEventIds) {
+        const rawEv = rawEvents[String(eventId)];
+        if (!rawEv) continue;
+        // Only predict for events that have not started/scheduled on `server`
+        if (parseTimestampOrNull(rawEv.startAt?.[server]) != null) continue;
+
+        const jpStartAtMs = parseTimestampOrNull(rawEv.startAt?.[Server.jp]);
+        const jpEndAtMs = parseTimestampOrNull(rawEv.endAt?.[Server.jp]);
+        if (jpStartAtMs == null || jpEndAtMs == null || jpEndAtMs < jpStartAtMs) continue;
+
+        const jpStartDayUtc = toServerDayUtc(jpStartAtMs, Server.jp);
+        const jpEndDayUtc = getInclusiveEndDayUtc(jpStartAtMs, jpEndAtMs, Server.jp);
+        const matches = includeEntireEventWindow
+            ? jpDayUtc >= jpStartDayUtc && jpDayUtc <= jpEndDayUtc
+            : jpDayUtc === jpStartDayUtc;
+        if (!matches) continue;
+
+        const predStartAtMs = GetProbablyTimeDifference(eventId, baseEvent, server);
+        if (!Number.isFinite(predStartAtMs)) continue;
+
+        return { eventId, predStartAtMs, jpStartDayUtc, jpEndDayUtc };
+    }
+
+    return null;
+}
+
+function collectPredictedServerArray(
+    servers: Server[],
+    resolver: (server: Server) => number | null,
+): Array<number | null> {
+    const result: Array<number | null> = [null, null, null, null, null];
+    for (const server of servers) {
+        if (server >= 0 && server < result.length) {
+            result[server] = resolver(server);
+        }
+    }
+    return result;
+}
+
+/**
+ * Predict the release timestamp of a single card on `server` using the matching unstarted JP event's Day 1,
+ * or null if already released / birthday / outside JP event prediction.
+ */
+export function predictCardReleaseTimestamp(cardId: number, server: Server): number | null {
+    if (!canEstimateEventStart(server)) return null;
+    const rawCard = mainAPI['cards']?.[String(cardId)];
+    if (!rawCard || rawCard.type === 'birthday') return null;
+
+    const existingMs = parseTimestampOrNull(rawCard.releasedAt?.[server]);
+    if (existingMs != null && existingMs > 0) return null;
+
+    const jpReleasedAtMs = parseTimestampOrNull(rawCard.releasedAt?.[Server.jp]);
+    if (jpReleasedAtMs == null || jpReleasedAtMs <= 0) return null;
+
+    const jpDayUtc = toServerDayUtc(jpReleasedAtMs, Server.jp);
+    const matched = resolvePredictedEventForJpDay(jpDayUtc, server, false);
+    return matched ? matched.predStartAtMs : null;
+}
+
+/**
+ * Predict the release timestamp of a single song on `server` using its matching unstarted JP event schedule,
+ * excluding ultra-high-difficulty songs and pinning Day 1 / intermediate days / Last Day consistently with the Event Calendar.
+ */
+export function predictSongReleaseTimestamp(songId: number, server: Server): number | null {
+    if (!canEstimateEventStart(server)) return null;
+    const rawSong = mainAPI['songs']?.[String(songId)];
+    if (!rawSong || isUltraHighDifficultySong(rawSong)) return null;
+
+    const existingMs = parseTimestampOrNull(rawSong.publishedAt?.[server]);
+    if (existingMs != null && existingMs > 0) return null;
+
+    const jpPublishedAtMs = parseTimestampOrNull(rawSong.publishedAt?.[Server.jp]);
+    if (jpPublishedAtMs == null || jpPublishedAtMs <= 0) return null;
+
+    const jpDayUtc = toServerDayUtc(jpPublishedAtMs, Server.jp);
+    const matched = resolvePredictedEventForJpDay(jpDayUtc, server, true);
+    if (!matched) return null;
+
+    const { predStartAtMs, jpStartDayUtc, jpEndDayUtc } = matched;
+    const jpDurationDays = Math.max(1, Math.round((jpEndDayUtc - jpStartDayUtc) / DAY_MS) + 1);
+    if (jpDayUtc === jpStartDayUtc) return predStartAtMs;
+    if (jpDayUtc === jpEndDayUtc) return predStartAtMs + (jpDurationDays - 1) * DAY_MS;
+
+    const offset = Math.round((jpDayUtc - jpStartDayUtc) / DAY_MS);
+    return predStartAtMs + offset * DAY_MS;
+}
+
+/**
+ * Build a server-indexed array of predicted release timestamps for a card across `servers`.
+ */
+export function getPredictedCardReleaseTimes(
+    cardId: number,
+    servers: Server[] = [Server.jp, Server.en, Server.tw, Server.cn, Server.kr],
+): Array<number | null> {
+    return collectPredictedServerArray(servers, (server) => predictCardReleaseTimestamp(cardId, server));
+}
+
+/**
+ * Build a server-indexed array of predicted release timestamps for a song across `servers`.
+ */
+export function getPredictedSongReleaseTimes(
+    songId: number,
+    servers: Server[] = [Server.jp, Server.en, Server.tw, Server.cn, Server.kr],
+): Array<number | null> {
+    return collectPredictedServerArray(servers, (server) => predictSongReleaseTimestamp(songId, server));
+}
+
 export async function buildCalendarMonthData(
     year: number,
     month: number,
@@ -593,8 +1080,9 @@ export async function buildCalendarMonthData(
     const events = collectCalendarEvents(gridStartUtc, gridEndUtc, server);
     assignDistinctEventColors(events);
     const weekSegments = buildWeekEventSegments(events, gridStartUtc);
-    const songsByDayUtc = collectCalendarSongs(gridStartUtc, gridEndUtc, server);
+    const songsByDayUtc = collectCalendarSongs(gridStartUtc, gridEndUtc, server, events);
     const birthdaysByDayUtc = await collectCalendarBirthdays(cells, birthdayProvider);
+    const cardsByDayUtc = collectCalendarCards(gridStartUtc, gridEndUtc, server, events);
 
     return {
         server,
@@ -607,5 +1095,6 @@ export async function buildCalendarMonthData(
         weekSegments,
         songsByDayUtc,
         birthdaysByDayUtc,
+        cardsByDayUtc,
     };
 }

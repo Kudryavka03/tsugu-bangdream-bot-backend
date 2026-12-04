@@ -9,7 +9,7 @@
 | 官网元素 | 原项目表现 | 公共层实现 |
 | --- | --- | --- |
 | 主色 `#ff3b72 → #ff79a9` | 标题底图、灰色标签和零散硬编码颜色 | `image/theme.ts` 统一颜色与渐变 |
-| 整页大标题 | 固定 `title.png` 位图 | 按用户反馈恢复原粉白胶囊位图，保留真实尺寸和 110px 逻辑高度 |
+| 整页大标题 | 固定 `title.png` 位图 | 默认 `drawTitle` 恢复原粉白胶囊位图（110px 逻辑高度）；`Event List` 与 `Schedule` 保留 `drawScheduleTitle`（方案 C：`Montserrat-ExtraBoldItalic.ttf` 渐变主标 + 闪电星标 SVG + 白底圆角副标题徽章，112px 逻辑高度） |
 | `.sub-Section` 20px 圆角白卡片 | 35px 圆角及独立标题页签 | 连成一体的白色卡片和整宽渐变标题带 |
 | 标题右下点阵 | 无统一装饰 | 直接使用官网 `bg_dot_right-end.png`，右下对齐、125px 宽、保留素材透明度 |
 | `.sub-Nav` 胶囊外形 | 深灰实心标签 | 按用户反馈保留实心胶囊，恢复原 `#5b5b5b` 灰底白字 |
@@ -25,7 +25,7 @@
 
 公共背景函数及 `outputFinalCanv` / `outputFinalBuffer` 接受 `backgroundStyle: 'guide' | 'legacy'`。原版模式保留 `bg_object_big.png`、`#fef3ef` 暖底和原有纹理比例；长图仍采用只装饰顶部的轻量模式。两版比较图生成于 `cache/guide-style-validation/revision-*`。用户看图后选择右侧的项目原背景，默认入口已设为 `legacy`；官网背景可通过显式传入 `guide` 使用。
 
-同时检查了 [BanG Dream! 游戏页](https://bang-dream.com/game/)：其大标题为大号斜体渐变英文、小号副标题及右侧笔画与星形装饰。按用户允许保留原风格的意见，整页大标题恢复项目原先的粉色胶囊叠白色底带；不再使用上一版左上灰色小字和下方粉色大字的方案。长标题仍在原位图槽内单行缩放。
+同时检查了 [BanG Dream! 游戏页](https://bang-dream.com/game/) 与 [Schedule 页](https://bang-dream.com/schedule/)：常规视图整页大标题 `drawTitle` 恢复项目原先的粉色胶囊叠白色底带（`title.png`）；仅 `Event List` 与 `Schedule` 通过 `drawScheduleTitle` 保留融合方案 C——上方为开放式 `Montserrat-ExtraBoldItalic.ttf`（`58px`、`0.04em` 字距）粉红渐变主标题（`#f31864 → #ff9bbe`）配右侧 `#fd8db4` 闪电星标 `!` 装饰与柔白外发光，下方为 `34px` 高白底圆角胶囊徽章（含 `#ff4d84` 小星标与 `20px`、`0.06em` 字距 `#f56496` 中文副标题，保持 `112px` 逻辑高度）。长标题仍在限定宽度内单行缩放，开启 `allowSubtitleOverflow` 时允许副标题向右延展而不裁切。
 
 GUIDE `.sub-Section_Heading` 右侧背景是原始 `bg_dot_right-end.png`，并非整页 `.sw-Heading_Icon` 的星形。按反馈移除误加的白星及手画圆点，直接采用官网淡白多边形点阵：原图 176×110，显示 125×78.125，右下对齐且不平铺，保留原 alpha。固定 70px 标题槽裁掉超出的顶部，侧标题将同一装饰随文字旋转。
 

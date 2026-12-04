@@ -183,7 +183,8 @@ async function renderSongList(tempSongList: Song[], displayedServerList: Server[
     var buffer = await outputFinalBuffer({
         imageList: all,
         useEasyBG: true,
-        compress: compress
+        compress: compress,
+        highClarity: true,
     })
     //return {{buffer},transferList: [buffer.buffer]}
     //console.log(Date.now())

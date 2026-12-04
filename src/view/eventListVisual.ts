@@ -1,9 +1,10 @@
 import { Canvas, Image } from 'skia-canvas';
+import { drawCrispImage } from '@/image/resample';
 import { drawText } from '@/image/text';
 
 /** Keep the complete ID, type and localized name on one line at normal size. */
-export function drawEventListHeading(text: string, textSize = 25 * 3 / 4): Canvas {
-    return drawText({ text: text.replace(/[\r\n]+/g, ' '), textSize, maxWidth: 500, forceSingleLine: true });
+export function drawEventListHeading(text: string, textSize = 25 * 3 / 4, maxWidth = 500): Canvas {
+    return drawText({ text: text.replace(/[\r\n]+/g, ' '), textSize, maxWidth, forceSingleLine: true });
 }
 
 /** Append stamps directly to the card row, using the same thumbnail footprint. */
@@ -26,7 +27,7 @@ export function appendEventListRewardStamps(cards: Canvas, stamps: (Canvas | Ima
         const scale = thumbnailSize / Math.max(stamp.width, stamp.height);
         const width = stamp.width * scale, height = stamp.height * scale;
         const x = cards.width + spacing + index * (thumbnailSize + spacing);
-        ctx.drawImage(stamp,
+        drawCrispImage(ctx, stamp,
             x + (thumbnailSize - width) / 2,
             thumbnailTop + (thumbnailSize - height) / 2,
             width, height,

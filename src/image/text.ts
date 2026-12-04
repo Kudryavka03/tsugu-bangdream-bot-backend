@@ -3,7 +3,9 @@ import { assetsRootPath } from '@/config';
 import { GUIDE_THEME } from '@/image/theme';
 FontLibrary.use("old", [`${assetsRootPath}/Fonts/old.ttf`])
 FontLibrary.use("FangZhengHeiTi", [`${assetsRootPath}/Fonts/FangZhengHeiTi_GBK.ttf`])
+FontLibrary.use("Montserrat", [`${assetsRootPath}/Fonts/Montserrat-ExtraBoldItalic.ttf`])
 import * as path from 'path';
+import { drawCrispImage } from './resample';
 import { getFontCanvasCtxFromPool } from './utils';
 import { logger } from '@/logger';
 import { LRUCache, LRUCacheAny, LRUCacheNumber } from '@/LRUCache';
@@ -324,7 +326,7 @@ export function drawTextWithImages({
                 //等比例缩放图片，至高度与textSize相同
                 let tempImage = wrappedText[i][n] as Canvas | Image
                 let tempWidth = textSize * tempImage.width / tempImage.height//等比例缩放到高度与字体大小相同后，图片宽度
-                ctx.drawImage(tempImage, tempX, y - (textSize / 3) - (textSize / 2), tempWidth, textSize)
+                drawCrispImage(ctx, tempImage, tempX, y - (textSize / 3) - (textSize / 2), tempWidth, textSize)
                 tempX += tempWidth
             }
             if (tempX != 0) {

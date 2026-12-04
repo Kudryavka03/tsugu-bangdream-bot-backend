@@ -9,7 +9,7 @@ import { globalDefaultServer, Bestdoriurl } from '@/config';
 import { readJSONFromBuffer, stringToNumberArray } from '@/types/utils'
 import { logger } from '@/logger';
 import { Card } from './Card';
-import { GetProbablyTimeDifference, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
+import { GetProbablyTimeDifference, canEstimateEventStart, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
 import { LRUCache } from '@/LRUCache'
 import { assetErrorImageBuffer } from '@/image/utils';
 import { arraysEqual } from '@/api/utils';
@@ -695,8 +695,8 @@ function getEventTimeWindowByServer(event: Event, server: Server, presentEvent: 
         return { startAt, endAt };
     }
 
-    // 仅对国服未来活动使用预测时间窗口
-    if (server != Server.cn || !presentEvent || event.eventId <= presentEvent.eventId) {
+    // 对国服/国际服/台服未来活动使用预测时间窗口
+    if (!canEstimateEventStart(server) || !presentEvent || event.eventId <= presentEvent.eventId) {
         return null;
     }
 
@@ -706,7 +706,7 @@ function getEventTimeWindowByServer(event: Event, server: Server, presentEvent: 
         return null;
     }
 
-    const forecastStartAt = GetProbablyTimeDifference(event.eventId, presentEvent);
+    const forecastStartAt = GetProbablyTimeDifference(event.eventId, presentEvent, server);
     if (!Number.isFinite(forecastStartAt)) {
         return null;
     }
@@ -866,26 +866,21 @@ function getLastestEventId(server: Server){
 }
 //根据服务器，将活动列表排序
 export function sortEventList(tempEventList: Event[], displayedServerList: Server[] = globalDefaultServer) {
-    let presentEventCN = getPresentEvent(Server.cn)
+    const primaryServer = displayedServerList[0];
+    const primaryPresentEvent = canEstimateEventStart(primaryServer) ? getPresentEvent(primaryServer) : null;
     tempEventList.sort((a, b) => {
         for (var i = 0; i < displayedServerList.length; i++) {
             var server = displayedServerList[i]
             if (a.startAt[server] == null || b.startAt[server] == null) {
-                if (displayedServerList[0] == Server.cn){
+                if (i === 0 && primaryPresentEvent != null) {
                     // 再尝试通过预估时间排序
-                    let prvEvent = null
-                    let nxtEvent = null
-                    if (a.startAt[server] == null){
-                        prvEvent = GetProbablyTimeDifference(a.eventId,presentEventCN)
-                    }else{
-                        prvEvent = a.startAt[server]
-                    }
-                    if (b.startAt[server] == null){
-                        nxtEvent = GetProbablyTimeDifference(b.eventId,presentEventCN)
-                    }else{
-                        nxtEvent = b.startAt[server]
-                    }
-                    if (prvEvent != null || nxtEvent != null){
+                    let prvEvent = a.startAt[server] == null
+                        ? GetProbablyTimeDifference(a.eventId, primaryPresentEvent, server)
+                        : a.startAt[server];
+                    let nxtEvent = b.startAt[server] == null
+                        ? GetProbablyTimeDifference(b.eventId, primaryPresentEvent, server)
+                        : b.startAt[server];
+                    if (Number.isFinite(prvEvent) && Number.isFinite(nxtEvent) && prvEvent != nxtEvent) {
                         return prvEvent - nxtEvent
                     }
                 }
@@ -895,6 +890,7 @@ export function sortEventList(tempEventList: Event[], displayedServerList: Serve
                 return a.startAt[server] - b.startAt[server]
             }
         }
+        return 0
     })
 }
 

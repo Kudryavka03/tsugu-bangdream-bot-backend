@@ -5,13 +5,13 @@ import { Canvas } from 'skia-canvas'
 import { drawDatablockHorizontal } from '@/components/dataBlock';
 import { line } from '@/components/list';
 import { stackImage, stackImageHorizontal, resizeImage } from '@/components/utils'
-import { drawTitle } from '@/components/title';
+import { drawScheduleTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
 import { Server, getIcon, getServerByName, getServerByPriority } from '@/types/Server'
 import { Event, getPresentEvent, sortEventList } from '@/types/Event';
 import type { SongMetaSkill } from '@/types/Song';
 import { drawCardListInList } from '@/components/list/cardIconList';
-import { GetProbablyTimeDifference, changeTimefomant } from '@/components/list/time';
+import { GetProbablyTimeDifference, canEstimateEventStart, changeTimefomant } from '@/components/list/time';
 import { drawTextWithImages, measureTextWithImagesHeight } from '@/image/text';
 import { drawEventDetail, getEventGachaAndCardList } from './eventDetail'
 import { drawDottedLine } from '@/image/dottedLine'
@@ -32,12 +32,15 @@ const eventSubConcurrency = Number.isFinite(configuredEventConcurrency) && confi
 const limitSub = pLimit(eventSubConcurrency);
 const limitMain = pLimit(7);
 const maxHeight = 7000
-const maxColumns = 7
-const eventTextSize = 25 * 3 / 4;
-const eventTextMaxWidth = 500;
-const eventBannerHeight = 100;
-const eventCardLineHeight = 110;
-// The 760px card row fits eight 180×210 card icons scaled to 99px tall, including spacing.
+const maxColumns = 5
+const eventTextSize = 26;
+const eventTextMaxWidth = 720;
+const eventBannerHeight = 140;
+const eventBannerGap = 24;
+const eventCardLineHeight = 156;
+const eventCardMaxWidth = 1140;
+const eventColumnMinWidth = 1160;
+// The 1100px card row fits eight 180×210 card icons scaled to ~140px tall, including spacing.
 const cardsPerRow = 8;
 import { parentPort, threadId,isMainThread  } from'worker_threads';
 import { loadImageOnce } from "@/components/card";
@@ -129,7 +132,7 @@ async function renderEventList(tempEventList: Event[], displayedServerList: Serv
 
     const heavyLoad = tempEventList.length >= 25 || !isMainThread;
     const limit = checkpoint || heavyLoad ? limitSub : limitMain;
-    const titleText = `查询  共${tempEventList.length}条结果`;
+    const countText = `共${tempEventList.length}条结果`;
     let eventResults: Canvas[];
     if (!planBeforeDrawing) {
         if (heavyLoad) logger('drawEventList', `Concurrent Level down to sync draw! Reason: tempEventList is too large,size is ${tempEventList.length}`);
@@ -137,13 +140,13 @@ async function renderEventList(tempEventList: Event[], displayedServerList: Serv
         eventResults = await Promise.all(tempEventList.map(event => limit(() => drawEventInList(event, displayedServerList, mainServer))));
     }
     if (checkpoint) await checkpoint();
-    const title = await drawTitle(titleText, '活动列表');
+    const title = await drawScheduleTitle('Event List', `活动列表 · ${countText}`);
     const tips = heavyLoad ? await drawTips({text:'[优先级降级] 查询数量过多，CiRCLE工作人员喘不过气啦！'}) : undefined;
     const eventListPageLimits = { rowGap: line.height, maxHeight, maxColumns };
     const layoutOptions = {
         ...eventListPageLimits,
         columnGap: 30,
-        minimumColumnWidth: line.width,
+        minimumColumnWidth: eventColumnMinWidth,
         outerWidth: 200,
         // drawDatablockHorizontal padding, output margin and component gaps.
         outerHeight: 100 + 80 + getLogicalHeight(title) + 34 * (tips ? 3 : 2) + (tips ? getLogicalHeight(tips) : 0),
@@ -153,7 +156,7 @@ async function renderEventList(tempEventList: Event[], displayedServerList: Serv
     if (!planBeforeDrawing) {
         const pages = planEventListLayout(eventResults, layoutOptions);
         for (const [index, page] of pages.entries()) {
-            const pageTitle = pages.length === 1 ? title : await drawTitle(titleText, `活动列表 ${index + 1}/${pages.length}`);
+            const pageTitle = pages.length === 1 ? title : await drawScheduleTitle('Event List', `活动列表 ${index + 1}/${pages.length} · ${countText}`);
             output.push(await encodeEventPage(eventResults, page, pageTitle, tips, compress));
             for (const column of page.columns) eventResults.fill(undefined, column.start, column.end);
         }
@@ -177,7 +180,7 @@ async function renderEventList(tempEventList: Event[], displayedServerList: Serv
                     const pageNumber = releaseAfterEncode ? `${index + 1}/${ranges.length}` : '';
                     const subPageNumber = pages.length > 1 ? `${subIndex + 1}/${pages.length}` : '';
                     const label = [pageNumber, subPageNumber].filter(Boolean).join(' · ');
-                    const pageTitle = label ? await drawTitle(titleText, `活动列表 ${label}`) : title;
+                    const pageTitle = label ? await drawScheduleTitle('Event List', `活动列表 ${label} · ${countText}`) : title;
                     try {
                         output.push(await encodeEventPage(pageRows, page, pageTitle, tips, compress, checkpoint, releaseRows));
                     } finally {
@@ -212,7 +215,7 @@ async function encodeEventPage(rows: Canvas[], page: EventListPage, title: Canva
         }
         body = await drawDatablockHorizontal({ list: images });
         if (checkpoint) await checkpoint();
-        return await outputFinalBuffer({ imageList: tips ? [title, body, tips] : [title, body], useEasyBG: true, compress, releaseCanvasAfterEncode: releaseAfterEncode });
+        return await outputFinalBuffer({ imageList: tips ? [title, body, tips] : [title, body], useEasyBG: true, compress, highClarity: true, releaseCanvasAfterEncode: releaseAfterEncode });
     } finally {
         if (releaseAfterEncode) {
             if (body) body.width = 1;
@@ -251,11 +254,18 @@ async function prepareEventListRow(event: Event, displayedServerList: Server[], 
     const nameServer = getServerByPriority(event.eventName.map(name => name || null), [mainServer, ...displayedServerList]);
     const heading = `ID: ${event.eventId}  ${event.getTypeName()}  ${event.eventName[nameServer] ?? ''}`;
     const timeServers = displayedServerList.slice(0, 2);
-    const cn = getServerByName('cn');
-    const currentEvent = getPresentEvent(cn);
-    const times = timeServers.map(server => server === cn && event.startAt[server] == null
-        ? `${changeTimefomant(GetProbablyTimeDifference(event.eventId, currentEvent), Server.cn)} (预计开放)\n`
-        : `${changeTimefomant(event.startAt[server], server)} - ${changeTimefomant(event.endAt[server], server)}\n`);
+    const presentByServer = new Map<Server, Event | null>();
+    const times = timeServers.map(server => {
+        if (event.startAt[server] == null && canEstimateEventStart(server)) {
+            if (!presentByServer.has(server)) presentByServer.set(server, getPresentEvent(server));
+            const currentEvent = presentByServer.get(server);
+            const estimated = currentEvent ? GetProbablyTimeDifference(event.eventId, currentEvent, server) : NaN;
+            if (Number.isFinite(estimated)) {
+                return `${changeTimefomant(estimated, server)} (预计开放)\n`;
+            }
+        }
+        return `${changeTimefomant(event.startAt[server], server)} - ${changeTimefomant(event.endAt[server], server)}\n`;
+    });
 
     const attributes = Object.entries(event.getAttributeList());
     const characters = Object.entries(event.getCharacterList());
@@ -304,17 +314,18 @@ async function drawEventInList(event: Event, displayedServerList: Server[], main
         event.getBannerImage([...new Set([mainServer, ...displayedServerList])]),
         event.getRewardStamp(mainServer),
     ]);
-    const title = drawEventListHeading(row.heading, eventTextSize);
+    const title = drawEventListHeading(row.heading, eventTextSize, eventTextMaxWidth);
     const text = drawTextWithImages({ content: row.content, textSize: eventTextSize, maxWidth: eventTextMaxWidth });
     const textImage = stackImage([title, text]);
     const bannerImage = resizeImage({ image: banner, heightMax: eventBannerHeight });
-    const top = stackImageHorizontal([bannerImage, new Canvas(20, 1), textImage]);
+    const top = stackImageHorizontal([bannerImage, new Canvas(eventBannerGap, 1), textImage]);
     const cards = await drawCardListInList({
         cardList: row.cards,
         lineHeight: eventCardLineHeight,
         trainingStatus: false,
         cardIdVisible: true,
         leftPadding: 3,
+        maxWidth: eventCardMaxWidth,
     });
     return stackImage([top, appendEventListRewardStamps(cards, stamps ?? [], eventCardLineHeight)]);
 }

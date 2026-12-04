@@ -54,6 +54,7 @@ import { monthlyRankingTopSleepStatRouter } from '@/monthlyRanking/routers/month
 import { monthlyRankingTopRunningStatusRouter } from '@/monthlyRanking/routers/monthlyRankingTopRunningStatus';
 import { monthlyRankingTop10Router } from '@/routers/monthlyRankingTop10';
 import { songTop10Router } from '@/routers/songTop10';
+import { botErrorPageMiddleware } from '@/routers/errorPageMiddleware';
 import { Canvas } from 'skia-canvas';
 
 
@@ -64,6 +65,7 @@ dotenv.config();
 
 const app = express();
 
+app.use(botErrorPageMiddleware);
 app.use(express.json());
 
 app.use('/gachaSimulate', gachaSimulateRouter);
@@ -142,6 +144,14 @@ if (isNaN(port)) {
 //404
 app.use((req, res) => {
     res.status(404).send('404 Not Found');
+});
+
+app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    logger('expressMainThread', err);
+    if (res.headersSent) return;
+    const status = typeof err?.status === 'number' && err.status >= 400 ? err.status : 500;
+    const message = status >= 500 ? '内部错误' : (err?.message || '参数错误');
+    res.status(status).json({ status: 'failed', data: message });
 });
 
 app.listen(port, () => {

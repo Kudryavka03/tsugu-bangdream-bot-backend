@@ -3,6 +3,7 @@ import { drawList, line, drawListByServerList, drawListMerge,drawListTextWithIma
 import { drawDatablock } from '@/components/dataBlock'
 import { Image, Canvas } from 'skia-canvas'
 import { drawTimeInList } from '@/components/list/time';
+import { getPredictedSongReleaseTimes } from '@/types/EventCalendar';
 import { Server } from '@/types/Server';
 import { drawTitle } from '@/components/title'
 import { outputFinalBuffer } from '@/image/output'
@@ -113,7 +114,8 @@ export async function drawSongDetail(song: Song, displayedServerList: Server[] =
     //发布时间
     list.push(await drawTimeInList({
         key: '发布时间',
-        content: song.publishedAt
+        content: song.publishedAt,
+        predictedTimes: getPredictedSongReleaseTimes(song.songId, displayedServerList),
     }, displayedServerList))
 
     //special难度发布时间
@@ -155,7 +157,8 @@ export async function drawSongDetail(song: Song, displayedServerList: Server[] =
     var buffer = await outputFinalBuffer({
         imageList: all,
         usePureBG: true,
-        compress: compress
+        compress: compress,
+        highClarity: true,
     })
     return [buffer]
 }

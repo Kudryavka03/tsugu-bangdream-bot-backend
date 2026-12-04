@@ -13,6 +13,7 @@ interface CardIconInListOptions {
     trainingStatus?: boolean;
     lineHeight?: number;
     leftPadding?: number;
+    maxWidth?: number;
     leaderCardId?: number;
     server?: Server;
 }
@@ -26,6 +27,7 @@ export async function drawCardListInList({
     trainingStatus,
     lineHeight = 200,
     leftPadding = 20,
+    maxWidth,
     leaderCardId,
     server,
 }: CardIconInListOptions) {
@@ -77,5 +79,6 @@ export async function drawCardListInList({
         lineHeight: lineHeight,
         spacing: spacing,
         leftPadding,
+        maxWidth,
     })
 }

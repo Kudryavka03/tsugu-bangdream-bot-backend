@@ -546,19 +546,24 @@ export function apply(ctx: Context, config: Config) {
     ctx.command('活动日历 [...args:string]', '查询服务器活动日历', { ...cmdConfig, strictOptions: true })
         .alias('查日历', '日历', '查日程', '日程', 'schedule', 'calendar')
         .option('serverName', '-s <serverName:string> 指定主服务器')
+        .option('event', '-e <event:string> 按指定活动（活动ID或名称）所在月份查询')
         .usage([
             '按月展示指定服务器的活动日历（7×6，周日至周六，1号位于第一排），包含官方确认活动、预测档期、成员生日与歌曲上架日期。',
-            '月份和服务器均为可选参数：省略月份时默认为目标服务器当前月份，省略服务器时默认为你设置的主服务器。',
-            '月份支持 12、12月、2026-12、2026.12、+1、-1、下月、上月 等写法，位置参数顺序可互换，也可通过 -s 指定服务器。',
+            '月份、活动和服务器均为可选参数：省略时默认为目标服务器当前月份，省略服务器时默认为你设置的主服务器。',
+            '月份支持 12、12月、2026-12、2026.12、+1、-1、下月、上月 等写法；也可直接传入活动 ID 或活动名，按该活动在目标服务器的开始月份（无官方时间时按预测日期）展示日历，还可通过 -e 指定活动或 -s 指定服务器。',
         ].join('\n'))
         .example('活动日历 : 查询你当前主服务器本月的活动日历')
         .example('活动日历 12 : 查询主服务器当年12月的活动日历')
         .example('活动日历 2026-12 jp : 查询日服2026年12月的活动日历')
         .example('查日历 日服 +1 : 查询日服下个月的活动日历')
         .example('日程 12 -s cn : 查询国服12月的活动日历')
+        .example('活动日历 330 : 查询330号活动在主服务器开始（或预测）月份的日历')
+        .example('活动日历 330 jp : 查询330号活动在日服开始月份的日历')
+        .example('活动日历 未来想送曲 : 按活动名称查询所在月份的日历')
+        .example('活动日历 -e 5 : 查询5号活动所在月份的日历（避免与5月混淆）')
         .action(async ({ session, options }, ...args) => {
         const tsuguUserData = await observeUserTsugu(session);
-        const parsed = await eventCalendar_1.parseEventCalendarCommandArgs(config, args, options?.serverName);
+        const parsed = await eventCalendar_1.parseEventCalendarCommandArgs(config, args, options?.serverName, options?.event);
         if (parsed.ok === false) return parsed.error;
         const mainServer = parsed.serverOverride ?? tsuguUserData.mainServer;
         const list = await eventCalendar_1.commandEventCalendar(
@@ -566,6 +571,9 @@ export function apply(ctx: Context, config: Config) {
             mainServer,
             tsuguUserData.displayedServerList,
             parsed.month,
+            undefined,
+            parsed.eventId,
+            parsed.eventQuery,
         );
         return (0, utils_1.paresMessageList)(list);
     });

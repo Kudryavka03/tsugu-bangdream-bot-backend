@@ -8,6 +8,7 @@ import { drawDatablockHorizontal } from '@/components/dataBlock';
 import { stackImage } from '@/components/utils'
 import { drawTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
+import { drawCrispImage } from '@/image/resample'
 import { Server } from '@/types/Server'
 import { globalDefaultServer } from '@/config';
 
@@ -83,7 +84,7 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
         }
         const character = new Character(characterId);
         const characterIcon = await character.getIcon();
-        ctx.drawImage(characterIcon, 0, 25, 75, 75);
+        drawCrispImage(ctx, characterIcon, 0, 25, 75, 75);
         return tempCanvas;
     }
     characterIdList.sort((a, b) => {
@@ -166,7 +167,9 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
                 if (checkpoint) await checkpoint();
                 const buffer = await outputFinalBuffer({
                     imageList: all,
-                    useEasyBG: true
+                    useEasyBG: true,
+                    compress: compress,
+                    highClarity: true,
                 })
                 tempImageList.push(buffer)
             }
@@ -182,6 +185,7 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
             imageList: all,
             useEasyBG: true,
             compress: compress,
+            highClarity: true,
         })
         return [buffer]
     }
@@ -249,7 +253,8 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
         var buffer = await outputFinalBuffer({
             imageList: all,
             useNoneBG: true,
-            compress: compress
+            compress: compress,
+            highClarity: true,
         })
         return [buffer]
     }
@@ -272,7 +277,7 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
             const cardColumn = keep(stackImage(images.slice(0, cardRows.length)));
             const page = keep(await drawDatablockHorizontal({ list: [avatarColumn, cardColumn] }));
             if (checkpoint) await checkpoint();
-            return await outputFinalBuffer({ imageList: [page], useEasyBG: true, releaseCanvasAfterEncode: true });
+            return await outputFinalBuffer({ imageList: [page], useEasyBG: true, compress, highClarity: true, releaseCanvasAfterEncode: true });
         } finally {
             // These canvases belong only to this page. Reset composites before their source rows.
             for (const canvas of canvases.reverse()) canvas.getContext('2d').reset();
@@ -376,7 +381,7 @@ async function drawCardListLine(cardList: Card[], afterTraining: boolean, checkp
         })), checkpoint);
         for (const [offset, icon] of icons.entries()) {
             const ratio = 120 / icon.width;
-            ctx.drawImage(icon, (start + offset) * cardColumnWidth, 0, icon.width * ratio, icon.height * ratio);
+            drawCrispImage(ctx, icon, (start + offset) * cardColumnWidth, 0, icon.width * ratio, icon.height * ratio);
         }
     }
     return canvas

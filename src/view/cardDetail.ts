@@ -5,6 +5,7 @@ import { drawDatablock } from '@/components/dataBlock'
 import { drawCardIllustration } from '@/components/card';
 import { drawSkillInList } from '@/components/list/skill'
 import { drawTimeInList } from '@/components/list/time';
+import { getPredictedCardReleaseTimes } from '@/types/EventCalendar';
 import { drawCardPrefixInList } from '@/components/list/cardPrefix'
 import { drawCardStatInList } from '@/components/list/stat'
 import { drawCardListInList } from '@/components/list/cardIconList'
@@ -266,7 +267,8 @@ async function drawCardDetail(cardId: number, displayedServerList: Server[] = gl
     }
     list.push(await drawTimeInList({
         key: '发布日期',
-        content: card.releasedAt
+        content: card.releasedAt,
+        predictedTimes: getPredictedCardReleaseTimes(card.cardId, displayedServerList),
     }, displayedServerList))
     list.push(line)
     list.push(drawCardListInListResult[0])
@@ -298,6 +300,7 @@ async function drawCardDetail(cardId: number, displayedServerList: Server[] = gl
         BGimage,
         text: 'Card',
         compress: compress,
+        highClarity: true,
     })
 
     return [buffer]

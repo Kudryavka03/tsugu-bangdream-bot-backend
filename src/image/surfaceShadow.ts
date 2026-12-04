@@ -1,4 +1,5 @@
 import { Canvas, CanvasRenderingContext2D, Image } from 'skia-canvas';
+import { drawCrispImage } from './resample';
 import { GUIDE_THEME } from './theme';
 
 export type CornerRadius = number | [number, number, number, number];
@@ -351,9 +352,7 @@ export function drawRoundedImage(
     ctx.save();
     titleMatchedRoundedRectPath(ctx, x, y, width, height, safeRadius);
     ctx.clip();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(image, x, y, width, height);
+    drawCrispImage(ctx, image, x, y, width, height);
     ctx.restore();
 
     if (border) {

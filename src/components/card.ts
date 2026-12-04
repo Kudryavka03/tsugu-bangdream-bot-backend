@@ -9,6 +9,7 @@ import { drawCardIconSkill } from '@/components/skill'
 import * as path from 'path'
 import { Skill } from '@/types/Skill'
 import { Bestdoriurl } from "@/config"
+import { drawCrispImage } from '@/image/resample'
 import { loadImageFromPath } from '@/image/utils';
 import { parentPort, threadId,isMainThread  } from'worker_threads';
 import { Server } from '@/types/Server'
@@ -152,7 +153,7 @@ export async function drawCardIcon({
 
     // === 从这里开始完全与你原来的绘图逻辑一致 ===
 
-    ctx.drawImage(cardIcon, 0, 0, 180, 180);
+    drawCrispImage(ctx, cardIcon, 0, 0, 180, 180);
 
     if (cardIdVisible) {
         ctx.textAlign = 'start'
@@ -180,11 +181,11 @@ export async function drawCardIcon({
     }
 
     ctx.drawImage(frame, 0, 0);
-    ctx.drawImage(attributeIcon, 132.5, 3, 45.26, 45.26);
-    ctx.drawImage(bandIcon, 0, 0, 45, 45);
+    drawCrispImage(ctx, attributeIcon, 132.5, 3, 45.26, 45.26);
+    drawCrispImage(ctx, bandIcon, 0, 0, 45, 45);
 
     if (limitBreakRank != 0) {
-        ctx.drawImage(limitBreakIcon, 137, 51, 39, 39)
+        drawCrispImage(ctx, limitBreakIcon, 137, 51, 39, 39)
         setFontStyle(ctx, 25, 'old')
         ctx.fillStyle = '#ffffff'
         ctx.textAlign = 'center'
@@ -194,7 +195,7 @@ export async function drawCardIcon({
 
     const star = trainingStatus?starList.trained : starList.normal
     for (var i = 0; i < card.rarity; i++) {
-        ctx.drawImage(star, 4, 150 - 26 * i, 29, 29)
+        drawCrispImage(ctx, star, 4, 150 - 26 * i, 29, 29)
     }
 
     return canvas;
@@ -229,16 +230,16 @@ export async function drawCardIllustration({
     const illustrationCanvas = new Canvas(1334, 879)
     var illustrationCtx = illustrationCanvas.getContext("2d")
     var illustrationHeight = CardIllustrationImage.height * scale
-    illustrationCtx.drawImage(CardIllustrationImage, 0, (879 / 2) - (illustrationHeight / 2), 1334, illustrationHeight)
+    drawCrispImage(illustrationCtx, CardIllustrationImage, 0, (879 / 2) - (illustrationHeight / 2), 1334, illustrationHeight)
     ctx.drawImage(illustrationCanvas, 13, 13)
     //获得框
     //var Frame = await getCardIllustrationFrame(card.rarity, card.attribute)
     var Frame = PromiseResult[1]
-    ctx.drawImage(Frame, 0, 0, 1360, 905)
+    drawCrispImage(ctx, Frame, 0, 0, 1360, 905)
     var attributeIcon = await new Attribute(card.attribute).getIcon()
-    ctx.drawImage(attributeIcon, 1195, 11, 150, 150)
+    drawCrispImage(ctx, attributeIcon, 1195, 11, 150, 150)
     var bandIcon = await new Band(card.bandId).getIcon()
-    ctx.drawImage(bandIcon, 11, 11, 150, 150)
+    drawCrispImage(ctx, bandIcon, 11, 11, 150, 150)
 
     var star = starList[trainingStatus ? 'trained' : 'normal']
     if (!starList.normal || !starList.trained) {
@@ -246,14 +247,15 @@ export async function drawCardIllustration({
     }
     //console.log(typeof(starList.normal))
     for (var i = 0; i < card.rarity; i++) {//星星数量
-        ctx.drawImage(star, 5, 780 - 100 * i, 110, 110)
+        drawCrispImage(ctx, star, 5, 780 - 100 * i, 110, 110)
     }
     if (isList) {
         //等比例缩放到宽度为widthMax
         var scale = 800 / 1360
         var tempcanvas = new Canvas(800, 905 * scale)
-        var ctx = tempcanvas.getContext("2d")
-        ctx.drawImage(canvas, 0, 0, 800, 905 * scale)
+        var tempCtx = tempcanvas.getContext("2d")
+        drawCrispImage(tempCtx, canvas, 0, 0, 800, 905 * scale)
+        canvas.width = 1
         return tempcanvas
     }
     else {
