@@ -67,6 +67,15 @@ export interface CalendarSongItem {
     isPredicted?: boolean;
 }
 
+export interface CalendarSpecialSongItem {
+    songId: number;
+    musicTitle: Array<string | null>;
+    bandId: number;
+    playLevel: number | null;
+    publishedAtMs: number;
+    dayUtcMs: number;
+}
+
 export interface CalendarBirthdayItem {
     characterId: number;
     character: Character;
@@ -94,6 +103,7 @@ export interface CalendarMonthData {
     events: CalendarEventItem[];
     weekSegments: CalendarWeekSegment[][];
     songsByDayUtc: Map<number, CalendarSongItem[]>;
+    specialSongsByDayUtc: Map<number, CalendarSpecialSongItem[]>;
     birthdaysByDayUtc: Map<number, CalendarBirthdayItem[]>;
     cardsByDayUtc: Map<number, CalendarCardItem[]>;
 }
@@ -528,12 +538,20 @@ export function resolveCalendarMonthByEventQuery(
     };
 }
 
+export const ATTRIBUTE_EVENT_COLORS: Readonly<Record<'happy' | 'cool' | 'pure' | 'powerful', EventCalendarColor>> = {
+    happy: { bg: '#fff3e6', border: '#ff7a1a', text: '#b84700' },
+    cool: { bg: '#eef2ff', border: '#4057e3', text: '#2438a8' },
+    pure: { bg: '#ebfaea', border: '#38b522', text: '#1d7510' },
+    powerful: { bg: '#ffedf1', border: '#ff345a', text: '#b81438' },
+};
+
 /**
- * Assign a distinct color palette entry to every unique eventId present in the grid.
+ * Assign attribute-matched colors for single-attribute events (both official and predicted),
+ * falling back to distinct palette colors when an event has no single attribute.
  */
 export function assignDistinctEventColors(events: CalendarEventItem[]): Map<number, EventCalendarColor> {
     const colorMap = new Map<number, EventCalendarColor>();
-    let index = 0;
+    let fallbackIndex = 0;
 
     for (const event of events) {
         if (colorMap.has(event.eventId)) {
@@ -541,11 +559,15 @@ export function assignDistinctEventColors(events: CalendarEventItem[]): Map<numb
             continue;
         }
 
+        const singleAttr = event.attributes?.length === 1 ? event.attributes[0]?.attribute : undefined;
         let color: EventCalendarColor;
-        if (index < DISTINCT_EVENT_PALETTE.length) {
-            color = DISTINCT_EVENT_PALETTE[index];
+        if (singleAttr && Object.prototype.hasOwnProperty.call(ATTRIBUTE_EVENT_COLORS, singleAttr)) {
+            color = ATTRIBUTE_EVENT_COLORS[singleAttr];
+        } else if (fallbackIndex < DISTINCT_EVENT_PALETTE.length) {
+            color = DISTINCT_EVENT_PALETTE[fallbackIndex];
+            fallbackIndex++;
         } else {
-            const extraIndex = index - DISTINCT_EVENT_PALETTE.length;
+            const extraIndex = fallbackIndex - DISTINCT_EVENT_PALETTE.length;
             const hue = Math.round(((extraIndex * 137.508 + 25) % 360));
             const lightness = 94 - (extraIndex % 3) * 2;
             color = {
@@ -553,11 +575,11 @@ export function assignDistinctEventColors(events: CalendarEventItem[]): Map<numb
                 border: `hsl(${hue}, 78%, 46%)`,
                 text: `hsl(${hue}, 75%, 30%)`,
             };
+            fallbackIndex++;
         }
 
         colorMap.set(event.eventId, color);
         event.color = color;
-        index++;
     }
 
     return colorMap;
@@ -751,6 +773,52 @@ export function collectCalendarSongs(
     }
 
     return songsByDayUtc;
+}
+
+/**
+ * Collect songs whose SPECIAL difficulty (`difficulty['4'].publishedAt[server]`) is scheduled inside [gridStartUtc, gridEndUtc].
+ */
+export function collectCalendarSpecialSongs(
+    gridStartUtc: number,
+    gridEndUtc: number,
+    server: Server,
+): Map<number, CalendarSpecialSongItem[]> {
+    const rawSongs = (mainAPI['songs'] ?? {}) as Record<string, any>;
+    const specialSongsByDayUtc = new Map<number, CalendarSpecialSongItem[]>();
+
+    for (const [idKey, rawSong] of Object.entries(rawSongs)) {
+        const songId = Number(idKey);
+        if (!Number.isSafeInteger(songId) || !rawSong) continue;
+
+        const rawDiff4 = rawSong.difficulty?.['4'] ?? rawSong.difficulty?.[4];
+        if (!rawDiff4 || !Array.isArray(rawDiff4.publishedAt)) continue;
+
+        const publishedAtMs = parseTimestampOrNull(rawDiff4.publishedAt[server]);
+        if (publishedAtMs == null || publishedAtMs <= 0) continue;
+
+        const dayUtcMs = toServerDayUtc(publishedAtMs, server);
+        if (dayUtcMs < gridStartUtc || dayUtcMs > gridEndUtc) continue;
+
+        const rawLevel = Number(rawDiff4.playLevel);
+        const playLevel = Number.isFinite(rawLevel) && rawLevel > 0 ? rawLevel : null;
+
+        const list = specialSongsByDayUtc.get(dayUtcMs) ?? [];
+        list.push({
+            songId,
+            musicTitle: Array.isArray(rawSong.musicTitle) ? rawSong.musicTitle : [],
+            bandId: Number(rawSong.bandId ?? 0),
+            playLevel,
+            publishedAtMs,
+            dayUtcMs,
+        });
+        specialSongsByDayUtc.set(dayUtcMs, list);
+    }
+
+    for (const list of specialSongsByDayUtc.values()) {
+        list.sort((a, b) => a.publishedAtMs - b.publishedAtMs || a.songId - b.songId);
+    }
+
+    return specialSongsByDayUtc;
 }
 
 export async function collectCalendarBirthdays(
@@ -1081,6 +1149,7 @@ export async function buildCalendarMonthData(
     assignDistinctEventColors(events);
     const weekSegments = buildWeekEventSegments(events, gridStartUtc);
     const songsByDayUtc = collectCalendarSongs(gridStartUtc, gridEndUtc, server, events);
+    const specialSongsByDayUtc = collectCalendarSpecialSongs(gridStartUtc, gridEndUtc, server);
     const birthdaysByDayUtc = await collectCalendarBirthdays(cells, birthdayProvider);
     const cardsByDayUtc = collectCalendarCards(gridStartUtc, gridEndUtc, server, events);
 
@@ -1094,6 +1163,7 @@ export async function buildCalendarMonthData(
         events,
         weekSegments,
         songsByDayUtc,
+        specialSongsByDayUtc,
         birthdaysByDayUtc,
         cardsByDayUtc,
     };

@@ -7,11 +7,12 @@ import { drawList, line, drawListWithLine, drawListMerge, drawListMergeWithoutWi
 import { drawText, releaseCanvas } from "@/image/text";
 import { stackImage, stackImageHorizontal } from "@/components/utils";
 import { changeTimefomant } from '@/components/list/time'
-import { drawPlayerCardInList } from '@/components/list/playerCardIconList'
+import { drawCardIcon } from '@/components/card'
+import { Card } from '@/types/Card'
 import { drawDegree } from '@/components/degree'
 import { Degree } from "@/types/Degree";
-import { resizeImage } from "@/components/utils";
 import { drawRoundedRectWithText } from "@/image/drawRect";
+import { drawCrispImage, renderAlignedThumbnail } from "@/image/resample";
 
 
 export async function drawRoomListTitle() {
@@ -117,10 +118,22 @@ export async function drawRoonInList(room: Room) {
     const canvas = new Canvas(600, textImage.height)
     const ctx = canvas.getContext('2d')
     ctx.drawImage(textImage, 20, 0)
-    //画icon
+    //画icon（等比居中裁剪 + 高质量防锯齿缩放，避免非正方头像拉伸与大头像锯齿）
     const canvasLeft = new Canvas(200, 200)
     const ctxLeft = canvasLeft.getContext('2d')
-    ctxLeft.drawImage(Icon, 0, 0, 180, 180)
+    if (Icon && Icon.width > 0 && Icon.height > 0) {
+        if (Math.abs(Icon.width - Icon.height) <= 1) {
+            drawCrispImage(ctxLeft, Icon, 0, 0, 180, 180)
+        } else {
+            const side = Math.min(Icon.width, Icon.height)
+            const sx = Math.round((Icon.width - side) / 2)
+            const sy = Math.round((Icon.height - side) / 2)
+            const squareCrop = new Canvas(side, side)
+            squareCrop.getContext('2d').drawImage(Icon, sx, sy, side, side, 0, 0, side, side)
+            drawCrispImage(ctxLeft, squareCrop, 0, 0, 180, 180)
+            squareCrop.width = 1
+        }
+    }
     //合并
     const canvasUp = stackImageHorizontal([canvasLeft, canvas])
     //画竖线
@@ -152,22 +165,60 @@ export async function drawRoonInList(room: Room) {
 
 }
 
+const ROOM_DECK_SORT = [3, 1, 0, 2, 4]
+const ROOM_CARD_WIDTH = 84   // 84:98 === 6:7 === 180:210，严格整数等比零变形
+const ROOM_CARD_HEIGHT = 98
+const ROOM_CARD_GAP = 6
+
 async function drawPlayerDetailInRoomList(player: Player) {
     const canvas = new Canvas(800, 110)
     const ctx = canvas.getContext('2d')
-    //画卡
-    const cardIconList = await drawPlayerCardInList(player, undefined, true, 100)
-    ctx.drawImage(cardIconList, -20, 10)
-    //画综合力
-    const stat = await player.calcStat()
-    let statText: string
-    if (player.profile.publishTotalDeckPowerFlg) {
-        statText = `综合力: ${Math.floor(stat.performance + stat.technique + stat.visual)}`
+
+    const deckEntries = player.profile.mainDeckUserSituations.entries
+    const userProfileDegreeMap = player.profile.userProfileDegreeMap.entries
+
+    const cardPromises = ROOM_DECK_SORT.map(idx => {
+        const cardData = deckEntries[idx]
+        if (!cardData) return Promise.resolve(null)
+        return drawCardIcon({
+            card: new Card(cardData.situationId),
+            trainingStatus: cardData.trainingStatus == 'done',
+            illustTrainingStatus: cardData.illust == 'after_training',
+            limitBreakRank: cardData.limitBreakRank,
+            cardIdVisible: true,
+            skillTypeVisible: true,
+            cardTypeVisible: false,
+            skillLevel: cardData.skillLevel,
+        })
+    })
+
+    const degreePromises: Promise<Canvas | Image>[] = []
+    for (const key in userProfileDegreeMap) {
+        const tempDegree = userProfileDegreeMap[key]
+        degreePromises.push(drawDegree(new Degree(tempDegree.degreeId), player.server))
     }
-    else {
-        statText = `综合力: 未公开`
+
+    const [cards, stat, degreeImages] = await Promise.all([
+        Promise.all(cardPromises),
+        player.calcStat(),
+        Promise.all(degreePromises),
+    ])
+
+    // 画卡：180x210 一步到位缩至严格 6:7 的 84x98 整数像素，落在整数 x 坐标，彻底消除二次重采样与横向压缩变形
+    for (let i = 0; i < cards.length; i++) {
+        const cardCanvas = cards[i]
+        if (!cardCanvas) continue
+        const thumb = renderAlignedThumbnail(cardCanvas, ROOM_CARD_WIDTH, ROOM_CARD_HEIGHT)
+        cardCanvas.width = 1
+        ctx.drawImage(thumb, i * (ROOM_CARD_WIDTH + ROOM_CARD_GAP), 8)
+        thumb.width = 1
     }
-    const statTextImage = await drawText({
+
+    // 画综合力
+    const statText = player.profile.publishTotalDeckPowerFlg
+        ? `综合力: ${Math.floor(stat.performance + stat.technique + stat.visual)}`
+        : `综合力: 未公开`
+    const statTextImage = drawText({
         text: statText,
         textSize: 30,
         lineHeight: 50,
@@ -175,28 +226,21 @@ async function drawPlayerDetailInRoomList(player: Player) {
     })
     ctx.drawImage(statTextImage, 800 - statTextImage.width, 0)
 
-
-    //画牌子
-    var degreeImageList: Array<Canvas | Image> = []
-    var userProfileDegreeMap = player.profile.userProfileDegreeMap.entries
-    const promises: Promise<Canvas | Image>[] = []
-    for (const key in userProfileDegreeMap) {
-        const tempDegree = userProfileDegreeMap[key]
-    
-        const p = drawDegree(new Degree(tempDegree.degreeId), player.server)
-        promises.push(p)
+    // 画牌子：230x50 严格等比缩至 161x35 整数尺寸直绘到目标画布
+    if (degreeImages.length > 0) {
+        const degGap = 10
+        const degThumbs = degreeImages.map(img => {
+            const w = Math.max(1, Math.round(img.width * 35 / img.height))
+            return renderAlignedThumbnail(img, w, 35)
+        })
+        const totalDegWidth = degThumbs.reduce((sum, t) => sum + t.width, 0) + degGap * (degThumbs.length - 1)
+        let dx = 800 - totalDegWidth
+        for (const t of degThumbs) {
+            ctx.drawImage(t, dx, 56)
+            dx += t.width + degGap
+            t.width = 1
+        }
     }
-    const images = await Promise.all(promises)
-    for (const img of images) {
-        degreeImageList.push(resizeImage({
-            image: img,
-            heightMax: 35
-        }))
-        degreeImageList.push(new Canvas(10, 35))
-    }
-    degreeImageList.pop()
-    const degreeListImage = stackImageHorizontal(degreeImageList)
-    ctx.drawImage(degreeListImage, 800 - degreeListImage.width, 56)
     return canvas
 }
 

@@ -56,12 +56,16 @@ export async function drawCardListInList({
         const [leader] = cardList.splice(leaderIndex, 1)
         cardList.splice(centerIndex, 0, leader)
     }
-    var textSize = lineHeight / 200 * 180
-    var spacing = lineHeight / 200 * 13
+    let textSize: number;
+    let spacing = Math.max(1, Math.round(lineHeight / 200 * 13));
     if (cardIdVisible) {
-        textSize / 180 * 30
-        lineHeight / 200 * 230
+        const rawHeight = lineHeight / 200 * 180;
+        const unit = Math.max(1, Math.round(rawHeight / 7));
+        textSize = unit * 7; // lineHeight=200 -> 156x182 (4/row); lineHeight=180 -> 138x161 (5/row=738<=760); lineHeight=156 -> 120x140!
+    } else {
+        textSize = Math.max(1, Math.round(lineHeight / 200 * 180));
     }
+    lineHeight = Math.round(lineHeight);
     const list = await Promise.all(cardList.flatMap(card => {
         const trainingStates = trainingStatus == null ? card.getTrainingStatusList() : [trainingStatus]
         return trainingStates.map(async state => {

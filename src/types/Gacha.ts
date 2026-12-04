@@ -9,6 +9,7 @@ import { Event, getPresentEvent } from '@/types/Event';
 import { globalDefaultServer, Bestdoriurl  } from '@/config';
 import { LRUCache } from '@/LRUCache'
 import { arraysEqual } from '@/api/utils';
+import { stringToNumberArray } from '@/types/utils';
 
 //let gachaDataCache = {}
 const MAX_CACHE_SIZE = 300;  // 设置Event最大缓存量
@@ -117,8 +118,8 @@ export class Gacha {
         this.resourceName = gachaData['resourceName']
         this.bannerAssetBundleName = gachaData['bannerAssetBundleName']
         this.gachaName = gachaData['gachaName']
-        this.publishedAt = gachaData['publishedAt']
-        this.closedAt = gachaData['closedAt']
+        this.publishedAt = gachaData['publishedAt'] ? stringToNumberArray(gachaData['publishedAt']) : []
+        this.closedAt = gachaData['closedAt'] ? stringToNumberArray(gachaData['closedAt']) : []
         this.type = gachaData['type']
         this.newCards = gachaData['newCards']
     }
@@ -144,8 +145,8 @@ export class Gacha {
         this.resourceName = gachaData['resourceName'];
         this.bannerAssetBundleName = gachaData['bannerAssetBundleName'];
         this.gachaName = gachaData['gachaName'];
-        this.publishedAt = gachaData['publishedAt'];
-        this.closedAt = gachaData['closedAt'];
+        this.publishedAt = gachaData['publishedAt'] ? stringToNumberArray(gachaData['publishedAt']) : [];
+        this.closedAt = gachaData['closedAt'] ? stringToNumberArray(gachaData['closedAt']) : [];
         this.type = gachaData['type'];
         this.newCards = gachaData['newCards'];
 
@@ -167,7 +168,8 @@ export class Gacha {
         let gachaData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/gacha/${this.gachaId}.json`, time,1,true,0)    // 下一次更新卡尺
         // 判断卡池信息是否过期
         //console.log(`${this.gachaId} 来自MainAPI：${this.publishedAt} 来自缓存：${gachaData['publishedAt']} 是否一样：${arraysEqual(gachaData['publishedAt'],this.publishedAt)}`)
-        if (!arraysEqual(gachaData['publishedAt'],this.publishedAt)){
+        const cachedPublishedAt = gachaData['publishedAt'] ? stringToNumberArray(gachaData['publishedAt']) : [];
+        if (!arraysEqual(cachedPublishedAt, this.publishedAt)){
             gachaData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/gacha/${this.gachaId}.json`, 0,1,false,2)
         }
         return gachaData

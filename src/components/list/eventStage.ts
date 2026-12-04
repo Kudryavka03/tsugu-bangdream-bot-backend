@@ -69,7 +69,7 @@ diffDesc.set('expert','EX')
 diffDesc.set('special','SP')
 diffDesc.set('hard','HD')
 async function drawSongInEventStageSongHorizontal(song: Song, meta: boolean): Promise<Canvas> {//绘制活动中的每个歌曲(包括难度)
-    const canvas = new Canvas(800 / 8, (800 / 8 / 180 * 290) + 15);
+    const canvas = new Canvas(800 / 8, Math.round((800 / 8 / 180 * 290) + 15));
     const ctx = canvas.getContext('2d');
 
     const jacketImageHeight = 800 / 8 - 6
@@ -127,7 +127,7 @@ async function drawSongInEventStageSongHorizontal(song: Song, meta: boolean): Pr
 export async function drawEventStageSongHorizontal(stage: Stage, meta: boolean = false): Promise<Canvas> {//绘制活动中的歌曲列表(横向)
     const songIdList = stage.songIdList;
 
-    const canvas = new Canvas(800 + (meta ? 100 : 0), 800 / 8 / 180 * 290 + 10+6);
+    const canvas = new Canvas(800 + (meta ? 100 : 0), Math.round(800 / 8 / 180 * 290 + 16));
     const ctx = canvas.getContext('2d');
     var sumMeta = 0
     for (let i = 0; i < songIdList.length; i++) {

@@ -8,7 +8,7 @@ import mainAPI from '@/types/_Main';
 
 interface timeInListOptions {
     key?: string;
-    content: Array<number | null>;
+    content: Array<number | string | null>;
     eventId?: number;
     estimateCNTime?: boolean;
     predictedTimes?: Array<number | null>;
@@ -18,11 +18,23 @@ export function canEstimateEventStart(server: Server): boolean {
     return server === Server.cn || server === Server.tw || server === Server.en;
 }
 
-export function formatPredictedDate(timeStamp: number | null, server: Server): string {
-    if (timeStamp == null || !Number.isFinite(timeStamp)) {
+function toFiniteTimestamp(value: number | string | null | undefined): number | null {
+    if (value == null) {
+        return null;
+    }
+    if (typeof value === 'string' && value.trim() === '') {
+        return null;
+    }
+    const ts = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(ts) ? ts : null;
+}
+
+export function formatPredictedDate(timeStamp: number | string | null, server: Server): string {
+    const ts = toFiniteTimestamp(timeStamp);
+    if (ts == null) {
         return '?';
     }
-    const d = getDateByServerTimezone(timeStamp, server);
+    const d = getDateByServerTimezone(ts, server);
     const weekMap = server == Server.jp ? ['日', '月', '火', '水', '木', '金', '土'] : ['日', '一', '二', '三', '四', '五', '六'];
     const week = weekMap[d.getUTCDay()];
     return `${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月${d.getUTCDate()}日(${week}) (预测)`;
@@ -165,11 +177,12 @@ function occupiedDays(startTs: number, endTs: number, server?: Server): number {
     // 计算跨越的天数，再加1包含第一天
     return Math.floor((endDay - startDay) / msPerDay) + 1;
 }
-export function changeTimefomant(timeStamp: number | null,server?:Server, showSecond = false) {//时间戳到年月日，默认精确到分钟
-    if (timeStamp == null || !Number.isFinite(timeStamp)) {
+export function changeTimefomant(timeStamp: number | string | null,server?:Server, showSecond = false) {//时间戳到年月日，默认精确到分钟
+    const ts = toFiniteTimestamp(timeStamp);
+    if (ts == null) {
         return '?'
     }
-    var date = new Date(Math.floor(timeStamp / 1000) * 1000)
+    var date = new Date(Math.floor(ts / 1000) * 1000)
     var nMinutes: string
     var nHours: string
     if (date.getMinutes() < 10) {

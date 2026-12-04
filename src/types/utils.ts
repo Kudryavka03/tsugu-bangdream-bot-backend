@@ -100,14 +100,16 @@ export async function readExcelFileLatest(filePath: string): Promise<any[]> {
 
 
 //将string[]转变为number[]
-export function stringToNumberArray(stringArray: Array<string | null>): number[] {
-    let numberArray: number[] = []
+export function stringToNumberArray(stringArray: Array<string | number | null | undefined>): Array<number | null> {
+    let numberArray: Array<number | null> = []
     for (let i = 0; i < stringArray.length; i++) {
-        if (stringArray[i] == null) {
+        const value = stringArray[i]
+        if (value == null || (typeof value === 'string' && value.trim() === '')) {
             numberArray.push(null)
         }
         else {
-            numberArray.push(Number(stringArray[i]))
+            const num = Number(value)
+            numberArray.push(Number.isFinite(num) ? num : null)
         }
     }
     return numberArray

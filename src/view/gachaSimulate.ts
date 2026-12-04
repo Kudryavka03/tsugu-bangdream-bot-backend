@@ -31,15 +31,17 @@ export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress
     return runWithRenderScope(async () => {
     //console.log(gacha)
     if (apiData && times < 10001) { // 如果是worker且抽卡次数小于10001
-        setMainAPI(apiData)
+        if (Object.keys(apiData).length > 0) {
+            setMainAPI(apiData);
+        }
         // 重构嘎查对象
-        var gacha = new Gacha(gacha.gachaId);
+        gacha = gacha ? new Gacha(gacha.gachaId) : gacha;
     }
     if (!apiData && times >300) return null; //如果不是worker且次数大于300，返回null，由路由引导至worker进行抽卡
     if (times > 10000) {
         return ['错误: 抽卡次数过多, 请不要超过10000次']
     }
-    if (!gacha.isExist) {
+    if (!gacha || !gacha.isExist) {
         return ['错误: 该卡池不存在']
     }
     await gacha.initFull()
@@ -174,7 +176,7 @@ async function drawGachaCard(card: Card, numberOfCard: number = 1) {
     else {
         const canvas = new Canvas(230, 230);
         const ctx = canvas.getContext('2d');
-        ctx.drawImage(cardIconWithId, 35, 20, 180, 200);
+        ctx.drawImage(cardIconWithId, 35, 20, 180, 210);
         return canvas;
     }
 

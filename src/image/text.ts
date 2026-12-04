@@ -320,7 +320,7 @@ export function drawTextWithImages({
     var wrappedText = wrappedTextData.wrappedText
     var canvas: Canvas
     if (wrappedTextData.numberOfLines == 0) {
-        var canvas: Canvas = new Canvas(1, lineHeight);
+        var canvas: Canvas = new Canvas(1, Math.max(1, Math.round(lineHeight)));
     }
     //单行文字，宽度为第一行的宽度
     else if (wrappedTextData.numberOfLines == 1) {
@@ -341,11 +341,11 @@ export function drawTextWithImages({
             }
             Width += spacing
         }
-        canvas = new Canvas(Width - spacing, lineHeight);
+        canvas = new Canvas(Math.max(1, Math.ceil(Width - spacing)), Math.max(1, Math.round(lineHeight)));
     }
     //多行文字
     else {
-        canvas = new Canvas(maxWidth, lineHeight * wrappedTextData.numberOfLines);
+        canvas = new Canvas(Math.max(1, Math.ceil(maxWidth)), Math.max(1, Math.round(lineHeight * wrappedTextData.numberOfLines)));
 
     }
     const ctx = canvas.getContext('2d');
@@ -365,7 +365,11 @@ export function drawTextWithImages({
                 //等比例缩放图片，至高度与textSize相同
                 let tempImage = wrappedText[i][n] as Canvas | Image
                 let tempWidth = textSize * tempImage.width / tempImage.height//等比例缩放到高度与字体大小相同后，图片宽度
-                drawCrispImage(ctx, tempImage, tempX, y - (textSize / 3) - (textSize / 2), tempWidth, textSize)
+                const drawW = Math.max(1, Math.round(tempWidth));
+                const drawH = Math.max(1, Math.round(textSize));
+                const drawX = Math.round(tempX);
+                const drawY = Math.round(y - (textSize / 3) - (textSize / 2));
+                drawCrispImage(ctx, tempImage, drawX, drawY, drawW, drawH);
                 tempX += tempWidth
             }
             if (tempX != 0) {

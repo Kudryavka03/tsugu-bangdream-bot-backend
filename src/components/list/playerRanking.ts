@@ -7,6 +7,7 @@ import { Server } from '@/types/Server';
 import { Degree } from '@/types/Degree';
 import { drawText, drawTextMeasureText, drawTextToCtx, wrapText } from '@/image/text';
 import { loadImageScoped } from '@/image/renderScope';
+import { drawCrispImage } from '@/image/resample';
 import { downloadFileCache } from '@/api/downloadFileCache';
 import { Bestdoriurl } from "@/config"
 import type { CutoffEventTop } from '@/types/CutoffEventTop';
@@ -114,13 +115,13 @@ export async function drawPlayerRankingInList(
         else ctx.drawImage(image, left, y, width, image.height / scale);
     }
 
-    if (badge) ctx.drawImage(badge, 12, 45, 45, 21);
+    if (badge) drawCrispImage(ctx, badge, 12, 45, 45, 21, { scale });
     else drawLabel(`#${user.ranking}`, 12, 45, 21, options ? 68 : 100);
-    if (headShot) ctx.drawImage(headShot, 85, 10, 90, 90);
+    if (headShot) drawCrispImage(ctx, headShot, 85, 10, 90, 90, { scale });
     const name = removeBraces(user.name);
     if (name) drawLabel(name, 210, 10, 23, profileWidth);
     degrees.filter(Boolean).forEach((degree, i) => {
-        ctx.drawImage(degree, 210 + (degree.width / 2 + 10) * i, 46, degree.width / 2, degree.height / 2);
+        drawCrispImage(ctx, degree, Math.round(210 + (degree.width / 2 + 10) * i), 46, Math.round(degree.width / 2), Math.round(degree.height / 2), { scale });
     });
     if (introWrapped) {
         drawTextToCtx(ctx, 210, 75, { text: introduction, textSize: 20, maxWidth: profileWidth, font: 'old' });

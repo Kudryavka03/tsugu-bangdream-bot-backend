@@ -47,12 +47,24 @@ export function resampleCrisp(
         if (cached) return cached;
     }
 
+    const steps: Array<[number, number]> = [];
+    if (source.width < tw * 3 && source.height < th * 3) {
+        steps.push([tw, th]);
+    } else {
+        let stepW = tw * 2;
+        let stepH = th * 2;
+        steps.push([Math.min(source.width, stepW), Math.min(source.height, stepH)]);
+        while (stepW * 3 <= source.width || stepH * 3 <= source.height) {
+            stepW *= 2;
+            stepH *= 2;
+            if (stepW >= source.width && stepH >= source.height) break;
+            steps.push([Math.min(source.width, stepW), Math.min(source.height, stepH)]);
+        }
+    }
+
     let current: Image | Canvas = source;
-    let curW = source.width;
-    let curH = source.height;
-    while (curW > tw * 2 || curH > th * 2) {
-        const nextW = Math.max(tw, Math.ceil(curW / 2));
-        const nextH = Math.max(th, Math.ceil(curH / 2));
+    for (let i = steps.length - 1; i >= 0; i--) {
+        const [nextW, nextH] = steps[i];
         const step = new Canvas(nextW, nextH);
         step.gpu = false;
         const stepCtx = step.getContext('2d');
@@ -64,8 +76,6 @@ export function resampleCrisp(
             current.width = 1;
         }
         current = step;
-        curW = nextW;
-        curH = nextH;
     }
 
     if (shouldCache && current instanceof Canvas) {
@@ -114,11 +124,21 @@ export function drawCrispImage(
     const shouldCache = options?.cache ?? (source instanceof Image);
     const prepared = resampleCrisp(source, width * scale, height * scale, { cache: shouldCache });
 
-    ctx.save();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(prepared, x, y, width, height);
-    ctx.restore();
+    if (
+        scale === 1 &&
+        Math.abs(prepared.width - width) < 0.01 &&
+        Math.abs(prepared.height - height) < 0.01 &&
+        Number.isInteger(x) &&
+        Number.isInteger(y)
+    ) {
+        ctx.drawImage(prepared, x, y);
+    } else {
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(prepared, x, y, width, height);
+        ctx.restore();
+    }
 
     if (!shouldCache && prepared !== source && prepared instanceof Canvas) {
         prepared.width = 1;

@@ -4,6 +4,7 @@ import { downloadFile } from '@/api/downloadFile'
 import { getServerByPriority, Server } from '@/types/Server'
 import mainAPI, { getMainAPIRevision } from '@/types/_Main'
 import { Bestdoriurl } from '@/config'
+import { arraysEqual } from '@/api/utils'
 import { stringToNumberArray } from '@/types/utils'
 import { assetErrorImageBuffer } from "@/image/utils";
 import { getOrComputeScoped, loadImageScoped } from '@/image/renderScope';
@@ -39,6 +40,91 @@ export const difficultyNameList = [ //难度名称List
     'expert',
     'special'
 ]
+
+export function normalizeSongDifficulty(rawDifficulty: any): Song['difficulty'] {
+    if (!rawDifficulty || typeof rawDifficulty !== 'object') {
+        return {};
+    }
+    const normalized: Song['difficulty'] = {};
+    for (const key of Object.keys(rawDifficulty)) {
+        const entry = rawDifficulty[key];
+        if (!entry || typeof entry !== 'object') {
+            continue;
+        }
+        normalized[key as any] = Array.isArray(entry.publishedAt)
+            ? { ...entry, publishedAt: stringToNumberArray(entry.publishedAt) }
+            : { ...entry };
+    }
+    return normalized;
+}
+
+export function mergeTimestampArrays(
+    primary?: Array<number | null>,
+    fallback?: Array<number | null>,
+): Array<number | null> {
+    const len = Math.max(primary?.length ?? 0, fallback?.length ?? 0);
+    const merged: Array<number | null> = [];
+    for (let i = 0; i < len; i++) {
+        merged.push(primary?.[i] ?? fallback?.[i] ?? null);
+    }
+    return merged;
+}
+
+export function mergeSongDifficulty(
+    primary: Song['difficulty'],
+    fallback: Song['difficulty'],
+): Song['difficulty'] {
+    const merged: Song['difficulty'] = {};
+    const keys = new Set([
+        ...Object.keys(fallback ?? {}),
+        ...Object.keys(primary ?? {}),
+    ]);
+    for (const key of keys) {
+        const fallbackEntry = fallback?.[key as any];
+        const primaryEntry = primary?.[key as any];
+        if (primaryEntry && fallbackEntry) {
+            const entry = { ...fallbackEntry, ...primaryEntry };
+            if (Array.isArray(primaryEntry.publishedAt) || Array.isArray(fallbackEntry.publishedAt)) {
+                entry.publishedAt = mergeTimestampArrays(primaryEntry.publishedAt, fallbackEntry.publishedAt);
+            }
+            merged[key as any] = entry;
+        } else {
+            const entry = primaryEntry ?? fallbackEntry;
+            merged[key as any] = entry.publishedAt
+                ? { ...entry, publishedAt: [...entry.publishedAt] }
+                : { ...entry };
+        }
+    }
+    return merged;
+}
+
+export function isSongDetailStale(songData: any, mainSongData: any): boolean {
+    if (!mainSongData) {
+        return false;
+    }
+    const detailPublishedAt = stringToNumberArray(songData?.publishedAt ?? []);
+    const mainPublishedAt = stringToNumberArray(mainSongData?.publishedAt ?? []);
+    if (!arraysEqual(detailPublishedAt, mainPublishedAt)) {
+        return true;
+    }
+    const mainDiff = mainSongData?.difficulty;
+    const detailDiff = songData?.difficulty;
+    if (mainDiff && typeof mainDiff === 'object') {
+        for (const key of Object.keys(mainDiff)) {
+            if (!detailDiff || !detailDiff[key]) {
+                return true;
+            }
+            const mainDiffPublished = mainDiff[key]?.publishedAt;
+            if (Array.isArray(mainDiffPublished)) {
+                const detailDiffPublished = stringToNumberArray(detailDiff[key]?.publishedAt ?? []);
+                if (!arraysEqual(detailDiffPublished, stringToNumberArray(mainDiffPublished))) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
 
 export class Song {
     songId: number;
@@ -130,7 +216,7 @@ export class Song {
         this.musicTitle = songData['musicTitle']
         this.publishedAt = songData['publishedAt'] ? stringToNumberArray(songData['publishedAt']) : [];
         this.closedAt = songData['closedAt'] ? stringToNumberArray(songData['closedAt']) : [];
-        this.difficulty = songData['difficulty']
+        this.difficulty = normalizeSongDifficulty(songData['difficulty'])
         this.length = songData['length']
         this.notes = songData['notes']
         this.bpm = songData['bpm']
@@ -156,6 +242,10 @@ export class Song {
         if (this.isExist == false) {
             return
         }
+        const prevPublishedAt = this.publishedAt;
+        const prevClosedAt = this.closedAt;
+        const prevDifficulty = this.difficulty;
+
         const songData = await this.getData()
 
         this.data = songData
@@ -164,9 +254,12 @@ export class Song {
         this.bandId = songData['bandId']
         this.jacketImage = songData['jacketImage']
         this.musicTitle = songData['musicTitle']
-        this.publishedAt = songData['publishedAt'] ? stringToNumberArray(songData['publishedAt']) : [];
-        this.closedAt = songData['closedAt'] ? stringToNumberArray(songData['closedAt']) : [];
-        this.difficulty = songData['difficulty']
+        const detailPublishedAt = songData['publishedAt'] ? stringToNumberArray(songData['publishedAt']) : [];
+        const detailClosedAt = songData['closedAt'] ? stringToNumberArray(songData['closedAt']) : [];
+        const detailDifficulty = normalizeSongDifficulty(songData['difficulty']);
+        this.publishedAt = mergeTimestampArrays(detailPublishedAt, prevPublishedAt);
+        this.closedAt = mergeTimestampArrays(detailClosedAt, prevClosedAt);
+        this.difficulty = mergeSongDifficulty(detailDifficulty, prevDifficulty);
         this.length = songData['length']
         this.notes = songData['notes']
         this.bpm = songData['bpm']
@@ -185,7 +278,15 @@ export class Song {
         this.isInitfull = true
     }
     async getData() {
-        const songData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/songs/${this.songId}.json`,1,3,false,0)
+        let songData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/songs/${this.songId}.json`, 1, 3, false, 0)
+        const mainSongData = mainAPI['songs']?.[this.songId.toString()]
+        if (isSongDetailStale(songData, mainSongData)) {
+            try {
+                songData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/songs/${this.songId}.json`, 0, 1, false, 2)
+            } catch {
+                // Fall back to cached songData when offline or upstream refresh fails; initFull merges mainAPI timestamps.
+            }
+        }
         return songData
     }
     isAvailableOn(server: Server, time: number): boolean {
@@ -605,8 +706,9 @@ export function getPresentSongList(mainServer: Server, start: number = Date.now(
                 songList.push(song)
             }
             for (let i in song.difficulty) {
-                if (song.difficulty[i].publishedAt != undefined) {
-                    if (song.difficulty[i].publishedAt[mainServer] <= end && song.difficulty[i].publishedAt[mainServer] >= start) {
+                const diffPublishedAt = song.difficulty[i].publishedAt?.[mainServer];
+                if (diffPublishedAt != null) {
+                    if (diffPublishedAt <= end && diffPublishedAt >= start) {
                         songList.push(song)
                     }
                 }

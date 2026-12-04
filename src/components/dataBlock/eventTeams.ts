@@ -1,4 +1,5 @@
 import { drawText } from "@/image/text";
+import { drawCrispImage } from "@/image/resample";
 import { Image, Canvas } from 'skia-canvas'
 
 export function drawEventTeamIconBlock(teamIcons: Image[], teamNames: string[],themeNames:string, maxWidth = 760): Canvas {
@@ -42,7 +43,7 @@ export function drawEventTeamIconBlock(teamIcons: Image[], teamNames: string[],t
         const icon = teamIcons[i];
         const textCanvas = textCanvases[i];
         const x = startX + i * (iconSize + iconSpacing);
-        ctx.drawImage(icon, x, topPadding + titleTopPadding + 5, iconSize, iconSize);
+        drawCrispImage(ctx, icon, Math.round(x), Math.round(topPadding + titleTopPadding + 5), Math.round(iconSize), Math.round(iconSize));
         const textX = x + Math.round((iconSize - textCanvas.width) / 2) ;
         const textY = topPadding + titleTopPadding + iconSize +20 ;
         ctx.drawImage(textCanvas, textX, textY);
@@ -55,7 +56,7 @@ export function drawEventTeamIconBlock(teamIcons: Image[], teamNames: string[],t
         font: 'old',
         forceSingleLine:true
     })
-    let w =  maxWidth/2 - (vsCanvas.width / 2)
-    ctx.drawImage(vsCanvas, w, topPadding + titleTopPadding + 10 + (iconSize-vsCanvas.height)/2);
+    let w = Math.round(maxWidth / 2 - vsCanvas.width / 2);
+    ctx.drawImage(vsCanvas, w, Math.round(topPadding + titleTopPadding + 10 + (iconSize - vsCanvas.height) / 2));
     return canvas;
 }

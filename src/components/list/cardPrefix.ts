@@ -6,6 +6,7 @@ import { Character } from '@/types/Character'
 import { Server, getServerByPriority } from '@/types/Server'
 import { setFontStyle } from '@/image/text'
 import { drawRoundedRect } from '@/image/drawRect'
+import { drawCrispImage } from '@/image/resample'
 import { GUIDE_THEME } from '@/image/theme'
 
 var prefixBG: Canvas
@@ -29,7 +30,7 @@ export async function drawCardPrefixInList(card: Card, displayedServerList: Serv
     //bandLogo
     const band = new Band(card.bandId)
     const bandLogo = await band.getLogo()
-    ctx.drawImage(bandLogo, 30, 25, 240, bandLogo.height * 240 / bandLogo.width)
+    drawCrispImage(ctx, bandLogo, 30, 25, 240, Math.round(bandLogo.height * 240 / bandLogo.width))
 
     //prefix
     const server = getServerByPriority(card.releasedAt, displayedServerList)

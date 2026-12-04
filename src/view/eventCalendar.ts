@@ -31,6 +31,7 @@ import {
     CalendarGridCell,
     CalendarMonthData,
     CalendarSongItem,
+    CalendarSpecialSongItem,
     CalendarWeekSegment,
     resolveEventSingleBandIconId,
     resolveSongBandInfo,
@@ -50,7 +51,7 @@ const BAR_GAP = 6;
 const MIN_ROW_HEIGHT = 164;
 const CARD_PADDING = 34;
 
-const BIRTHDAY_BADGE_HEIGHT = 44;
+const BIRTHDAY_BADGE_HEIGHT = 54;
 const BIRTHDAY_BADGE_GAP = 6;
 const SINGLE_SONG_CARD_HEIGHT = 54;
 const COMPACT_SONG_CARD_HEIGHT = 46;
@@ -121,11 +122,13 @@ function drawAlignedRoundedCalendarThumb(
         titleMatched = false,
         shadow = false,
         border = false,
+        borderColor = GUIDE_THEME.border,
     }: {
         radius: number;
         titleMatched?: boolean;
         shadow?: boolean;
         border?: boolean;
+        borderColor?: string;
     },
 ): { snappedX: number; snappedY: number; snappedSize: number } {
     const m = ctx.currentTransform;
@@ -163,7 +166,7 @@ function drawAlignedRoundedCalendarThumb(
 
     if (border) {
         ctx.save();
-        ctx.strokeStyle = GUIDE_THEME.border;
+        ctx.strokeStyle = borderColor;
         ctx.lineWidth = 1;
         pathFn(ctx, sx + 0.5, sy + 0.5, sw - 1, sh - 1, Math.max(0, radius - 0.5));
         ctx.stroke();
@@ -177,6 +180,11 @@ const GRID_BORDER_COLOR = '#e1e5e5';
 const SUNDAY_COLOR = '#e74566';
 const SATURDAY_COLOR = '#3c9bff';
 const WEEKDAY_COLOR = '#222222';
+const SPECIAL_SURFACE_FILL = '#fdf3fa';
+const SPECIAL_BORDER_COLOR = 'rgba(218, 62, 162, 0.44)';
+const SPECIAL_JACKET_BORDER_COLOR = 'rgba(218, 62, 162, 0.30)';
+const SPECIAL_ACCENT_TEXT = '#a8267d';
+const SPECIAL_TITLE_HALO = 'rgba(253, 243, 250, 0.94)';
 
 interface LoadedCalendarAssets {
     serverIcon: Image | null;
@@ -203,7 +211,10 @@ function resolveEventDisplayName(event: CalendarEventItem, mainServer: Server): 
     return `活动 #${event.eventId}`;
 }
 
-function resolveSongDisplayTitle(song: CalendarSongItem, mainServer: Server): string {
+function resolveSongDisplayTitle(
+    song: { songId: number; musicTitle: Array<string | null> },
+    mainServer: Server,
+): string {
     const priority: Server[] = [...new Set([mainServer, Server.cn, Server.tw, Server.jp, Server.en, Server.kr])];
     for (const s of priority) {
         const title = song.musicTitle?.[s];
@@ -424,21 +435,23 @@ function drawHeaderBar(ctx: CanvasRenderingContext2D, data: CalendarMonthData, s
 
     // Right: compact legend
     ctx.save();
-    setFontStyle(ctx, 18, 'old');
+    setFontStyle(ctx, 17, 'old');
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
 
-    const legendItems: Array<{ label: string; kind: 'official' | 'predicted' | 'birthday' | 'song' | 'card' }> = [
+    const legendItems: Array<{ label: string; kind: 'official' | 'predicted' | 'birthday' | 'song' | 'special' | 'card' }> = [
         { label: '官方活动', kind: 'official' },
         { label: '预测档期', kind: 'predicted' },
         { label: '成员生日', kind: 'birthday' },
         { label: '歌曲上架', kind: 'song' },
+        { label: 'SP谱面', kind: 'special' },
         { label: '新增卡牌', kind: 'card' },
     ];
 
-    const gap = 13;
-    const iconBoxSize = 20;
-    const itemWidths = legendItems.map((item) => iconBoxSize + 6 + ctx.measureText(item.label).width);
+    const gap = 11;
+    const iconBoxSize = 19;
+    const labelGap = 5;
+    const itemWidths = legendItems.map((item) => iconBoxSize + labelGap + ctx.measureText(item.label).width);
     const totalLegendWidth = itemWidths.reduce((a, b) => a + b, 0) + gap * (legendItems.length - 1);
     let lx = GRID_WIDTH - totalLegendWidth - 6;
 
@@ -474,6 +487,20 @@ function drawHeaderBar(ctx: CanvasRenderingContext2D, data: CalendarMonthData, s
             ctx.fillStyle = OFFICIAL_PINK;
             ctx.fill();
             ctx.restore();
+        } else if (item.kind === 'special') {
+            drawRoundedBoxWithSoftShadow(ctx, lx, iy, iconBoxSize, iconBoxSize, 5, {
+                fill: SPECIAL_SURFACE_FILL,
+                borderColor: 'rgba(218, 62, 162, 0.58)',
+                borderWidth: 1.3,
+                shadow: true,
+            });
+            ctx.save();
+            ctx.fillStyle = '#c82b92';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.font = `700 9.5px ${GUIDE_THEME.fontFamily}`;
+            ctx.fillText('SP', lx + iconBoxSize / 2, centerY + 0.5);
+            ctx.restore();
         } else if (item.kind === 'card') {
             drawRoundedBoxWithSoftShadow(ctx, lx, iy, iconBoxSize, iconBoxSize, 5, {
                 fill: '#fff4f8',
@@ -481,7 +508,7 @@ function drawHeaderBar(ctx: CanvasRenderingContext2D, data: CalendarMonthData, s
                 borderWidth: 1.2,
                 shadow: true,
             });
-            drawGuideStar(ctx, lx + iconBoxSize / 2, centerY + 0.5, 5.2, OFFICIAL_PINK, false);
+            drawGuideStar(ctx, lx + iconBoxSize / 2, centerY + 0.5, 5.0, OFFICIAL_PINK, false);
         } else {
             drawRoundedBoxWithSoftShadow(ctx, lx, iy, iconBoxSize, iconBoxSize, 5, {
                 fill: '#ffffff',
@@ -492,7 +519,7 @@ function drawHeaderBar(ctx: CanvasRenderingContext2D, data: CalendarMonthData, s
         }
 
         ctx.fillStyle = GUIDE_THEME.muted;
-        ctx.fillText(item.label, lx + iconBoxSize + 6, centerY);
+        ctx.fillText(item.label, lx + iconBoxSize + labelGap, centerY);
         lx += itemWidths[i] + gap;
     }
     ctx.restore();
@@ -555,9 +582,32 @@ function measureCardReleaseGroupHeight(cards: CalendarCardItem[]): number {
     return h;
 }
 
+export function measureSongCardListHeight(count: number): number {
+    if (count <= 0) return 0;
+    if (count <= 2) {
+        return count * SINGLE_SONG_CARD_HEIGHT + Math.max(0, count - 1) * SONG_CARD_GAP;
+    }
+    const shown = Math.min(count, MAX_COMPACT_SONGS);
+    const hasLeadingSingle = shown % 2 === 1;
+    const compactCount = hasLeadingSingle ? shown - 1 : shown;
+    const compactRows = compactCount / 2;
+    let h = 0;
+    if (hasLeadingSingle) {
+        h += SINGLE_SONG_CARD_HEIGHT + (compactRows > 0 ? SONG_CARD_GAP : 0);
+    }
+    if (compactRows > 0) {
+        h += compactRows * COMPACT_SONG_CARD_HEIGHT + Math.max(0, compactRows - 1) * SONG_CARD_GAP;
+    }
+    if (count > MAX_COMPACT_SONGS) {
+        h += SONG_CARD_GAP + 28;
+    }
+    return h;
+}
+
 function measureDailyCellContentHeight(
     birthdays: CalendarBirthdayItem[],
     songs: CalendarSongItem[],
+    specialSongs: CalendarSpecialSongItem[],
     cards: CalendarCardItem[],
 ): number {
     let h = 0;
@@ -566,16 +616,11 @@ function measureDailyCellContentHeight(
     }
     if (songs.length > 0) {
         if (h > 0) h += 6;
-        if (songs.length <= 2) {
-            h += songs.length * SINGLE_SONG_CARD_HEIGHT + Math.max(0, songs.length - 1) * SONG_CARD_GAP;
-        } else {
-            const shown = Math.min(songs.length, MAX_COMPACT_SONGS);
-            const songRows = Math.ceil(shown / 2);
-            h += songRows * COMPACT_SONG_CARD_HEIGHT + Math.max(0, songRows - 1) * SONG_CARD_GAP;
-            if (songs.length > MAX_COMPACT_SONGS) {
-                h += SONG_CARD_GAP + 28;
-            }
-        }
+        h += measureSongCardListHeight(songs.length);
+    }
+    if (specialSongs.length > 0) {
+        if (h > 0) h += 6;
+        h += measureSongCardListHeight(specialSongs.length);
     }
     if (cards.length > 0) {
         if (h > 0) h += 6;
@@ -610,8 +655,9 @@ function computeRowHeights(data: CalendarMonthData): {
 
             const birthdays = data.birthdaysByDayUtc.get(cell.dayUtcMs) ?? [];
             const songs = data.songsByDayUtc.get(cell.dayUtcMs) ?? [];
+            const specialSongs = data.specialSongsByDayUtc?.get(cell.dayUtcMs) ?? [];
             const cards = data.cardsByDayUtc.get(cell.dayUtcMs) ?? [];
-            const dailyHeight = measureDailyCellContentHeight(birthdays, songs, cards);
+            const dailyHeight = measureDailyCellContentHeight(birthdays, songs, specialSongs, cards);
             const totalCellHeight = barsBottom + dailyHeight + (dailyHeight > 0 ? 12 : 8);
             if (totalCellHeight > maxRowHeight) {
                 maxRowHeight = totalCellHeight;
@@ -801,9 +847,81 @@ function drawWeekEventBar(
     ctx.restore();
 }
 
+function hexToRgb(hex: string): [number, number, number] {
+    const clean = String(hex ?? '').replace('#', '').trim();
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return [243, 24, 100];
+    return [
+        parseInt(clean.slice(0, 2), 16),
+        parseInt(clean.slice(2, 4), 16),
+        parseInt(clean.slice(4, 6), 16),
+    ];
+}
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+    r /= 255;
+    g /= 255;
+    b /= 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    let h = 0;
+    let s = 0;
+    const l = (max + min) / 2;
+    if (max !== min) {
+        const d = max - min;
+        s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        switch (max) {
+            case r:
+                h = (g - b) / d + (g < b ? 6 : 0);
+                break;
+            case g:
+                h = (b - r) / d + 2;
+                break;
+            case b:
+                h = (r - g) / d + 4;
+                break;
+        }
+        h *= 60;
+    }
+    return [h, s, l];
+}
+
+function hslStr(h: number, s: number, l: number, alpha = 1): string {
+    const hue = Math.round(h);
+    const sat = Math.round(s * 100);
+    const light = Math.round(l * 100);
+    return alpha < 1 ? `hsla(${hue}, ${sat}%, ${light}%, ${alpha})` : `hsl(${hue}, ${sat}%, ${light}%)`;
+}
+
+function buildAdaptiveBirthdayAccentPalette(colorCode?: string): {
+    pillFill: string;
+    pillBorder: string;
+    pillText: string;
+} {
+    const [r, g, b] = hexToRgb(colorCode ?? '');
+    const [h, s, l] = rgbToHsl(r, g, b);
+    const mixWithWhite = (ratio: number) => {
+        const mr = Math.round(r * ratio + 255 * (1 - ratio));
+        const mg = Math.round(g * ratio + 255 * (1 - ratio));
+        const mb = Math.round(b * ratio + 255 * (1 - ratio));
+        return `rgb(${mr}, ${mg}, ${mb})`;
+    };
+    const isLowSat = s < 0.12;
+    const isWarmYellow = !isLowSat && h >= 40 && h <= 72;
+    const borderL = isLowSat ? 0.55 : Math.max(0.36, Math.min(l, isWarmYellow ? 0.45 : 0.50));
+    const textL = isLowSat ? 0.32 : isWarmYellow ? 0.28 : Math.min(l, 0.33);
+
+    return {
+        pillFill: mixWithWhite(isWarmYellow ? 0.20 : 0.14),
+        pillBorder: hslStr(h, s, borderL, 0.72),
+        pillText: hslStr(h, s, textL),
+    };
+}
+
 function drawBirthdayBadge(
     ctx: CanvasRenderingContext2D,
     item: CalendarBirthdayItem,
+    month: number,
+    day: number,
     x: number,
     y: number,
     width: number,
@@ -811,8 +929,11 @@ function drawBirthdayBadge(
     icon: Image | null,
     birthdayIcon: Image | null,
 ): void {
-    const accentColor = item.character.colorCode || OFFICIAL_PINK;
+    const rawColorCode = item.character.colorCode || (item.character.data as { colorCode?: string } | undefined)?.colorCode;
+    const accentColor = rawColorCode || OFFICIAL_PINK;
     const birthdayFill = '#fff2f7';
+    const palette = buildAdaptiveBirthdayAccentPalette(accentColor);
+
     drawCardSurfaceWithWatermark(
         ctx,
         x,
@@ -827,29 +948,30 @@ function drawBirthdayBadge(
             shadow: true,
         },
         birthdayIcon,
-        { targetSize: 54, visibleWidthRatio: 0.76, topOffset: 4, alpha: 0.26 },
+        { targetSize: 60, visibleWidthRatio: 0.74, topOffset: 5, alpha: 0.25 },
     );
 
     let textX = x + 10;
     if (icon) {
-        const avatarSize = 34;
+        const avatarSize = 40;
+        const ax = x + 7;
         const ay = y + (BIRTHDAY_BADGE_HEIGHT - avatarSize) / 2;
         ctx.save();
         ctx.beginPath();
-        ctx.arc(x + 8 + avatarSize / 2, y + BIRTHDAY_BADGE_HEIGHT / 2, avatarSize / 2, 0, Math.PI * 2);
+        ctx.arc(ax + avatarSize / 2, y + BIRTHDAY_BADGE_HEIGHT / 2, avatarSize / 2, 0, Math.PI * 2);
         ctx.clip();
-        drawCrispImage(ctx, icon, x + 8, ay, avatarSize, avatarSize);
+        drawCrispImage(ctx, icon, ax, ay, avatarSize, avatarSize);
         ctx.restore();
 
         ctx.save();
         ctx.beginPath();
-        ctx.arc(x + 8 + avatarSize / 2, y + BIRTHDAY_BADGE_HEIGHT / 2, avatarSize / 2, 0, Math.PI * 2);
+        ctx.arc(ax + avatarSize / 2, y + BIRTHDAY_BADGE_HEIGHT / 2, avatarSize / 2, 0, Math.PI * 2);
         ctx.strokeStyle = accentColor;
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.6;
         ctx.stroke();
         ctx.restore();
 
-        textX = x + 8 + avatarSize + 8;
+        textX = ax + avatarSize + 8;
     }
 
     const priority: Server[] = [...new Set([server, Server.cn, Server.tw, Server.jp, Server.en])];
@@ -863,6 +985,57 @@ function drawBirthdayBadge(
     }
     if (!charName) charName = `#${item.characterId}`;
 
+    const rightEdge = x + width - 8;
+    const availW = rightEdge - textX;
+
+    // Row 1: "ID: xx" + adaptive accent capsule "M月D日"
+    const idText = `ID: ${item.characterId}`;
+    const dateText = `${month}月${day}日`;
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 12px ${GUIDE_THEME.fontFamily}`;
+    const idW = ctx.measureText(idText).width;
+    ctx.font = `700 11px ${GUIDE_THEME.fontFamily}`;
+    const dateTextW = ctx.measureText(dateText).width;
+    const pillPadX = 6;
+    const pillH = 17;
+    const pillW = dateTextW + pillPadX * 2;
+    const idDateGap = 11;
+    const minPillOffsetX = 49;
+    const px = Math.max(idW + idDateGap, minPillOffsetX);
+    const totalRow1W = px + pillW;
+    const row1Scale = totalRow1W > availW ? Math.max(0.78, availW / totalRow1W) : 1;
+
+    ctx.translate(textX, y + 17);
+    if (row1Scale < 1) ctx.scale(row1Scale, 1);
+
+    ctx.textAlign = 'left';
+    ctx.font = `700 12px ${GUIDE_THEME.fontFamily}`;
+    ctx.fillStyle = '#e3286c';
+    if (birthdayIcon) {
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 2.3;
+        ctx.strokeStyle = birthdayFill;
+        ctx.strokeText(idText, 0, 0);
+    }
+    ctx.fillText(idText, 0, 0);
+
+    const py = -pillH / 2;
+    roundedRectPath(ctx, px, py, pillW, pillH, pillH / 2);
+    ctx.fillStyle = palette.pillFill;
+    ctx.fill();
+    ctx.lineWidth = 1.05;
+    ctx.strokeStyle = palette.pillBorder;
+    ctx.stroke();
+
+    ctx.fillStyle = palette.pillText;
+    ctx.textAlign = 'center';
+    ctx.font = `700 11px ${GUIDE_THEME.fontFamily}`;
+    ctx.fillText(dateText, px + pillW / 2, 0.5);
+    ctx.restore();
+
+    // Row 2: "xxxx 生日"
     ctx.save();
     ctx.fillStyle = '#b81858';
     ctx.textAlign = 'left';
@@ -872,8 +1045,8 @@ function drawBirthdayBadge(
         ctx,
         `${charName} 生日`,
         textX,
-        y + BIRTHDAY_BADGE_HEIGHT / 2,
-        x + width - 8 - textX,
+        y + 38,
+        availW,
         0.85,
         birthdayIcon ? { color: birthdayFill, width: 2.5 } : undefined,
     );
@@ -1197,6 +1370,296 @@ function drawCompactSongCard(
     ctx.restore();
 }
 
+function drawSpecialDifficultyBadge(
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    x: number,
+    centerY: number,
+    height: number,
+    fontSize: number,
+    padX: number,
+): number {
+    ctx.save();
+    ctx.font = `700 ${fontSize}px ${GUIDE_THEME.fontFamily}`;
+    const textW = ctx.measureText(text).width;
+    const pillW = textW + padX * 2;
+    const pillY = centerY - height / 2;
+    const radius = height / 2;
+
+    ctx.fillStyle = 'rgba(200, 43, 146, 0.16)';
+    roundedRectPath(ctx, x, pillY + 1.5, pillW, height, radius);
+    ctx.fill();
+
+    const grad = ctx.createLinearGradient(x, pillY, x + pillW, pillY + height);
+    grad.addColorStop(0, '#c82b92');
+    grad.addColorStop(0.65, '#df47ae');
+    grad.addColorStop(1, '#ec62be');
+    ctx.fillStyle = grad;
+    roundedRectPath(ctx, x, pillY, pillW, height, radius);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + pillW / 2, centerY + 0.5);
+    ctx.restore();
+    return pillW;
+}
+
+function drawSingleSpecialSongCard(
+    ctx: CanvasRenderingContext2D,
+    song: CalendarSpecialSongItem,
+    x: number,
+    y: number,
+    width: number,
+    server: Server,
+    jacket: Image | null,
+    bandIcon: Image | null,
+): void {
+    drawCardSurfaceWithWatermark(
+        ctx,
+        x,
+        y,
+        width,
+        SINGLE_SONG_CARD_HEIGHT,
+        10,
+        {
+            fill: SPECIAL_SURFACE_FILL,
+            borderColor: SPECIAL_BORDER_COLOR,
+            borderWidth: 1.3,
+            shadow: true,
+        },
+        bandIcon,
+        {
+            targetSize: 64,
+            visibleWidthRatio: 0.72,
+            topOffset: 7,
+            alpha: 0.24,
+        },
+    );
+
+    const jacketSize = 42;
+    const jx = x + 7;
+    const jy = y + (SINGLE_SONG_CARD_HEIGHT - jacketSize) / 2;
+    if (jacket) {
+        drawAlignedRoundedCalendarThumb(ctx, jacket, jx, jy, jacketSize, {
+            radius: 7,
+            titleMatched: true,
+            shadow: true,
+            border: true,
+            borderColor: SPECIAL_JACKET_BORDER_COLOR,
+        });
+    } else {
+        drawRoundedBoxWithSoftShadow(ctx, jx, jy, jacketSize, jacketSize, 7, {
+            fill: '#f8eaf4',
+            borderColor: SPECIAL_JACKET_BORDER_COLOR,
+            shadow: false,
+        });
+    }
+
+    const textX = jx + jacketSize + 8;
+    const rightEdge = x + width - 6;
+    const availW = rightEdge - textX;
+    const songTitle = resolveSongDisplayTitle(song, server);
+    const bandInfo = resolveSongBandInfo(song.bandId);
+
+    const badgeText = song.playLevel != null ? `SP Lv.${song.playLevel}` : 'SPECIAL';
+    const pillW = drawSpecialDifficultyBadge(ctx, badgeText, textX, y + 17, 18, 11, 6.5);
+    const idX = textX + pillW + 6;
+    const idAvailW = Math.max(24, rightEdge - idX);
+
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = SPECIAL_ACCENT_TEXT;
+
+    if (bandIcon) {
+        ctx.font = `700 12.5px ${GUIDE_THEME.fontFamily}`;
+        drawFittedText(ctx, `ID: ${song.songId}`, idX, y + 17, idAvailW - 2, 0.85, {
+            color: SPECIAL_TITLE_HALO,
+            width: 2.5,
+        });
+    } else {
+        const idText = `#${song.songId}`;
+        ctx.font = `700 12px ${GUIDE_THEME.fontFamily}`;
+        const idWidth = ctx.measureText(idText).width;
+        const fallbackLabel = bandInfo.type === 'icon' ? `#${bandInfo.iconBandId}` : bandInfo.label;
+
+        setFontStyle(ctx, 10.5, 'old');
+        const pillPadX = 4.5;
+        const pillHeight = 17;
+        const maxBandPillW = Math.max(26, rightEdge - (idX + Math.min(idWidth, idAvailW * 0.55) + 4));
+        const fittedBand = fitSingleLineText(ctx, fallbackLabel, Math.max(18, maxBandPillW - pillPadX * 2), 0.82);
+
+        let drawnIdMaxW = idAvailW;
+        if (fittedBand.text) {
+            const bandPillW = Math.min(maxBandPillW, fittedBand.renderedWidth + pillPadX * 2);
+            const bandPillX = rightEdge - bandPillW;
+            const bandPillY = y + 17 - pillHeight / 2;
+            drawnIdMaxW = Math.max(20, bandPillX - idX - 4);
+
+            ctx.save();
+            roundedRectPath(ctx, bandPillX, bandPillY, bandPillW, pillHeight, 5);
+            ctx.fillStyle = '#f6e9f2';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(218, 62, 162, 0.24)';
+            ctx.lineWidth = 0.8;
+            ctx.stroke();
+
+            ctx.fillStyle = '#6c5264';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            if (fittedBand.scale < 1) {
+                ctx.translate(bandPillX + pillPadX, y + 17);
+                ctx.scale(fittedBand.scale, 1);
+                ctx.fillText(fittedBand.text, 0, 0);
+            } else {
+                ctx.fillText(fittedBand.text, bandPillX + pillPadX, y + 17);
+            }
+            ctx.restore();
+        }
+
+        ctx.fillStyle = SPECIAL_ACCENT_TEXT;
+        ctx.font = `700 12px ${GUIDE_THEME.fontFamily}`;
+        drawFittedText(ctx, idText, idX, y + 17, drawnIdMaxW, 0.85);
+    }
+
+    ctx.fillStyle = GUIDE_THEME.text;
+    setFontStyle(ctx, 14, 'old');
+    drawFittedText(
+        ctx,
+        songTitle,
+        textX,
+        y + 39,
+        availW - 2,
+        0.85,
+        bandIcon ? { color: SPECIAL_TITLE_HALO, width: 2.6 } : undefined,
+    );
+    ctx.restore();
+}
+
+function drawCompactSpecialSongCard(
+    ctx: CanvasRenderingContext2D,
+    song: CalendarSpecialSongItem,
+    x: number,
+    y: number,
+    width: number,
+    server: Server,
+    jacket: Image | null,
+    bandIcon: Image | null,
+): void {
+    drawCardSurfaceWithWatermark(
+        ctx,
+        x,
+        y,
+        width,
+        COMPACT_SONG_CARD_HEIGHT,
+        9,
+        {
+            fill: SPECIAL_SURFACE_FILL,
+            borderColor: SPECIAL_BORDER_COLOR,
+            borderWidth: 1.25,
+            shadow: true,
+        },
+        bandIcon,
+        {
+            targetSize: 50,
+            visibleWidthRatio: 0.70,
+            topOffset: 6,
+            alpha: 0.24,
+        },
+    );
+
+    const jacketSize = 32;
+    const jx = x + 4.5;
+    const jy = y + (COMPACT_SONG_CARD_HEIGHT - jacketSize) / 2;
+    if (jacket) {
+        drawAlignedRoundedCalendarThumb(ctx, jacket, jx, jy, jacketSize, {
+            radius: 6,
+            titleMatched: true,
+            shadow: true,
+            border: true,
+            borderColor: SPECIAL_JACKET_BORDER_COLOR,
+        });
+    } else {
+        drawRoundedBoxWithSoftShadow(ctx, jx, jy, jacketSize, jacketSize, 6, {
+            fill: '#f8eaf4',
+            borderColor: SPECIAL_JACKET_BORDER_COLOR,
+            shadow: false,
+        });
+    }
+
+    const textX = jx + jacketSize + 4.5;
+    const rightEdge = x + width - 4;
+    const availW = rightEdge - textX;
+    const songTitle = resolveSongDisplayTitle(song, server);
+
+    const badgeText = song.playLevel != null ? `SP${song.playLevel}` : 'SP';
+    const pillW = drawSpecialDifficultyBadge(ctx, badgeText, textX, y + 15, 14.5, 9.5, 3.5);
+    const idX = textX + pillW + 2.5;
+    const idAvailW = Math.max(16, rightEdge - idX);
+
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = SPECIAL_ACCENT_TEXT;
+    ctx.font = `700 10px ${GUIDE_THEME.fontFamily}`;
+
+    drawFittedText(
+        ctx,
+        `#${song.songId}`,
+        idX,
+        y + 15,
+        idAvailW,
+        0.78,
+        bandIcon ? { color: SPECIAL_TITLE_HALO, width: 2.2 } : undefined,
+    );
+
+    ctx.fillStyle = GUIDE_THEME.text;
+    setFontStyle(ctx, 11, 'old');
+    drawFittedText(
+        ctx,
+        songTitle,
+        textX,
+        y + 33,
+        availW,
+        0.85,
+        bandIcon ? { color: SPECIAL_TITLE_HALO, width: 2.4 } : undefined,
+    );
+    ctx.restore();
+}
+
+function drawSongOverflowBar(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    width: number,
+    label: string,
+    {
+        fill = GUIDE_THEME.surfaceTint,
+        borderColor = GUIDE_THEME.border,
+        textColor = GUIDE_THEME.primary,
+    }: {
+        fill?: string;
+        borderColor?: string;
+        textColor?: string;
+    } = {},
+): void {
+    drawRoundedBoxWithSoftShadow(ctx, x, y, width, 28, 8, {
+        fill,
+        borderColor,
+        borderWidth: 1,
+        shadow: true,
+    });
+    ctx.save();
+    ctx.fillStyle = textColor;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    setFontStyle(ctx, 13, 'old');
+    ctx.fillText(label, x + width / 2, y + 14);
+    ctx.restore();
+}
+
 function drawCardReleaseGroup(
     ctx: CanvasRenderingContext2D,
     cards: CalendarCardItem[],
@@ -1356,6 +1819,68 @@ function drawCardReleaseGroup(
     return groupHeight;
 }
 
+function drawSongCardListSection<T>(
+    items: T[],
+    x: number,
+    startY: number,
+    innerWidth: number,
+    {
+        drawSingle,
+        drawCompact,
+        drawOverflow,
+    }: {
+        drawSingle: (item: T, ix: number, iy: number, iw: number) => void;
+        drawCompact: (item: T, ix: number, iy: number, iw: number) => void;
+        drawOverflow: (ox: number, oy: number, ow: number) => void;
+    },
+): number {
+    if (items.length === 0) return startY;
+    let cursorY = startY;
+
+    if (items.length <= 2) {
+        for (let i = 0; i < items.length; i++) {
+            drawSingle(items[i], x, cursorY, innerWidth);
+            cursorY += SINGLE_SONG_CARD_HEIGHT + (i < items.length - 1 ? SONG_CARD_GAP : 0);
+        }
+        return cursorY;
+    }
+
+    const shown = items.slice(0, MAX_COMPACT_SONGS);
+    const hasLeadingSingle = shown.length % 2 === 1;
+    let compactItems = shown;
+
+    if (hasLeadingSingle) {
+        drawSingle(shown[0], x, cursorY, innerWidth);
+        cursorY += SINGLE_SONG_CARD_HEIGHT;
+        compactItems = shown.slice(1);
+        if (compactItems.length > 0) {
+            cursorY += SONG_CARD_GAP;
+        }
+    }
+
+    if (compactItems.length > 0) {
+        const colGap = 8;
+        const compactW = Math.floor((innerWidth - colGap) / 2);
+        for (let i = 0; i < compactItems.length; i++) {
+            const colIdx = i % 2;
+            const rowIdx = Math.floor(i / 2);
+            const sx = x + colIdx * (compactW + colGap);
+            const sy = cursorY + rowIdx * (COMPACT_SONG_CARD_HEIGHT + SONG_CARD_GAP);
+            drawCompact(compactItems[i], sx, sy, compactW);
+        }
+        const compactRows = compactItems.length / 2;
+        cursorY += compactRows * COMPACT_SONG_CARD_HEIGHT + Math.max(0, compactRows - 1) * SONG_CARD_GAP;
+    }
+
+    if (items.length > MAX_COMPACT_SONGS) {
+        cursorY += SONG_CARD_GAP;
+        drawOverflow(x, cursorY, innerWidth);
+        cursorY += 28;
+    }
+
+    return cursorY;
+}
+
 function drawCellDailyItems(
     ctx: CanvasRenderingContext2D,
     cell: CalendarGridCell,
@@ -1366,8 +1891,9 @@ function drawCellDailyItems(
 ): void {
     const birthdays = data.birthdaysByDayUtc.get(cell.dayUtcMs) ?? [];
     const songs = data.songsByDayUtc.get(cell.dayUtcMs) ?? [];
+    const specialSongs = data.specialSongsByDayUtc?.get(cell.dayUtcMs) ?? [];
     const cards = data.cardsByDayUtc.get(cell.dayUtcMs) ?? [];
-    if (birthdays.length === 0 && songs.length === 0 && cards.length === 0) return;
+    if (birthdays.length === 0 && songs.length === 0 && specialSongs.length === 0 && cards.length === 0) return;
 
     const padX = 8;
     const cellLeft = cell.col * CELL_WIDTH + padX;
@@ -1379,6 +1905,8 @@ function drawCellDailyItems(
         drawBirthdayBadge(
             ctx,
             b,
+            cell.month,
+            cell.day,
             cellLeft,
             cursorY,
             innerWidth,
@@ -1391,68 +1919,70 @@ function drawCellDailyItems(
 
     if (songs.length > 0) {
         if (birthdays.length > 0) cursorY += 6;
-
-        if (songs.length <= 2) {
-            for (let i = 0; i < songs.length; i++) {
-                const s = songs[i];
+        cursorY = drawSongCardListSection(songs, cellLeft, cursorY, innerWidth, {
+            drawSingle: (s, ix, iy, iw) =>
                 drawSingleSongCard(
                     ctx,
                     s,
-                    cellLeft,
-                    cursorY,
-                    innerWidth,
+                    ix,
+                    iy,
+                    iw,
                     data.server,
                     assets.songJackets.get(s.songId) ?? null,
                     assets.bandIcons.get(s.bandId) ?? null,
-                );
-                cursorY += SINGLE_SONG_CARD_HEIGHT + (i < songs.length - 1 ? SONG_CARD_GAP : 0);
-            }
-        } else {
-            const colGap = 8;
-            const compactW = Math.floor((innerWidth - colGap) / 2);
-            const shown = songs.slice(0, MAX_COMPACT_SONGS);
-            for (let i = 0; i < shown.length; i++) {
-                const s = shown[i];
-                const colIdx = i % 2;
-                const rowIdx = Math.floor(i / 2);
-                const sx = cellLeft + colIdx * (compactW + colGap);
-                const sy = cursorY + rowIdx * (COMPACT_SONG_CARD_HEIGHT + SONG_CARD_GAP);
+                ),
+            drawCompact: (s, ix, iy, iw) =>
                 drawCompactSongCard(
                     ctx,
                     s,
-                    sx,
-                    sy,
-                    compactW,
+                    ix,
+                    iy,
+                    iw,
                     data.server,
                     assets.songJackets.get(s.songId) ?? null,
                     assets.bandIcons.get(s.bandId) ?? null,
-                );
-            }
-            const songRows = Math.ceil(shown.length / 2);
-            cursorY += songRows * COMPACT_SONG_CARD_HEIGHT + Math.max(0, songRows - 1) * SONG_CARD_GAP;
+                ),
+            drawOverflow: (ox, oy, ow) =>
+                drawSongOverflowBar(ctx, ox, oy, ow, `等共 ${songs.length} 首曲目上架`),
+        });
+    }
 
-            if (songs.length > MAX_COMPACT_SONGS) {
-                cursorY += SONG_CARD_GAP;
-                drawRoundedBoxWithSoftShadow(ctx, cellLeft, cursorY, innerWidth, 28, 8, {
-                    fill: GUIDE_THEME.surfaceTint,
-                    borderColor: GUIDE_THEME.border,
-                    borderWidth: 1,
-                    shadow: true,
-                });
-                ctx.save();
-                ctx.fillStyle = GUIDE_THEME.primary;
-                ctx.textAlign = 'center';
-                ctx.textBaseline = 'middle';
-                setFontStyle(ctx, 13, 'old');
-                ctx.fillText(`等共 ${songs.length} 首曲目上架`, cellLeft + innerWidth / 2, cursorY + 14);
-                ctx.restore();
-                cursorY += 28;
-            }
-        }
+    if (specialSongs.length > 0) {
+        if (birthdays.length > 0 || songs.length > 0) cursorY += 6;
+        cursorY = drawSongCardListSection(specialSongs, cellLeft, cursorY, innerWidth, {
+            drawSingle: (s, ix, iy, iw) =>
+                drawSingleSpecialSongCard(
+                    ctx,
+                    s,
+                    ix,
+                    iy,
+                    iw,
+                    data.server,
+                    assets.songJackets.get(s.songId) ?? null,
+                    assets.bandIcons.get(s.bandId) ?? null,
+                ),
+            drawCompact: (s, ix, iy, iw) =>
+                drawCompactSpecialSongCard(
+                    ctx,
+                    s,
+                    ix,
+                    iy,
+                    iw,
+                    data.server,
+                    assets.songJackets.get(s.songId) ?? null,
+                    assets.bandIcons.get(s.bandId) ?? null,
+                ),
+            drawOverflow: (ox, oy, ow) =>
+                drawSongOverflowBar(ctx, ox, oy, ow, `等共 ${specialSongs.length} 首 SP 谱面追加`, {
+                    fill: SPECIAL_SURFACE_FILL,
+                    borderColor: SPECIAL_BORDER_COLOR,
+                    textColor: SPECIAL_ACCENT_TEXT,
+                }),
+        });
     }
 
     if (cards.length > 0) {
-        if (birthdays.length > 0 || songs.length > 0) cursorY += 6;
+        if (birthdays.length > 0 || songs.length > 0 || specialSongs.length > 0) cursorY += 6;
         drawCardReleaseGroup(ctx, cards, cellLeft, cursorY, innerWidth, assets.cardIcons);
     }
 }
@@ -1522,12 +2052,12 @@ async function loadCalendarAssets(data: CalendarMonthData): Promise<LoadedCalend
         }
     }
 
-    const songMap = new Map<number, CalendarSongItem>();
-    for (const list of data.songsByDayUtc.values()) {
+    const songMap = new Map<number, { songId: number; bandId: number }>();
+    for (const list of [...data.songsByDayUtc.values(), ...(data.specialSongsByDayUtc?.values() ?? [])]) {
         const limitCount = Math.min(list.length, MAX_COMPACT_SONGS);
         for (let i = 0; i < limitCount; i++) {
             const s = list[i];
-            if (!songMap.has(s.songId)) songMap.set(s.songId, s);
+            if (!songMap.has(s.songId)) songMap.set(s.songId, { songId: s.songId, bandId: s.bandId });
         }
     }
 

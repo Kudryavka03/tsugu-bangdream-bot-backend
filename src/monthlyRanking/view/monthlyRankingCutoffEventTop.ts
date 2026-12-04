@@ -97,9 +97,9 @@ export async function drawMonthlyRankingTopRateDetail(monthlyRankingId: number, 
             }
             playerId = userInRankings[i].uid
             var user = monthlyRankingCutoffTop.getUserByUid(playerId);
-            var playerRankingImage = await drawPlayerRankingInList(user, 'white', mainServer);
+            var playerRankingImage = await drawPlayerRankingInList(user, 'white', mainServer, widthMax);
             if (playerRankingImage != undefined) {
-                list.push(resizeImage({ image: playerRankingImage, widthMax }));
+                list.push(playerRankingImage);
             }
         }
         if (list.length > 0) {
@@ -277,9 +277,9 @@ export async function drawMonthlyRankingTopSleepStat(monthlyRankingId: number, p
             }
             playerId = userInRankings[i].uid
             var user = monthlyRankingCutoffTop.getUserByUid(playerId);
-            var playerRankingImage = await drawPlayerRankingInList(user, 'white', mainServer);
+            var playerRankingImage = await drawPlayerRankingInList(user, 'white', mainServer, widthMax);
             if (playerRankingImage != undefined) {
-                list.push(resizeImage({ image: playerRankingImage, widthMax }));
+                list.push(playerRankingImage);
             }
         }
         if (list.length > 0) {
@@ -645,9 +645,9 @@ export async function drawMonthlyRankingTopRunningStatus(monthlyRankingId: numbe
             }
             playerId = userInRankings[i].uid
             var user = monthlyRankingCutoffTop.getUserByUid(playerId);
-            var playerRankingImage = await drawPlayerRankingInList(user, 'white', mainServer);
+            var playerRankingImage = await drawPlayerRankingInList(user, 'white', mainServer, widthMax);
             if (playerRankingImage != undefined) {
-                list.push(resizeImage({ image: playerRankingImage, widthMax }));
+                list.push(playerRankingImage);
             }
         }
         if (list.length > 0) {
