@@ -1,5 +1,5 @@
 import { Canvas, Image } from 'skia-canvas';
-import { drawList, drawListMerge, line } from '@/components/list';
+import { drawDailyIncrementList, drawList, drawListMerge, line } from '@/components/list';
 import { changeTimePeriodFormat, changeTimefomant } from '@/components/list/time';
 import { statusName } from '@/config';
 import { Cutoff } from '@/types/Cutoff';
@@ -53,7 +53,7 @@ export async function drawT10CutoffSummary(cutoff: Cutoff, showDailyIncrement: b
             ? '0'
             : cutoff.dailyIncrement.join('/');
             
-        list.push(await drawList({
+        list.push(await drawDailyIncrementList({
             key: `日增速 / ${ changeTimefomant(latestTime, cutoff.server) }  Day${ dayCount }  完成率${ completion }%`,
             text: dailyIncrementText,
         }));

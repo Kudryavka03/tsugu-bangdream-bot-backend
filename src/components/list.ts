@@ -1,6 +1,6 @@
 import { Canvas, Image } from 'skia-canvas';
 import { drawRoundedRectWithText } from '@/image/drawRect';
-import { drawText, drawTextWithImages, releaseCanvas, setFontStyleArgs } from '@/image/text';
+import { drawDailyIncrementText, drawText, drawTextWithImages, releaseCanvas, setFontStyleArgs } from '@/image/text';
 import { drawDottedLine } from '@/image/dottedLine'
 import { Server, getServerByPriority, getIcon } from '@/types/Server'
 import { stackImageHorizontal } from '@/components/utils';
@@ -115,6 +115,42 @@ export function drawListTextWithImages({
 }
 
 
+function composeListRow({
+    key,
+    textImage,
+    maxWidth,
+    RoundedRectColor,
+    RoundedRectTextColor,
+    leftPadding,
+}: {
+    key?: string;
+    textImage: Canvas;
+    maxWidth: number;
+    RoundedRectColor?: string;
+    RoundedRectTextColor?: string;
+    leftPadding: number;
+}): Canvas {
+    if (key == undefined) {
+        return leftPadding > 0
+            ? stackImageHorizontal([new Canvas(leftPadding, 1), textImage])
+            : textImage;
+    }
+    const keyImage = drawRoundedRectWithText({
+        text: key,
+        textSize: 30,
+        color: RoundedRectColor,
+        textColor: RoundedRectTextColor,
+    });
+    const ymax = textImage.height + keyImage.height + 10;
+    const canvas = new Canvas(maxWidth, ymax);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(keyImage, 0, 0);
+    if (textImage.height != 0) {
+        ctx.drawImage(textImage, leftPadding, keyImage.height + 10);
+    }
+    return canvas;
+}
+
 //画表格中的一行
 export function drawList({
     key,
@@ -130,46 +166,56 @@ export function drawList({
     leftPadding = 20,
 
 }: ListOptions): Canvas {
-    const xmax = maxWidth - 40
-    const keyImage = key === undefined ? undefined : drawRoundedRectWithText({
-        text: key,
-        textSize: 30,
-        color:RoundedRectColor,
-        textColor:RoundedRectTextColor
-    });
-    var isNeedToRelease = false
-    var textImage: Canvas
+    const xmax = maxWidth - 40;
+    var textImage: Canvas;
     if (typeof text == "string") {
         textImage = drawText({ text, maxWidth: xmax, lineHeight, textSize, color });
-        isNeedToRelease = true
-    }
-    else if (content != undefined) {
+    } else if (content != undefined) {
         textImage = drawTextWithImages({
             content,
             maxWidth: xmax,
             lineHeight,
             textSize,
             spacing,
-            color
+            color,
         });
-        isNeedToRelease = true
+    } else {
+        textImage = new Canvas(0, 0);
     }
-    else {
-        textImage = new Canvas(0, 0)
-    }
-    if (key == undefined) {
-        return leftPadding > 0
-            ? stackImageHorizontal([new Canvas(leftPadding, 1), textImage])
-            : textImage
-    }
-    var ymax = textImage.height + keyImage.height + 10;
-    const canvas = new Canvas(maxWidth, ymax);
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(keyImage, 0, 0);
-    if(textImage.height != 0){
-        ctx.drawImage(textImage, leftPadding, keyImage.height + 10);
-    }
-    return canvas;
+    return composeListRow({
+        key,
+        textImage,
+        maxWidth,
+        RoundedRectColor,
+        RoundedRectTextColor,
+        leftPadding,
+    });
+}
+
+//画日增速列表行，保证单个日增数值不在换行时被截断
+export function drawDailyIncrementList({
+    key,
+    text,
+    textSize = 40,
+    lineHeight = textSize * 1.5,
+    color = GUIDE_THEME.text,
+    maxWidth = 800,
+    RoundedRectColor,
+    RoundedRectTextColor,
+    leftPadding = 20,
+}: Omit<ListOptions, 'content' | 'spacing'>): Canvas {
+    const xmax = maxWidth - 40;
+    const textImage = typeof text == "string"
+        ? drawDailyIncrementText({ text, maxWidth: xmax, lineHeight, textSize, color })
+        : new Canvas(0, 0);
+    return composeListRow({
+        key,
+        textImage,
+        maxWidth,
+        RoundedRectColor,
+        RoundedRectTextColor,
+        leftPadding,
+    });
 }
 
 interface tipsOptions {
@@ -507,7 +553,7 @@ export function drawImageListCenter(imageList: Array<Canvas | Image>, maxWidth =
 //画左侧有竖线的排版，用于画block时展示数据
 export function drawListWithLine(textImageList: Array<Canvas | Image>): Canvas {
     var x = 10
-    var y = 10
+    var y = 5
     var height = 0
     for (let i = 0; i < textImageList.length; i++) {
         const element = textImageList[i];

@@ -1,5 +1,5 @@
 import { Event, getRecentEventListByEventAndServer } from '@/types/Event';
-import { drawList, line } from '@/components/list';
+import { drawDailyIncrementList, drawList, line } from '@/components/list';
 import { drawDatablock } from '@/components/dataBlock'
 import { Image, Canvas } from 'skia-canvas'
 import { changeTimefomant } from '@/components/list/time';
@@ -103,7 +103,7 @@ export async function drawCutoffListOfRecentEvent(eventId: number, tier: number,
                 }))
             }
         }
-        let cutoffContent: Array<Canvas | Image | string> = []
+        let cutoffContent: string[] = []
 
         //状态
         if (cutoff.status == 'in_progress') {
@@ -135,8 +135,8 @@ export async function drawCutoffListOfRecentEvent(eventId: number, tier: number,
             cutoffContent.push(`日增: ${cutoff.dailyIncrement.join('/')}`)
             cutoffContent.push('\n')
         }
-        list.push(await drawList({
-            content: cutoffContent
+        list.push(await drawDailyIncrementList({
+            text: cutoffContent.join('')
         }))
         list.push(line)
     }

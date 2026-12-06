@@ -4,7 +4,7 @@ import { globalDefaultServer, serverNameFullList } from '@/config';
 import { drawTitle } from '@/components/title';
 import { drawDatablock } from '@/components/dataBlock';
 import { drawListByServerList, drawListWithLine } from '@/components/list';
-import { drawList, drawListMerge, line } from '@/monthlyRanking/starfx/listUi';
+import { drawList, drawListMerge, line } from '@/components/list';
 import { drawBannerImageCanvas } from '@/components/dataBlock/utils';
 import { outputFinalBuffer } from '@/image/output';
 import { Canvas, Image } from 'skia-canvas';
@@ -127,8 +127,8 @@ async function buildMonthlyRankingListBlocks(monthlyRankingList: MonthlyRanking[
 
         const server = displayedServerList[0] ?? getServerByName('jp');
         const timeBlock = drawListMerge([
-            await drawList({ key: '开始', text: changeTimefomant(monthlyRanking.startAt[server]) }),
-            await drawList({ key: '结束', text: changeTimefomant(monthlyRanking.endAt[server]) }),
+            await drawList({ key: '开始', text: changeTimefomant(monthlyRanking.startAt[server], server) }),
+            await drawList({ key: '结束', text: changeTimefomant(monthlyRanking.endAt[server], server) }),
         ], 800, false, 'top', [400, 400]);
 
         list.push(drawListWithLine([nameBlock, infoBlock, timeBlock]));

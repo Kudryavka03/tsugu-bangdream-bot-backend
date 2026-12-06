@@ -110,6 +110,14 @@ export const tierListOfServer = {
 /** 国服月榜档线（HHWX），供 mycx / mlsycx / mycxall 使用 */
 export const cnMonthlyTierList = [1, 10, 20, 30, 40, 50, 100, 200, 300, 500, 1000, 2000, 3000, 4000]
 
+/** 各服月榜档线（HHWX，JP / EN / TW / CN 相同） */
+export const monthlyTierListOfServer: Record<string, number[]> = {
+    jp: [1, 10, 20, 30, 40, 50, 100, 200, 300, 500, 1000, 2000, 3000, 4000],
+    en: [1, 10, 20, 30, 40, 50, 100, 200, 300, 500, 1000, 2000, 3000, 4000],
+    tw: [1, 10, 20, 30, 40, 50, 100, 200, 300, 500, 1000, 2000, 3000, 4000],
+    cn: [1, 10, 20, 30, 40, 50, 100, 200, 300, 500, 1000, 2000, 3000, 4000],
+}
+
 export const statusName = {
     'not_start': '未开始',
     'in_progress': '进行中',

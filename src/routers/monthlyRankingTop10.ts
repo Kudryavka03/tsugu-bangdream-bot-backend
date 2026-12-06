@@ -6,6 +6,7 @@ import { listToBase64 } from '@/routers/utils';
 import { isServer, Server, getServerByServerId } from '@/types/Server';
 import { getPresentMonthlyRanking } from '@/types/MonthlyRanking';
 import { drawMonthlyRankingTop10 } from '@/view/monthlyRankingTop10';
+import { isMonthlyRankingIdInput, resolveMonthlyRankingIdInput } from '@/monthlyRanking/monthlyRankingPeriod';
 
 const router = express.Router();
 
@@ -13,7 +14,7 @@ router.post(
     '/',
     [
         body('mainServer').custom(isServer),
-        body('monthlyRankingId').optional().isInt(),
+        body('monthlyRankingId').optional().custom(isMonthlyRankingIdInput),
         body('compress').optional().isBoolean(),
     ],
     middleware,
@@ -22,7 +23,7 @@ router.post(
         try {
             const result = await commandMonthlyRankingTop10(
                 getServerByServerId(mainServer),
-                monthlyRankingId == undefined ? undefined : Number(monthlyRankingId),
+                monthlyRankingId,
                 compress,
             );
             res.send(listToBase64(result));
@@ -36,15 +37,21 @@ router.post(
 
 export async function commandMonthlyRankingTop10(
     mainServer: Server,
-    monthlyRankingId?: number,
+    monthlyRankingId?: number | string,
     compress: boolean = false,
 ): Promise<Array<Buffer | string>> {
-    if (monthlyRankingId == undefined) {
+    const resolved = resolveMonthlyRankingIdInput(monthlyRankingId, mainServer);
+    if (resolved.ok === false) {
+        return [resolved.error];
+    }
+    const isExplicit = resolved.monthlyRankingId != undefined;
+    let resolvedId = resolved.monthlyRankingId;
+    if (resolvedId == undefined) {
         const presentMonthlyRanking = getPresentMonthlyRanking(mainServer);
         if (!presentMonthlyRanking) return [`错误: ${ mainServer } 当前没有可用月榜`];
-        monthlyRankingId = presentMonthlyRanking.monthlyRankingId;
+        resolvedId = presentMonthlyRanking.monthlyRankingId;
     }
-    return await drawMonthlyRankingTop10(Number(monthlyRankingId), mainServer, compress);
+    return await drawMonthlyRankingTop10(resolvedId, mainServer, compress, !isExplicit);
 }
 
 export { router as monthlyRankingTop10Router };

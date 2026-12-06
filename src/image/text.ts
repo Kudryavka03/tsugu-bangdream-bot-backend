@@ -91,45 +91,44 @@ export function drawTextMeasureText(text:string,textSize:number,font?: "FangZhen
     drawTextMeasureTextCache.set(MeasureTextFlags,width)
     return width
 }
-export  function drawText({
-    text,
-    textSize = 40,
-    maxWidth,
-    lineHeight = textSize * 4 / 3,
-    color = GUIDE_THEME.text,
-    font = "old",
-    forceSingleLine = false
-}: warpTextOptions): Canvas {
-
-    if (forceSingleLine){
-        var width = maxWidth = drawTextMeasureText(text,textSize,font)
+function drawTextWithWrapper(
+    {
+        text,
+        textSize = 40,
+        maxWidth,
+        lineHeight = textSize * 4 / 3,
+        color = GUIDE_THEME.text,
+        font = "old",
+        forceSingleLine = false,
+    }: warpTextOptions,
+    wrapFn: typeof wrapText,
+): Canvas {
+    if (forceSingleLine) {
+        var width = maxWidth = drawTextMeasureText(text, textSize, font);
         var canvas = new Canvas(Math.max(1, width), lineHeight);
-    }
-    else{
-        var wrappedTextData = wrapText({ text, maxWidth, lineHeight, textSize, font });
+    } else {
+        var wrappedTextData = wrapFn({ text, maxWidth, lineHeight, textSize, font });
         if (wrappedTextData.numberOfLines == 0) {
-            var canvas = new Canvas(1, lineHeight)
-        }
-        else if (wrappedTextData.numberOfLines == 1) {
-            var width = maxWidth = drawTextMeasureText(wrappedTextData.wrappedText[0],textSize,font)
+            var canvas = new Canvas(1, lineHeight);
+        } else if (wrappedTextData.numberOfLines == 1) {
+            var width = maxWidth = drawTextMeasureText(wrappedTextData.wrappedText[0], textSize, font);
             canvas = new Canvas(Math.max(1, width), lineHeight);
-        }
-        else {
-            var canvas = new Canvas(Math.max(1, maxWidth), lineHeight * wrappedTextData.numberOfLines)
+        } else {
+            var canvas = new Canvas(Math.max(1, maxWidth), lineHeight * wrappedTextData.numberOfLines);
         }
     }
-    
+
     var ctx = canvas.getContext('2d');
-    let y = lineHeight / 2 + textSize / 3
-    ctx.textBaseline = 'alphabetic'
+    let y = lineHeight / 2 + textSize / 3;
+    ctx.textBaseline = 'alphabetic';
 
     setFontStyle(ctx, textSize, font);
 
     ctx.fillStyle = color;
-    if (forceSingleLine){
+    if (forceSingleLine) {
         ctx.fillText(text, 0, y);
-    }else{
-        var wrappedText = wrappedTextData.wrappedText
+    } else {
+        var wrappedText = wrappedTextData.wrappedText;
         for (var i = 0; i < wrappedText.length; i++) {
             ctx.fillText(wrappedText[i], 0, y);
             y += lineHeight;
@@ -137,6 +136,18 @@ export  function drawText({
     }
 
     return canvas;
+}
+
+export function drawText(options: warpTextOptions): Canvas {
+    return drawTextWithWrapper(options, wrapText);
+}
+
+/**
+ * Draws slash-separated daily increment strings without splitting individual numeric
+ * tokens across wrapped lines.
+ */
+export function drawDailyIncrementText(options: warpTextOptions): Canvas {
+    return drawTextWithWrapper(options, wrapDailyIncrementText);
 }
 
 /**
@@ -259,6 +270,86 @@ export function wrapText({
 
     wrapTextCache.set(wrapFlags, result);
 
+    return result;
+}
+
+/**
+ * Wraps slash-separated daily increment text strictly at `/` boundaries so
+ * individual values (e.g. `2828/`, `1200!/`, `-10/`) never break mid-token.
+ */
+export function wrapDailyIncrementText({
+    text,
+    textSize = 40,
+    maxWidth,
+    lineHeight = textSize * 4 / 3,
+    font = "old",
+}: warpTextOptions): { numberOfLines: number; wrappedText: string[] } {
+    const cacheKey = `daily:${text}-${textSize}-${maxWidth}-${font}`;
+    if (wrapTextCache.has(cacheKey)) {
+        return wrapTextCache.get(cacheKey);
+    }
+
+    const lines: string[] = [];
+    for (const paragraph of text.split('\n')) {
+        if (paragraph === '') continue;
+
+        if (drawTextMeasureText(paragraph, textSize, font) <= maxWidth) {
+            lines.push(paragraph);
+            continue;
+        }
+
+        if (!paragraph.includes('/')) {
+            lines.push(...wrapText({ text: paragraph, textSize, maxWidth, lineHeight, font }).wrappedText);
+            continue;
+        }
+
+        const prefixMatch = paragraph.match(/^([^/\d-]+\s*)/);
+        const prefix = prefixMatch ? prefixMatch[1] : '';
+        const remainder = prefix ? paragraph.slice(prefix.length) : paragraph;
+        const parts = remainder.split('/');
+
+        const segments: string[] = [];
+        if (prefix) {
+            segments.push(prefix);
+        }
+        for (let i = 0; i < parts.length; i++) {
+            const segment = i < parts.length - 1 ? `${parts[i]}/` : parts[i];
+            if (segment) {
+                segments.push(segment);
+            }
+        }
+
+        let currentLine = '';
+        for (const segment of segments) {
+            const candidate = currentLine + segment;
+            if (measureTextUncached(candidate, textSize, font) <= maxWidth) {
+                currentLine = candidate;
+                continue;
+            }
+            if (currentLine) {
+                lines.push(currentLine);
+                currentLine = '';
+            }
+            if (measureTextUncached(segment, textSize, font) <= maxWidth) {
+                currentLine = segment;
+            } else {
+                const broken = wrapText({ text: segment, textSize, maxWidth, lineHeight, font }).wrappedText;
+                if (broken.length > 0) {
+                    lines.push(...broken.slice(0, -1));
+                    currentLine = broken[broken.length - 1];
+                }
+            }
+        }
+        if (currentLine) {
+            lines.push(currentLine);
+        }
+    }
+
+    const result = {
+        numberOfLines: lines.length,
+        wrappedText: lines,
+    };
+    wrapTextCache.set(cacheKey, result);
     return result;
 }
 

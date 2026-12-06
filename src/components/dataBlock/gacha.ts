@@ -34,7 +34,7 @@ export async function drawGachaDatablock(gacha: Gacha, topLeftText?: string, dis
         ctx.restore();
     }
 
-    drawTextToCtx(ctx, 30, bannerHeight + 10, {
+    drawTextToCtx(ctx, 30, bannerHeight + 5, {
         text: labelText,
         maxWidth: 760,
         lineHeight,

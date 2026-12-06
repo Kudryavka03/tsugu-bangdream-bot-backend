@@ -5,6 +5,7 @@ import { Event } from '@/types/Event';
 import { Server } from '@/types/Server';
 import { CutoffEventTop } from '@/types/CutoffEventTop';
 import { getPresetColor } from '@/types/Color';
+import { getMonthlyRankingDisplayName } from '@/types/monthlyRankingPeriod';
 import { drawList } from '@/components/list'
 import { stackImage } from '@/components/utils'
 
@@ -26,13 +27,17 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
         const tempColor = getPresetColor(i)
 
         const cutoff = cutoffList[i];
-        const tempEvent = new Event(cutoff.eventId)
+        const isMonthly = cutoff.eventType === 'monthly';
+        const tempEvent = isMonthly ? null : new Event(cutoff.eventId);
+        const eventTitle = isMonthly
+            ? getMonthlyRankingDisplayName(cutoff.server ?? server, cutoff.eventId)
+            : tempEvent.eventName[server];
 
         let lableName: string
         if (setStartToZero) {
-            lableName = `[${tempEvent.eventId}] ${tempEvent.eventName[server]} T${cutoff.tier}`
+            lableName = `[${cutoff.eventId}] ${eventTitle} T${cutoff.tier}`
             list.push(await drawList({
-                content: [tempColor.generateColorBlock(0.8), `[${tempEvent.eventId}] ${tempEvent.eventName[server]} T${cutoff.tier}`],
+                content: [tempColor.generateColorBlock(0.8), lableName],
                 textSize: 20,
             }))
         }
@@ -67,18 +72,19 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
             }) 
         }
         if (cutoff.status == 'in_progress') {
-            
-            datasets.push({
-                label: lableName,
-                data: cutoff.getPredictChartData(setStartToZero),
-                borderWidth: 5,
-                borderColor: [tempColor.getRGBA(1)],
-                backgroundColor: [tempColor.getRGBA(1)],
-                fill: false,
-                pointRadius: 0,
-                pointHoverRadius: 0,
-                borderDash: [10, 10],
-            })
+            if (cutoff.pCutoffs && cutoff.pCutoffs.length > 0) {
+                datasets.push({
+                    label: lableName,
+                    data: cutoff.getPredictChartData(setStartToZero),
+                    borderWidth: 5,
+                    borderColor: [tempColor.getRGBA(1)],
+                    backgroundColor: [tempColor.getRGBA(1)],
+                    fill: false,
+                    pointRadius: 0,
+                    pointHoverRadius: 0,
+                    borderDash: [10, 10],
+                })
+            }
                 
 
             if (prediction && cutoff.predictEP != null && cutoff.predictEP != 0) {

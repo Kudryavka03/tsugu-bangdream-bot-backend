@@ -1,5 +1,5 @@
 import { Event } from '@/types/Event';
-import { drawList, line } from '@/components/list';
+import { drawDailyIncrementList, drawList, line } from '@/components/list';
 import { drawDatablock } from '@/components/dataBlock'
 import { Image, Canvas } from 'skia-canvas'
 import { changeTimefomant } from '@/components/list/time';
@@ -96,9 +96,9 @@ export async function drawCutoffAll(eventId: number, mainServer: Server, compres
         }
 
 
-        list.push(await drawList({
+        list.push(await drawDailyIncrementList({
             key: `T${cutoff.tier}`,
-            content: cutoffContent
+            text: cutoffContent.join('')
         }))
         list.push(line)
     }

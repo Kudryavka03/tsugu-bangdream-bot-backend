@@ -15,7 +15,7 @@ import { logger } from '@/logger';
 import { Cutoff } from '@/types/Cutoff';
 import { drawT10CutoffSummary } from '@/view/t10CutoffSummary';
 import { getTopTierCutoffs } from '@/types/TrackerTop';
-import { isCnMonthlyServer } from '@/monthlyRanking/cn/cnMonthlyRanking';
+import { isMonthlyRankingServer } from '@/types/monthlyRankingPeriod';
 
 function getMonthlyRankingTime(monthlyRanking: MonthlyRanking, server: Server): { startAt?: number, endAt?: number } {
     let startAt = monthlyRanking.startAt[server] ?? undefined;
@@ -41,17 +41,22 @@ function getMonthlyRankingTime(monthlyRanking: MonthlyRanking, server: Server): 
 
 async function drawMonthlyRankingTopDatablock(monthlyRanking: MonthlyRanking, server: Server): Promise<Canvas> {
     const list: Canvas[] = [];
-    list.push(drawBannerImageCanvas(await monthlyRanking.getBannerImage([server])));
-    list.push(new Canvas(800, 30));
+    try {
+        list.push(drawBannerImageCanvas(await monthlyRanking.getBannerImage([server])));
+        list.push(new Canvas(800, 30));
+    } catch {
+        // Banner asset is optional.
+    }
+    const displayName = monthlyRanking.monthlyRankingName[server] ?? '';
     list.push(drawListWithLine([
         await drawList({
-            text: `ID: ${ monthlyRanking.monthlyRankingId } ${ monthlyRanking.monthlyRankingName[server] ?? '' }`,
+            text: displayName ? `ID: ${monthlyRanking.monthlyRankingId} / ${displayName}` : `ID: ${monthlyRanking.monthlyRankingId}`,
         }),
         await drawList({
-            text: '开始时间：'+changeTimefomant(monthlyRanking.startAt[server]),
+            text: '开始时间：'+changeTimefomant(monthlyRanking.startAt[server], server),
         }),
         await drawList({
-            text: '结束时间：'+changeTimefomant(monthlyRanking.endAt[server]),
+            text: '结束时间：'+changeTimefomant(monthlyRanking.endAt[server], server),
         }),
     ]));
     return await drawDatablock({ list });
@@ -61,16 +66,17 @@ export async function drawMonthlyRankingTop10(
     monthlyRankingId: number,
     mainServer: Server,
     compress: boolean,
+    allowFallbackToPrevious: boolean = false,
 ): Promise<Array<Buffer | string>> {
-    if (!isCnMonthlyServer(mainServer)) {
-        return ['月榜档线仅支持国服'];
+    if (!isMonthlyRankingServer(mainServer)) {
+        return [`错误: ${serverNameFullList[mainServer]} 暂不支持月榜档线查询`];
     }
-    const monthlyRanking = new MonthlyRanking(monthlyRankingId);
+    let monthlyRanking = new MonthlyRanking(monthlyRankingId);
     if (!monthlyRanking.isExist) {
         return ['错误: 月榜不存在'];
     }
 
-    const monthlyRankingTime = getMonthlyRankingTime(monthlyRanking, mainServer);
+    let monthlyRankingTime = getMonthlyRankingTime(monthlyRanking, mainServer);
     let trackerTop = new TrackerTop10({
         eventId: monthlyRankingId,
         server: mainServer,
@@ -81,19 +87,23 @@ export async function drawMonthlyRankingTop10(
     await trackerTop.initFull();
     //console.log(trackerTop.points)
     if (!trackerTop.isExist) {
-
+        if (!allowFallbackToPrevious || monthlyRankingId <= 1) {
+            return [`错误: ${ serverNameFullList[mainServer] } 月榜不存在或数据不足`];
+        }
+        monthlyRankingId -= 1;
+        monthlyRanking = new MonthlyRanking(monthlyRankingId);
+        monthlyRankingTime = getMonthlyRankingTime(monthlyRanking, mainServer);
         trackerTop = new TrackerTop10({
-            eventId: --monthlyRankingId,
+            eventId: monthlyRankingId,
             server: mainServer,
             type: 'monthly',
             startAt: monthlyRankingTime.startAt,
             endAt: monthlyRankingTime.endAt,
         });
         await trackerTop.initFull();
-        if (!trackerTop.isExist){
+        if (!trackerTop.isExist) {
             return [`错误: ${ serverNameFullList[mainServer] } 月榜不存在或数据不足`];
         }
-
     }
 
     const monthlyCutoff = new Cutoff(monthlyRankingId, mainServer, 10, {

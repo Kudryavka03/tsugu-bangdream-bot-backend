@@ -4,7 +4,7 @@ import { getReplyFromBackend } from "../api/getReplyFromBackend"
 
 import { Config } from '../config';
 
-export async function commandMonthlyRankingCutoffAll(config: Config, mainServer: Server, monthlyRankingId: number): Promise<Array<Buffer | string>> {
+export async function commandMonthlyRankingCutoffAll(config: Config, mainServer: Server, monthlyRankingId?: number | string): Promise<Array<Buffer | string>> {
     return await getReplyFromBackend(`${config.backendUrl}/monthlyRankingCutoffAll`, {
         mainServer,
         monthlyRankingId,

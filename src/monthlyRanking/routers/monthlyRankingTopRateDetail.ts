@@ -7,6 +7,7 @@ import { middleware } from '@/routers/middleware';
 import { Request, Response } from 'express';
 import { drawMonthlyRankingTopRateDetail } from "@/monthlyRanking/view/monthlyRankingCutoffEventTop";
 import { getPresentMonthlyRanking } from "@/types/MonthlyRanking";
+import { isMonthlyRankingIdInput, resolveMonthlyRankingIdInput } from '@/monthlyRanking/monthlyRankingPeriod';
 
 const router = express.Router();
 
@@ -14,7 +15,7 @@ router.post(
     '/',
     [
         body('mainServer').custom(isServer),
-        body('monthlyRankingId').optional().isInt(),
+        body('monthlyRankingId').optional().custom(isMonthlyRankingIdInput),
         body('playerId').optional().isInt(),
         body('tier').optional().isInt(),
         body('day').optional().isInt(),
@@ -37,12 +38,23 @@ router.post(
     }
 );
 
-export async function commandMonthlyRankingTopRateDetail(mainServer: Server, monthlyRankingId: number, playerId: number, tier: number, compress: boolean, day: number, limit: string, maxCount?: number): Promise<Array<Buffer | string>> {
+export async function commandMonthlyRankingTopRateDetail(mainServer: Server, monthlyRankingId: number | string | undefined, playerId: number, tier: number, compress: boolean, day: number, limit: string, maxCount?: number): Promise<Array<Buffer | string>> {
     if (!playerId && !tier) {
         return ['请输入玩家id或排名']
     }
-    monthlyRankingId ||= getPresentMonthlyRanking(mainServer).monthlyRankingId
-    return await drawMonthlyRankingTopRateDetail(monthlyRankingId, playerId, tier, day, limit, maxCount, mainServer, compress)
+    const resolved = resolveMonthlyRankingIdInput(monthlyRankingId, mainServer);
+    if (resolved.ok === false) {
+        return [resolved.error];
+    }
+    let resolvedId = resolved.monthlyRankingId;
+    if (resolvedId == undefined) {
+        const presentMonthlyRanking = getPresentMonthlyRanking(mainServer);
+        if (!presentMonthlyRanking) {
+            return [`错误: ${mainServer} 当前没有可用月榜`];
+        }
+        resolvedId = presentMonthlyRanking.monthlyRankingId;
+    }
+    return await drawMonthlyRankingTopRateDetail(resolvedId, playerId, tier, day, limit, maxCount, mainServer, compress)
 }
 
 export { router as monthlyRankingTopRateDetailRouter }

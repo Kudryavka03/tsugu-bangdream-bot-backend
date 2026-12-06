@@ -2,7 +2,7 @@ import express from 'express';
 import { body } from 'express-validator';
 import { fuzzySearch, FuzzySearchResult, isFuzzySearchResult } from '@/fuzzySearch';
 import { isInteger, listToBase64, parseSearchDate } from '@/routers/utils';
-import { isServerList, Server } from '@/types/Server';
+import { getServerByName, isServerList, Server } from '@/types/Server';
 import { middleware } from '@/routers/middleware';
 import { Request, Response } from 'express';
 import {
@@ -15,6 +15,11 @@ import {
 import mainAPI from '@/types/_Main';
 import { drawMonthlyRankingDetail } from '@/view/monthlyRankingDetail';
 import { drawMonthlyRankingList } from '@/view/monthlyRankingList';
+import {
+    isMonthlyRankingServer,
+    parseMonthlyRankingMonthToken,
+    yearMonthToMonthlyRankingId,
+} from '@/types/monthlyRankingPeriod';
 
 const router = express.Router();
 
@@ -83,6 +88,58 @@ export async function commandMonthlyRanking(
             return await drawMonthlyRankingList(tempMonthlyRankingList, displayedServerList, compress, useEasyBG);
         }
 
+        const monthParsed = parseMonthlyRankingMonthToken(normalized);
+        if (monthParsed.kind === 'invalid_month') {
+            return [monthParsed.error];
+        }
+        if (monthParsed.kind === 'month') {
+            const targetServer = displayedServerList.find((s) => isMonthlyRankingServer(s)) ?? Server.cn;
+            const resolved = yearMonthToMonthlyRankingId(targetServer, monthParsed.year, monthParsed.month);
+            if (resolved.ok === false) {
+                return [resolved.error];
+            }
+            const monthlyRanking = new MonthlyRanking(resolved.monthlyRankingId);
+            if (!monthlyRanking.isExist) {
+                return ['没有搜索到该月榜'];
+            }
+            return await drawMonthlyRankingDetail(monthlyRanking.monthlyRankingId, [targetServer], compress, useEasyBG);
+        }
+
+        const parts = normalized.split(/\s+/);
+        if (parts.length === 2) {
+            const server0 = matchSearchServerToken(parts[0]);
+            const server1 = matchSearchServerToken(parts[1]);
+            const month0 = parseMonthlyRankingMonthToken(parts[0]);
+            const month1 = parseMonthlyRankingMonthToken(parts[1]);
+            const matchedServer = server0 !== undefined && month1.kind !== 'not_month'
+                ? server0
+                : server1 !== undefined && month0.kind !== 'not_month'
+                    ? server1
+                    : undefined;
+            const matchedMonth = server0 !== undefined && month1.kind !== 'not_month'
+                ? month1
+                : server1 !== undefined && month0.kind !== 'not_month'
+                    ? month0
+                    : undefined;
+
+            if (matchedServer !== undefined && matchedMonth) {
+                if (matchedMonth.kind === 'invalid_month') {
+                    return [matchedMonth.error];
+                }
+                if (matchedMonth.kind === 'month') {
+                    const resolved = yearMonthToMonthlyRankingId(matchedServer, matchedMonth.year, matchedMonth.month);
+                    if (resolved.ok === false) {
+                        return [resolved.error];
+                    }
+                    const monthlyRanking = new MonthlyRanking(resolved.monthlyRankingId);
+                    if (!monthlyRanking.isExist) {
+                        return ['没有搜索到该月榜'];
+                    }
+                    return await drawMonthlyRankingDetail(monthlyRanking.monthlyRankingId, [matchedServer], compress, useEasyBG);
+                }
+            }
+        }
+
         const idRangeMatch = normalized.match(/^([<>])\s*(\d+)$/) || normalized.match(/^(\d+)\s*[-~]\s*(\d+)$/);
         if (idRangeMatch) {
             const tempMonthlyRankingList = getMonthlyRankingListByIdRangeFromInput(normalized);
@@ -121,6 +178,20 @@ export async function commandMonthlyRanking(
 
     sortMonthlyRankingList(tempMonthlyRankingList, displayedServerList);
     return await drawMonthlyRankingList(tempMonthlyRankingList, displayedServerList, compress, useEasyBG);
+}
+
+function matchSearchServerToken(token: string): Server | undefined {
+    const clean = token.trim();
+    if (!clean) return undefined;
+    const byName = getServerByName(clean.toLowerCase());
+    if (byName !== undefined) return byName;
+    const byFullName = getServerByName(clean);
+    if (byFullName !== undefined) return byFullName;
+    const fuzzy = fuzzySearch(clean);
+    if (fuzzy.server?.length === 1 && !fuzzy._all?.length) {
+        return fuzzy.server[0] as Server;
+    }
+    return undefined;
 }
 
 function matchMonthlyRankingKeyword(monthlyRanking: MonthlyRanking, keyword: string): boolean {

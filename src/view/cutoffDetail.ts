@@ -1,5 +1,5 @@
 import { Event } from '@/types/Event';
-import { drawList, line, drawListMerge } from '@/components/list';
+import { drawDailyIncrementList, drawList, line, drawListMerge } from '@/components/list';
 import { drawDatablock } from '@/components/dataBlock'
 import { Image, Canvas } from 'skia-canvas'
 import { changeTimePeriodFormat, changeTimefomant } from '@/components/list/time';
@@ -18,6 +18,8 @@ import mainAPI from '@/types/_Main';
 //import { drawCutoffHistoryChart } from '@/components/chart/cutoffHistoryChart';
 import { CutoffEventTop } from '@/types/CutoffEventTop';
 import { Band } from '@/types/Band';
+import { sampleCutoffAtSameElapsedTime, TimePresentEP } from '@/types/cutoffCompareHelper';
+export type { TimePresentEP };
 
 export async function drawCutoffDetail(eventId: number, tier: number, mainServer: Server, compress: boolean,eventId2?:number): Promise<Array<Buffer | string>> {
     //if (!mainAPI['events'][`${eventId}`]['endAt'][mainServer]) return [`错误: ${serverNameFullList[mainServer]} 活动不存在或未举办`]
@@ -77,8 +79,7 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
                 //预测线和时速
         const speed = cutoff.getAnyCutoffSpeedByTime()
         const speed15min = cutoff.getAnyCutoffSpeedByTime(0,15*60*1000)
-        let sameSpeed =speed==speed15min
-        sameSpeed = isNaN(speed) || isNaN(speed15min)
+        const sameSpeed = speed == speed15min || !Number.isFinite(speed) || !Number.isFinite(speed15min)
         //const lastep = cutoffs.length > 1 ? cutoffs[cutoffs.length - 2].ep : 0
         //const timeSpan = (cutoffs.length > 1 ? cutoff.latestCutoff.time - cutoffs[cutoffs.length - 2].time : cutoff.latestCutoff.time - cutoff.startAt) / (1000 * 3600)
         const showYcx2 = (tier ==1000||tier==500)
@@ -144,7 +145,7 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
         list.push(drawListMerge(tempDayIncrementList))
         list.push(line)
         const tempList = []
-        tempList.push((await drawList({
+        tempList.push((await drawDailyIncrementList({
             key: `日增速 / ${changeTimefomant(cutoff.latestCutoff.time,cutoff.server)}  Day${cutoff.getDaysOfEvent(cutoff.latestCutoff.time)+1}  完成率${Math.round((cutoff.latestCutoff.time - cutoff.startAt)/(cutoff.endAt - cutoff.startAt)*100)}%`,
             text: `${cutoff.dailyIncrement.length == 0?0:cutoff.dailyIncrement.join('/')}`
         })))
@@ -202,7 +203,7 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
         list.push(line)
         const tempList = []
         //console.log(cutoff.dailyIncrement)
-        tempList.push((await drawList({
+        tempList.push((await drawDailyIncrementList({
             key: '日增速',
             text: `${cutoff.dailyIncrement.join('/')}`
         })))
@@ -362,8 +363,7 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
         //预测线和时速
         const speed = cutoff.getAnyCutoffSpeedByTime()
         const speed15min = cutoff.getAnyCutoffSpeedByTime(0,15*60*1000)
-        let sameSpeed =speed==speed15min
-        sameSpeed = isNaN(speed) || isNaN(speed15min)
+        const sameSpeed = speed == speed15min || !Number.isFinite(speed) || !Number.isFinite(speed15min)
         //if (speed=speed15min)
         const cutoffs = cutoff.cutoffs
         const showYcx2 = (tier ==1000||tier==500)
@@ -428,7 +428,7 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
         list.push(drawListMerge(tempDayIncrementList))
         list.push(line)
         const tempList = []
-        tempList.push((await drawList({
+        tempList.push((await drawDailyIncrementList({
             key: `日增速 / ${changeTimefomant(cutoff.latestCutoff.time,cutoff.server)}  Day${cutoff.getDaysOfEvent(cutoff.latestCutoff.time)+1}  完成率${Math.round((cutoff.latestCutoff.time - cutoff.startAt)/(cutoff.endAt - cutoff.startAt)*100)}%`,
             text: `${cutoff.dailyIncrement.length == 0?0:cutoff.dailyIncrement.join('/')}`
         })))
@@ -487,7 +487,7 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
         list.push(line)
         const tempList = []
         //console.log(cutoff.dailyIncrement)
-        tempList.push((await drawList({
+        tempList.push((await drawDailyIncrementList({
             key: '日增速',
             text: `${cutoff.dailyIncrement.join('/')}`
         })))
@@ -536,9 +536,11 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
             let tpEP:TimePresentEP = getTimePresentEP(cutoffGroupResult[i],precent,compareEventRateOfFirstEvent[i],cutoff)
             if (tpEP.value!=0){
                 let speedCmp = cutoffGroupResult[i].getAnyCutoffSpeedByTime(tpEP.time)
-                let speedCmp1 = cutoffGroupResult[i].getAnyCutoffSpeedByTime(tpEP.time)
-                let speedText =""
-                if (speedCmp==speedCmp1) speedText=`原始15分时速：${speedCmp1} / 补偿15分时速: ${Math.round(compareEventRateOfFirstEvent[i]*speedCmp1)}\n`
+                let speedCmp1 = cutoffGroupResult[i].getAnyCutoffSpeedByTime(tpEP.time, 15 * 60 * 1000)
+                let speedText = ""
+                if (Number.isFinite(speedCmp1) && speedCmp != speedCmp1) {
+                    speedText = `原始15分时速：${speedCmp1} / 补偿15分时速: ${Math.round(compareEventRateOfFirstEvent[i]*speedCmp1)}\n`
+                }
                 list.push(await drawList({
                     key: '同一时刻对比',
                     text: `原始分：${tpEP.value} / 补偿分: ${tpEP.valueWithRatio}\n${speedText}原始时速：${speedCmp} / 补偿时速: ${Math.round(compareEventRateOfFirstEvent[i]*speedCmp)}\n取样时间：${changeTimefomant(tpEP.time,mainServer)}`
@@ -564,7 +566,7 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
         list.push(line)
         const tempList = []
         //console.log(cutoff2.dailyIncrement)
-        tempList.push((await drawList({
+        tempList.push((await drawDailyIncrementList({
             key: '日增速',
             text: `${cutoffGroupResult[i].dailyIncrement.join('/')}`
         })))
@@ -629,101 +631,9 @@ export async function getTop10AvgScore(event:Event,mainServer:Server,record:Map<
     return result
 }
 
-export interface TimePresentEP {
-    value: number;
-    valueWithRatio: number;
-    time: number;
-}
-// 取得特定百分比时候的EP
-export function getTimePresentEP(cutoff:Cutoff,present:number,ratio:number,cutoff2:Cutoff){    // 接受cutoff数据，百分比，比值
-    //console.log(present)
-      let debugflags = false
-    if (!cutoff || cutoff.cutoffs.length < 1){
-        return {value:0,valueWithRatio:0,time:cutoff.endAt} as TimePresentEP
-    }
-    if (!cutoff2 || cutoff2.cutoffs.length < 1){
-        return {value:0,valueWithRatio:0,time:cutoff.endAt} as TimePresentEP
-    }
-    let startTime = cutoff.startAt
-    // 修正startTime，对齐主预测先
-    let mainCutoffHours = new Date(cutoff2.startAt).getHours()
-    startTime = new Date(startTime).setHours(mainCutoffHours)
-    let endTime = cutoff.endAt
-    mainCutoffHours = new Date(cutoff2.endAt).getHours()
-    if (new Date(endTime).getHours()!= mainCutoffHours){
-        if (debugflags) console.log('debug',new Date(endTime).getHours())
-        endTime = new Date(endTime).setHours(mainCutoffHours)
-    if (debugflags) console.log('debug',new Date(endTime).getHours())
-    }
-    let length = endTime - startTime
-    //console.log('cutoff1 length',length)
-    //console.log('cutoff2 length',cutoff2.endAt - cutoff2.startAt)
-    let targetLength = startTime + length * present
-    // 寻找最符合目标的时间
-    let data = cutoff.cutoffs
-    let index = Math.round((cutoff.cutoffs.length)/2)
-    let index1 = 0
-    let findLeft = true // 是否往左找
-    let stopFlags = false
-    let presentNearest = Infinity
-    let presentNearestIndex = Infinity
-    let absPresent = Infinity
-    let curPresent = Infinity
-    while (!stopFlags){
-        if(debugflags)console.log('index:',index,'index1',index1)
-        if (index > data.length-1){
-            return {value:data[data.length-1].ep,valueWithRatio:Math.round(data[data.length-1].ep * ratio),time:data[data.length-1].time} as TimePresentEP
-        }
-        if (index < 0){
-            return {value:data[0].ep,valueWithRatio:Math.round(data[0].ep * ratio),time:data[0].time} as TimePresentEP
-        }
-        curPresent = (data[index].time - startTime) / length
-        absPresent = Math.abs(curPresent-present)
-        if (((data[index].time - startTime) / length) > present){
-            if(debugflags)console.log('>',curPresent,present,(((data[index].time - startTime) / length) > present))
-            //console.log('<',((data[index].time - startTime) / length),present,(((data[index].time - startTime) / length) < present))
-            if (absPresent <= presentNearest){
-                presentNearest = absPresent
-                presentNearestIndex = index
-                if (debugflags) console.log('找到更好的present：',curPresent,'差值',absPresent)
-            }
-            findLeft = true // 往左找
-        }
-        if (((data[index].time - startTime) / length) < present){
-            //console.log('>',((data[index].time - startTime) / length),present,(((data[index].time - startTime) / length) > present))
-            if(debugflags)console.log('<',curPresent,present,(((data[index].time - startTime) / length) < present))
-            if (absPresent <= presentNearest){
-                presentNearest = absPresent
-                presentNearestIndex = index
-                if (debugflags) console.log('找到更好的present：',curPresent,'差值',absPresent)
-            }
-            findLeft = false    // 往右找
-        }
-        if (((data[index].time - startTime)/ length) == present){
-            return {value:data[index].ep,valueWithRatio:Math.round(data[index].ep * ratio),time:data[index].time} as TimePresentEP
-        }
-        let count = Math.abs(index - index1)
-        if (count <=1){
-            stopFlags = true
-
-        }
-        if (findLeft === true){  // 如果往左边找 
-            if(debugflags)console.log('当前Index',index,'当前数据',data[index],'当钱present',curPresent,'targetNum',present,'往左边找',index - Math.ceil(Math.abs(index1-index)/2))
-                //console.log(Math.floor(Math.abs(index1-index)/2))
-            let history = index1
-            index1 = index      // 假定index当前是中间，那么往左边找中间点继续判断，index1代表上一个中间点
-            index = index - Math.ceil(Math.abs(history-index)/2) // 把index定位到0,index中间
-        }
-        if (findLeft === false){ // 如果往右边找
-            if(debugflags)console.log('当前Index',index,'当前数据',data[index],'当钱present',curPresent,'targetNum',present,'往右边找，目标Index',index +Math.ceil(Math.abs(index1-index)/2))
-            let history = index1
-            index1 = index      // 假定index当前是中间，那么往右边找中间点继续判断，index1代表上一个中间点
-            index = index +Math.ceil(Math.abs(history-index)/2) // 把index定位到index,data终点
-        }
-    }
-    if (debugflags) console.log('选择点Index',presentNearestIndex,'选择点Present',presentNearest,'target',present,'差值',Math.abs(presentNearest-present))
-    return {value:data[presentNearestIndex].ep,valueWithRatio:Math.round(data[presentNearestIndex].ep * ratio),time:data[presentNearestIndex].time} as TimePresentEP
-    // Ohno我写了个什么万一出来
+// 取得同一活动经过时长的EP
+export function getTimePresentEP(cutoff: Cutoff, _present: number, ratio: number, cutoff2: Cutoff): TimePresentEP {
+    return sampleCutoffAtSameElapsedTime(cutoff, ratio, cutoff2)
 }
 export function getPrevDifference(cutoff:Cutoff){
     let cutoffs =  cutoff.cutoffs

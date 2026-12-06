@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import path from 'path'
 import { getDateByServerTimezone, GetProbablyTimeDifference, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
 import { hasSubscriptCache, readSubscriptCache } from './CutoffCacheSystem';
+import { computeCutoffSpeedByTime } from './cutoffCompareHelper';
 
 export type ManualCutoffOptions = {
     startAt: number;
@@ -221,9 +222,11 @@ export class Cutoff {
         if (this.isExist == false) {
             return
         }
-        const event = new Event(this.eventId)
-        let start_ts = Math.floor(event.startAt[this.server] / 1000)
-        let end_ts = Math.floor(event.endAt[this.server] / 1000)
+        const event = this.event ?? (!Number.isFinite(this.startAt) || !Number.isFinite(this.endAt) ? new Event(this.eventId) : null)
+        const startMs = event ? event.startAt[this.server] : this.startAt
+        const endMs = event ? event.endAt[this.server] : this.endAt
+        let start_ts = Math.floor(startMs / 1000)
+        let end_ts = Math.floor(endMs / 1000)
         let cutoff_ts: { time: number, ep: number }[] = []
         let maxEP = 0
         for (const element of points) {
@@ -234,7 +237,7 @@ export class Cutoff {
            
         }
         try {
-            var result = predict(cutoff_ts, start_ts, end_ts, this.rate)
+            var result = predict(cutoff_ts, start_ts, end_ts, this.rate ?? 0)
         } catch (e) {
             console.log(e)
             this.predictEP = 0
@@ -283,9 +286,11 @@ export class Cutoff {
         if (this.isExist == false || !this.cutoffs) {
             return []
         }
-        const event = new Event(this.eventId)
-        const start_ts = Math.floor(event.startAt[this.server] / 1000)
-        const end_ts = Math.floor(event.endAt[this.server] / 1000)
+        const event = this.event ?? (!Number.isFinite(this.startAt) || !Number.isFinite(this.endAt) ? new Event(this.eventId) : null)
+        const startMs = event ? event.startAt[this.server] : this.startAt
+        const endMs = event ? event.endAt[this.server] : this.endAt
+        const start_ts = Math.floor(startMs / 1000)
+        const end_ts = Math.floor(endMs / 1000)
         const cutoff_ts: { time: number, ep: number,index:number }[] = []
         // 精简PredictionHistory，加快计算速度。
         for (let i = 0; i < this.cutoffs.length; i++) {
@@ -299,7 +304,7 @@ export class Cutoff {
         for (let i = 0; i < cutoff_ts.length; i++) {
             let result
             try {
-                result = predict(cutoff_ts.slice(0, i + 1), start_ts, end_ts, this.rate)
+                result = predict(cutoff_ts.slice(0, i + 1), start_ts, end_ts, this.rate ?? 0)
             } catch (e) {
                 continue
             }
@@ -516,7 +521,8 @@ export class Cutoff {
         this.dailyIncrement = dailyIncrement
         this.dailyIncrementOriginData = scoreFinal
     }
-    getYesterdayIncrementRate(days?:number){    // 从0开始。
+    getYesterdayIncrementRate(days?:number, divisor:number = 10000){    // 从0开始。
+        if (!Number.isFinite(divisor) || divisor <= 0) divisor = 10000
         if (!this.cutoffs || this.cutoffs.length === 0){
             return null
         }
@@ -647,7 +653,7 @@ export class Cutoff {
         let rate:number = TodaysIncrement / PreCmpDaysIncrement
         let tips = '昨日'   
         if (days != curEventDays-1) tips = `Day${days+1}`     // days是从0开始的
-        let result =  `${tips}同时刻日增${Math.round((PreCmpDaysIncrement)/10000)} 现在是${tips}的${Math.round(rate * 100)}%${rate*100>=100?'↑':'↓'}${warnFlags?' !':''}`
+        let result =  `${tips}同时刻日增${Math.round((PreCmpDaysIncrement)/divisor)} 现在是${tips}的${Math.round(rate * 100)}%${rate*100>=100?'↑':'↓'}${warnFlags?' !':''}`
         //console.log(result)
         return result
     }
@@ -660,37 +666,7 @@ export class Cutoff {
         
     }
     getAnyCutoffSpeedByTime(ts:number=0,prevTimeOffset:number=3600000){
-        // 如果ts有明确的时间戳的，则以ts作为时间，查找该时间往前1小时的两个时间戳。
-        if (!this.cutoffs || this.cutoffs.length < 2) return 0
-        
-        let lastCutoffTime = ts?ts:this.cutoffs[this.cutoffs.length-1].time
-        let targetIndex = ts?this.checkIfTsExist(lastCutoffTime):this.cutoffs.length-1
-        // 如果ts存在就看一下他的坐标是什么。如果不存在就直接就是cutoff的最后一个坐标
-        if (!targetIndex) return 0  // 检查这个时间戳是否存在，不存在就直接返回0
-        let lastCutoffEp = this.cutoffs[targetIndex].ep
-        let preCmpTime = this.cutoffs[targetIndex].time // 传入的时间
-        let timePrevHour = (preCmpTime - prevTimeOffset)
-        let prevHourIndex = this.findNearestTsIndex(timePrevHour)
-        let prevHourEp = this.cutoffs[prevHourIndex].ep
-        let prevHourTime = this.cutoffs[prevHourIndex].time
-        if (prevHourIndex == 0 || ((lastCutoffTime - prevHourTime) > (prevTimeOffset *2))){
-            // callback to old calc func
-            console.log('callback to old logic')
-            let currenetTs = ts ? this.findNearestTsIndex(ts) : this.cutoffs.length - 1
-            if (currenetTs <= 0) currenetTs = 1
-            let EP_Old =  this.cutoffs[currenetTs].ep - this.cutoffs[currenetTs-1].ep
-            let Time_Old =  this.cutoffs[currenetTs].time - this.cutoffs[currenetTs-1].time
-            if (Time_Old <= 0) return 0
-            let Speed_Old = Math.round(EP_Old / (Time_Old / (1000 * 3600)))
-            return Speed_Old
-        }
-        //console.log(timePrevHour)
-        
-        let EP = lastCutoffEp - prevHourEp
-        let Time = (preCmpTime - prevHourTime) / (1000 * 3600)
-        let Speed = Math.round(EP / Time)
-        console.log('prevHourTime:',prevHourTime,'prevHourEp',prevHourEp,'lastCutoffTime',lastCutoffTime,'lastCutoffEp',lastCutoffEp)
-        return Speed
+        return computeCutoffSpeedByTime(this.cutoffs, ts, prevTimeOffset);
     }
     checkIfTsExist(ts:number):number{
         if (this.cutoffs.length == 0) return 0;

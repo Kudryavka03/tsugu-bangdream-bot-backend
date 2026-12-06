@@ -6,13 +6,13 @@ import mainAPI from '@/types/_Main';
 import { globalDefaultServer, Bestdoriurl } from '@/config';
 import { stringToNumberArray } from '@/types/utils'
 import {
-    buildCnMonthlyRankingNameArray,
-    buildCnMonthlyTimeArray,
-    getPresentCnMonthlyEventId,
-    getRecentCnMonthlyEventIds,
-    isCnMonthlyEventId,
-    isCnMonthlyServer,
-} from '@/monthlyRanking/cn/cnMonthlyRanking';
+    buildMonthlyRankingNameArray,
+    buildMonthlyRankingTimeArray,
+    getPresentMonthlyRankingId,
+    getRecentMonthlyRankingIds,
+    isMonthlyRankingEventId,
+    isMonthlyRankingServer,
+} from '@/types/monthlyRankingPeriod';
 
 export type MonthlyRankingInfo = {
     monthlyRankingName: Array<string | null>;
@@ -79,10 +79,10 @@ export class MonthlyRanking {
 
     constructor(monthlyRankingId: number) {
         this.monthlyRankingId = monthlyRankingId;
-        if (isCnMonthlyEventId(monthlyRankingId)) {
+        if (isMonthlyRankingEventId(monthlyRankingId)) {
             this.isExist = true;
-            this.monthlyRankingName = buildCnMonthlyRankingNameArray(monthlyRankingId);
-            const times = buildCnMonthlyTimeArray(monthlyRankingId);
+            this.monthlyRankingName = buildMonthlyRankingNameArray(monthlyRankingId);
+            const times = buildMonthlyRankingTimeArray(monthlyRankingId);
             this.startAt = times.startAt;
             this.endAt = times.endAt;
             return;
@@ -105,7 +105,7 @@ export class MonthlyRanking {
     async initFull(useCache: boolean = true) {
         if (this.isInitFull) return;
         if (!this.isExist) return;
-        if (isCnMonthlyEventId(this.monthlyRankingId)) {
+        if (isMonthlyRankingEventId(this.monthlyRankingId)) {
             this.isInitFull = true;
             return;
         }
@@ -260,9 +260,9 @@ export function getPresentMonthlyRanking(server: Server, time?: number) {
         time = Date.now()
     }
 
-    if (isCnMonthlyServer(server)) {
-        const eventId = getPresentCnMonthlyEventId(time);
-        return new MonthlyRanking(eventId);
+    if (isMonthlyRankingServer(server)) {
+        const eventId = getPresentMonthlyRankingId(server, time);
+        return eventId != null ? new MonthlyRanking(eventId) : null;
     }
 
     const monthlyRankingIdList: Array<number> = Object.keys((mainAPI as any)['monthlyRanking'] ?? (mainAPI as any)['monthlyRankings'] ?? {}).map(Number)
@@ -303,8 +303,8 @@ export function sortMonthlyRankingList(tempMonthlyRankingList: MonthlyRanking[],
 }
 
 export function getRecentMonthlyRankingListByMonthlyRankingAndServer(monthlyRanking: MonthlyRanking, server: Server, count: number) {
-    if (isCnMonthlyServer(server)) {
-        const eventIds = getRecentCnMonthlyEventIds(monthlyRanking.monthlyRankingId, count);
+    if (isMonthlyRankingServer(server)) {
+        const eventIds = getRecentMonthlyRankingIds(monthlyRanking.monthlyRankingId, count);
         return eventIds.map((id) => new MonthlyRanking(id));
     }
 

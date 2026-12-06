@@ -6,6 +6,7 @@ import * as monthlyRankingCutoffDetail_1 from "./commands/monthlyRankingCutoffDe
 import * as monthlyRankingCutoffAll_1 from "./commands/monthlyRankingCutoffAll";
 import * as monthlyRankingCutoffListOfRecent_1 from "./commands/monthlyRankingCutoffListOfRecent";
 import * as monthlyRankingTop10_1 from "./commands/monthlyRankingTop10";
+import { parseMonthlyRankingTargetArgs } from "./commands/monthlyRankingPeriod";
 // 依赖 Bestdori 月榜 top API，暂不可用
 // import * as monthlyRankingTopRateDetail_1 from "./commands/monthlyRankingTopRateDetail";
 // import * as monthlyRankingTopRateRanking_1 from "./commands/monthlyRankingTopRateRanking";
@@ -21,10 +22,11 @@ export function registerMonthlyRankingCommands(
     commandConfig,
 ) {
     const cmdConfig = commandConfig;
+    const monthlyTierHelp = '支持服务器: jp / en / tw / cn\n可用档线: 1, 10, 20, 30, 40, 50, 100, 200, 300, 500, 1000, 2000, 3000, 4000';
 
     /*
     // 依赖 私有API，暂不可用
-    ctx.command('m查岗 <playerId:string> [limit:string] [monthlyRankingId] [serverName:string]', '查询月榜前十查岗', cmdConfig)
+    ctx.command('m查岗 <playerId:string> [limit:string] [monthlyRankingId:string] [serverName:string]', '查询月榜前十查岗', cmdConfig)
         .option('count', '-c <count:number> 指定显示最近的几次分数变化，默认20次')
         .option('day', '-d <day:number> 指定月榜开始的第几天的分数变动详情')
         .action(async ({ session, options }, playerId, limit, monthlyRankingId, serverName) => {
@@ -56,23 +58,15 @@ export function registerMonthlyRankingCommands(
                     monthlyRankingId = limit;
                 }
             }
-            if (isNaN(Number(monthlyRankingId))) {
-                serverName = monthlyRankingId;
-                monthlyRankingId = undefined;
-            }
             if (options.day && (options.day < 0 || !Number.isInteger(options.day))) {
                 return `参数day输入无效，请提供一个正整数`;
             }
             const tsuguUserData = await observeUserTsugu(session);
-            let mainServer = tsuguUserData.mainServer;
-            if (serverName) {
-                const serverFromServerNameFuzzySearch = await fuzzySearch_1.serverNameFuzzySearchResult(config, serverName);
-                if (serverFromServerNameFuzzySearch == -1) {
-                    return '错误: 服务器名未能匹配任何服务器';
-                }
-                mainServer = serverFromServerNameFuzzySearch;
+            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
+            if (!parsed.ok) {
+                return parsed.error;
             }
-            const list = await monthlyRankingTopRateDetail_1.commandMonthlyRankingTopRateDetail(config, monthlyRankingId === undefined ? undefined : Number(monthlyRankingId), options.day, f_limit, options.count, playerId, tier, mainServer);
+            const list = await monthlyRankingTopRateDetail_1.commandMonthlyRankingTopRateDetail(config, parsed.monthlyRankingId, options.day, f_limit, options.count, playerId, tier, parsed.mainServer);
             return utils_1.paresMessageList(list);
         });
 
@@ -208,17 +202,13 @@ export function registerMonthlyRankingCommands(
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command('m查稼动 <playerId:string> [monthlyRankingId] [serverName:string]', '查询月榜前十稼动', cmdConfig)
+    ctx.command('m查稼动 <playerId:string> [monthlyRankingId:string] [serverName:string]', '查询月榜前十稼动', cmdConfig)
         .alias('m查稼働')
         .option('time', '-t <time:number> 指定时间边界，默认25(单位min)')
         .action(async ({ session, options }, playerId, monthlyRankingId, serverName) => {
             if (playerId == undefined) {
                 return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help m查稼动`;
             }
-            if (isNaN(Number(monthlyRankingId))) {
-                serverName = monthlyRankingId;
-                monthlyRankingId = undefined;
-            }
             let tier;
             if (isNaN(parseInt(playerId))) {
                 if (playerId[0] == 't' && !isNaN(parseInt(playerId.slice(1)))) {
@@ -235,28 +225,20 @@ export function registerMonthlyRankingCommands(
                 return '参数time输入无效，请输入一个不小于5的整数';
             }
             const tsuguUserData = await observeUserTsugu(session);
-            let mainServer = tsuguUserData.mainServer;
-            if (serverName) {
-                const serverFromServerNameFuzzySearch = await fuzzySearch_1.serverNameFuzzySearchResult(config, serverName);
-                if (serverFromServerNameFuzzySearch == -1) {
-                    return '错误: 服务器名未能匹配任何服务器';
-                }
-                mainServer = serverFromServerNameFuzzySearch;
+            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
+            if (!parsed.ok) {
+                return parsed.error;
             }
-            const list = await monthlyRankingTopRunningStatus_1.commandMonthlyRankingTopRunningStatus(config, monthlyRankingId === undefined ? undefined : Number(monthlyRankingId), playerId, tier, options?.time || 25, mainServer);
+            const list = await monthlyRankingTopRunningStatus_1.commandMonthlyRankingTopRunningStatus(config, parsed.monthlyRankingId, playerId, tier, options?.time || 25, parsed.mainServer);
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command('m查睡眠 <playerId:string> [monthlyRankingId] [serverName:string]', '查询月榜前十睡眠状况', cmdConfig)
+    ctx.command('m查睡眠 <playerId:string> [monthlyRankingId:string] [serverName:string]', '查询月榜前十睡眠状况', cmdConfig)
         .option('time', '-t <time:number> 指定时间边界，默认25(单位min)')
         .action(async ({ session, options }, playerId, monthlyRankingId, serverName) => {
             if (playerId == undefined) {
                 return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help m查睡眠`;
             }
-            if (isNaN(Number(monthlyRankingId))) {
-                serverName = monthlyRankingId;
-                monthlyRankingId = undefined;
-            }
             let tier;
             if (isNaN(parseInt(playerId))) {
                 if (playerId[0] == 't' && !isNaN(parseInt(playerId.slice(1)))) {
@@ -273,111 +255,83 @@ export function registerMonthlyRankingCommands(
                 return '参数time输入无效，请输入一个不小于5的整数';
             }
             const tsuguUserData = await observeUserTsugu(session);
-            let mainServer = tsuguUserData.mainServer;
-            if (serverName) {
-                const serverFromServerNameFuzzySearch = await fuzzySearch_1.serverNameFuzzySearchResult(config, serverName);
-                if (serverFromServerNameFuzzySearch == -1) {
-                    return '错误: 服务器名未能匹配任何服务器';
-                }
-                mainServer = serverFromServerNameFuzzySearch;
+            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
+            if (!parsed.ok) {
+                return parsed.error;
             }
-            const list = await monthlyRankingTopSleepStat_1.commandMonthlyRankingTopSleepStat(config, monthlyRankingId === undefined ? undefined : Number(monthlyRankingId), playerId, tier, options?.time || 25, mainServer);
+            const list = await monthlyRankingTopSleepStat_1.commandMonthlyRankingTopSleepStat(config, parsed.monthlyRankingId, playerId, tier, options?.time || 25, parsed.mainServer);
             return utils_1.paresMessageList(list);
         });
     */
 
-    ctx.command("mycx <tier:integer> [monthlyRankingId:integer] [serverName]", "查询指定档位的月榜预测线", cmdConfig)
-        .usage(`查询指定档位的月榜预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有月榜ID的话, 活动为当前月榜\n可用档线:\n${utils_1.tierListOfServerToString()}`)
+    ctx.command("mycx <tier:integer> [monthlyRankingId:string] [serverName:string]", "查询指定档位的月榜预测线", cmdConfig)
+        .usage(`查询指定档位的月榜预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有月榜ID或月份的话, 活动为当前月榜\n支持传入月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
         .example('mycx 1000 :返回默认服务器当前月榜1000档位的档线与预测线')
+        .example('mycx 100 2026.9 jp :返回日服2026年9月月榜100档位的档线与预测线')
+        .example('mycx 10 2026.9 :返回默认服务器2026年9月月榜T10')
         .action(async ({ session }, tier, monthlyRankingId, serverName) => {
             if (tier == undefined) {
                 return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help mycx`;
             }
-            if (isNaN(monthlyRankingId)) {
-                serverName = monthlyRankingId;
-                monthlyRankingId = undefined;
-            }
             const tsuguUserData = await observeUserTsugu(session);
-            let mainServer = tsuguUserData.mainServer;
-            if (serverName) {
-                const serverFromServerNameFuzzySearch = await fuzzySearch_1.serverNameFuzzySearchResult(config, serverName);
-                if (serverFromServerNameFuzzySearch == -1) {
-                    return '错误: 服务器名未能匹配任何服务器';
-                }
-                mainServer = serverFromServerNameFuzzySearch;
+            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
+            if (!parsed.ok) {
+                return parsed.error;
             }
             if (Number(tier) === 10) {
-                const list = await monthlyRankingTop10_1.commandMonthlyRankingTop10(config, mainServer, monthlyRankingId === undefined ? undefined : Number(monthlyRankingId));
+                const list = await monthlyRankingTop10_1.commandMonthlyRankingTop10(config, parsed.mainServer, parsed.monthlyRankingId);
                 return utils_1.paresMessageList(list);
             }
-            const list = await monthlyRankingCutoffDetail_1.commandMonthlyRankingCutoffDetail(config, mainServer, tier, monthlyRankingId);
+            const list = await monthlyRankingCutoffDetail_1.commandMonthlyRankingCutoffDetail(config, parsed.mainServer, tier, parsed.monthlyRankingId);
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command("mycx10 [monthlyRankingId] [serverName]", "查询月榜T10", cmdConfig)
+    ctx.command("mycx10 [monthlyRankingId:string] [serverName:string]", "查询月榜T10", cmdConfig)
         .alias('月榜T10')
         .alias('月榜前十')
-        .usage('查询月榜T10。如果没有月榜ID，默认查询当前月榜。')
+        .usage('查询月榜T10。支持传入月榜ID或月份（如 2026.9、2026.09、2609、202609），不填则查询当前月榜。')
         .example('mycx10 :返回默认服务器当前月榜T10')
         .example('mycx10 19 cn :返回国服19号月榜T10')
+        .example('mycx10 2026.9 jp :返回日服2026年9月月榜T10')
+        .example('mycx10 2026.9 :返回默认服务器2026年9月月榜T10')
         .action(async ({ session }, monthlyRankingId, serverName) => {
-            if (monthlyRankingId != undefined && isNaN(Number(monthlyRankingId))) {
-                serverName = monthlyRankingId;
-                monthlyRankingId = undefined;
-            }
             const tsuguUserData = await observeUserTsugu(session);
-            let mainServer = tsuguUserData.mainServer;
-            if (serverName) {
-                const serverFromServerNameFuzzySearch = await fuzzySearch_1.serverNameFuzzySearchResult(config, serverName);
-                if (serverFromServerNameFuzzySearch == -1) {
-                    return '错误: 服务器名未能匹配任何服务器';
-                }
-                mainServer = serverFromServerNameFuzzySearch;
+            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
+            if (!parsed.ok) {
+                return parsed.error;
             }
-            const list = await monthlyRankingTop10_1.commandMonthlyRankingTop10(config, mainServer, monthlyRankingId == undefined ? undefined : Number(monthlyRankingId));
+            const list = await monthlyRankingTop10_1.commandMonthlyRankingTop10(config, parsed.mainServer, parsed.monthlyRankingId);
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command("mycxall [monthlyRankingId] [serverName]", "查询所有档位的月榜预测线", cmdConfig)
-        .usage(`查询所有月榜档位的预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有月榜ID的话, 活动为当前月榜\n可用档线:\n${utils_1.tierListOfServerToString()}`)
+    ctx.command("mycxall [monthlyRankingId:string] [serverName:string]", "查询所有档位的月榜预测线", cmdConfig)
+        .usage(`查询所有月榜档位的预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有月榜ID或月份的话, 活动为当前月榜\n支持传入月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
+        .example('mycxall 2026.9 :返回默认服务器2026年9月所有月榜档线')
+        .example('mycxall 2026.9 jp :返回日服2026年9月所有月榜档线')
         .action(async ({ session }, monthlyRankingId, serverName) => {
-            if (isNaN(monthlyRankingId)) {
-                serverName = monthlyRankingId;
-                monthlyRankingId = undefined;
-            }
             const tsuguUserData = await observeUserTsugu(session);
-            let mainServer = tsuguUserData.mainServer;
-            if (serverName) {
-                const serverFromServerNameFuzzySearch = await fuzzySearch_1.serverNameFuzzySearchResult(config, serverName);
-                if (serverFromServerNameFuzzySearch == -1) {
-                    return '错误: 服务器名未能匹配任何服务器';
-                }
-                mainServer = serverFromServerNameFuzzySearch;
+            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
+            if (!parsed.ok) {
+                return parsed.error;
             }
-            const list = await monthlyRankingCutoffAll_1.commandMonthlyRankingCutoffAll(config, mainServer, monthlyRankingId);
+            const list = await monthlyRankingCutoffAll_1.commandMonthlyRankingCutoffAll(config, parsed.mainServer, parsed.monthlyRankingId);
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command("mlsycx <tier:integer> [monthlyRankingId] [serverName]", "查询月榜历史档线对比", cmdConfig)
-        .usage(`查询指定档位的预测线, 与最近的月榜档线数据对比\n可用档线:\n${utils_1.tierListOfServerToString()}`)
+    ctx.command("mlsycx <tier:integer> [monthlyRankingId:string] [serverName:string]", "查询月榜历史档线对比", cmdConfig)
+        .usage(`查询指定档位的预测线, 与最近的月榜档线数据对比\n支持传入月榜ID或月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
+        .example('mlsycx 1000 2026.9 :返回2026年9月及近期1000档位月榜对比')
+        .example('mlsycx 100 2026.9 jp :返回日服2026年9月及近期100档位月榜对比')
         .action(async ({ session }, tier, monthlyRankingId, serverName) => {
             if (tier == undefined) {
                 return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help mlsycx`;
             }
-            if (isNaN(monthlyRankingId)) {
-                serverName = monthlyRankingId;
-                monthlyRankingId = undefined;
-            }
             const tsuguUserData = await observeUserTsugu(session);
-            let mainServer = tsuguUserData.mainServer;
-            if (serverName) {
-                const serverFromServerNameFuzzySearch = await fuzzySearch_1.serverNameFuzzySearchResult(config, serverName);
-                if (serverFromServerNameFuzzySearch == -1) {
-                    return '错误: 服务器名未能匹配任何服务器';
-                }
-                mainServer = serverFromServerNameFuzzySearch;
+            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
+            if (!parsed.ok) {
+                return parsed.error;
             }
-            const list = await monthlyRankingCutoffListOfRecent_1.commandMonthlyRankingCutoffListOfRecent(config, mainServer, tier, monthlyRankingId);
+            const list = await monthlyRankingCutoffListOfRecent_1.commandMonthlyRankingCutoffListOfRecent(config, parsed.mainServer, tier, parsed.monthlyRankingId);
             return utils_1.paresMessageList(list);
         });
 }

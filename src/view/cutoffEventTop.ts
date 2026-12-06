@@ -24,6 +24,7 @@ import { changeTimePeriodFormat, changeTimefomant, formatSeconds, getDateByServe
 import mainAPI, { TopRateSpeed } from '@/types/_Main';
 import { estimateChallengePoints } from '@/types/challengePointEstimate';
 import { summarizeTopRateSpeedHour, summarizeTopRateSpeedWindow, TopRateTimeWindow } from '@/types/topRateSpeedWindow';
+import { estimateFireFromEventTopPoints, estimateFireFromPlayerRating, formatTop10FireTips } from '@/types/fireConsumptionEstimate';
 import array from 'ref-array-di';
 import { min } from 'moment';
 import { getTop10AvgScore } from './cutoffDetail';
@@ -217,9 +218,19 @@ export async function drawCutoffEventTop(eventId: number, mainServer: Server, co
         list.push(new Canvas(800, 50));
         list.push(chartImage);
 
+        const t1Entry = userInRankings[0];
+        const t10Entry = userInRankings.length >= 10 ? userInRankings[9] : undefined;
+        const t1Fire = t1Entry
+            ? estimateFireFromEventTopPoints(cutoffEventTop.points, t1Entry.uid, t1Entry.point, event.eventType)
+            : undefined;
+        const t10Fire = t10Entry
+            ? estimateFireFromEventTopPoints(cutoffEventTop.points, t10Entry.uid, t10Entry.point, event.eventType)
+            : undefined;
+        const tipsText = formatTop10FireTips(avgScore, t1Fire, t10Fire);
+
         const [listImage, tipsImage] = await Promise.all([
             drawDatablock({ list }),
-            drawTips({ text: `当期顶配：${Math.round(avgScore)}` }),
+            drawTips({ text: tipsText }),
         ]);
 
         const all = [titleImage, eventBlockImage, listImage, tipsImage];
@@ -248,6 +259,7 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
     }
 
     var all = [];
+    let selectedTotalPt: number | undefined;
     const widthMax = 1000, line: Canvas = drawDottedLine({
         width: widthMax,
         height: 30,
@@ -272,6 +284,7 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
                 continue
             }
             playerId = userInRankings[i].uid
+            selectedTotalPt = userInRankings[i].point
             var user = cutoffEventTop.getUserByUid(playerId);
             drawPlayerRankingInListPromise1.push(drawPlayerRankingInList(user, 'white', mainServer,widthMax))
             /*
@@ -295,11 +308,27 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
         else 
             return [`玩家当前不在${serverNameFullList[mainServer]}: 活动${eventId}前十名里`]
     }
+    const event = new Event(eventId)
+    const eventType = event.eventType ?? mainAPI['events']?.[eventId]?.eventType
     const playerRating = getRatingByPlayer(cutoffEventTop.points, playerId)
     const hasLimit = limit != undefined && (limit.min != undefined || limit.max != undefined)
     const changeRange = day && day > 0 ? getEventDayRange(cutoffEventTop.startAt, mainServer, day) : undefined
     const changeBegin = changeRange?.begin
     const changeEnd = changeRange?.end
+    const fireEstimate = !hasLimit && selectedTotalPt !== undefined
+        ? estimateFireFromPlayerRating(
+            playerRating,
+            selectedTotalPt,
+            eventType,
+            changeRange
+                ? {
+                    range: changeRange,
+                    initialFireDeduction: day === 1 ? 12 : 0,
+                    useBaselineZero: day === 1,
+                }
+                : undefined,
+        )
+        : undefined
     const playerRatingChanges = getPlayerRatingChanges(playerRating, changeBegin, changeEnd, limit)
     const filterTips = []
     if (day && day > 0) {
@@ -418,9 +447,16 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
             }
         }
         list.pop()
+        if (fireEstimate) {
+            list.push(line)
+            list.push(drawListMerge([
+                await drawList({ key: day && day > 0 ? `第${day}天推测耗火` : '推测耗火', text: `约 ${fireEstimate.estimatedFire} 火`, maxWidth: widthMax / 2 }),
+                await drawList({ key: '参考均增', text: `${fireEstimate.averageIncrementPt} Pt`, maxWidth: widthMax / 2 }),
+            ], widthMax))
+        }
         all.push(await drawDatablock({ list, topLeftText: `近期统计数据`}))
     }
-    all.push(await drawEventDatablock(new Event(eventId), [mainServer]))
+    all.push(await drawEventDatablock(event, [mainServer]))
     all.push(await drawTips({text:'筛选条件：'+filterTipsText}))
     // list.push(new Canvas(800, 50))
 

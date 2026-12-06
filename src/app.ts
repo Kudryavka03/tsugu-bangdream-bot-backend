@@ -44,9 +44,9 @@ import { teamBuildDetailRouter } from '@/routers/teamBuildDetail'
 import { calcResultRouter } from './routers/calcResult';
 import { searchCompositionRouter } from '@/routers/searchComposition';
 import { searchMonthlyRankingRouter } from '@/routers/searchMonthlyRanking';
-import { monthlyRankingCutoffDetailRouter } from '@/monthlyRanking/routers/monthlyRankingCutoffDetail';
-import { monthlyRankingCutoffListOfRecentRouter } from '@/monthlyRanking/routers/monthlyRankingCutoffListOfRecent';
-import { monthlyRankingCutoffAllRouter } from '@/monthlyRanking/routers/monthlyRankingCutoffAll';
+import { monthlyRankingCutoffDetailRouter } from '@/routers/monthlyRankingCutoffDetail';
+import { monthlyRankingCutoffListOfRecentRouter } from '@/routers/monthlyRankingCutoffListOfRecent';
+import { monthlyRankingCutoffAllRouter } from '@/routers/monthlyRankingCutoffAll';
 import { monthlyRankingTopRateDetailRouter } from '@/monthlyRanking/routers/monthlyRankingTopRateDetail';
 import { monthlyRankingTopRateRankingRouter } from '@/monthlyRanking/routers/monthlyRankingTopRateRanking';
 import { monthlyRankingTopTenMinuteSpeedRouter } from '@/monthlyRanking/routers/monthlyRankingTopTenMinuteSpeed';
