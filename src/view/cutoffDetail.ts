@@ -216,7 +216,7 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
     list.push(new Canvas(800, 50))
 
     //折线图
-    list.push(await drawCutoffChart([cutoff]))
+    list.push(await drawCutoffChart([cutoff], false, mainServer, false, true, true))
     //创建最终输出数组
     var listImage = await drawDatablock({ list })
     all.push(drawPromise)

@@ -1,15 +1,16 @@
 import { Canvas } from 'skia-canvas';
 import { Cutoff } from "@/types/Cutoff";
-import { drawTierChart, drawTimeLineChart } from "@/components/chart_Timeline";
+import { drawTierChart, drawTimeLineChart, RightYAxisOptions } from "@/components/chart_Timeline";
 import { Event } from '@/types/Event';
 import { Server } from '@/types/Server';
 import { CutoffEventTop } from '@/types/CutoffEventTop';
 import { getPresetColor } from '@/types/Color';
+import { computeNiceSpeedAxis, formatSpeedAxisTick } from '@/types/cutoffCompareHelper';
 import { getMonthlyRankingDisplayName } from '@/types/monthlyRankingPeriod';
 import { drawList } from '@/components/list'
 import { stackImage } from '@/components/utils'
 
-export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = false, server: Server = Server['jp'], drawPredict = false, prediction: boolean | 'current' = true) {
+export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = false, server: Server = Server['jp'], drawPredict = false, prediction: boolean | 'current' = true, drawSpeed = false) {
     // drawPredict是官方的
     // drawPredictHistory是后加上去的
     //setStartToZero:是否将开始时间设置为0
@@ -112,6 +113,46 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
 
         }
     }
+    let rightYAxis: RightYAxisOptions | undefined;
+    if (drawSpeed && onlyOne && cutoffList[0].eventType !== 'monthly') {
+        const speedPoints = cutoffList[0].getHourlySpeedData();
+        if (speedPoints.length > 0) {
+            const maxSpeed = speedPoints.reduce((max, pt) => Math.max(max, pt.speed), 0);
+            const speedAxis = computeNiceSpeedAxis(maxSpeed);
+            const speedColor = getPresetColor(5);
+            const timeOffset = setStartToZero ? cutoffList[0].startAt : 0;
+            const speedLabel = `每小时增速 (峰值 ${maxSpeed} pt/h)`;
+            list.push(await drawList({
+                content: [speedColor.generateColorBlock(0.8), speedLabel],
+                textSize: 20,
+            }));
+            const speedData = speedPoints.map((point) => ({
+                x: new Date(point.time - timeOffset),
+                y: point.speed,
+            }));
+            datasets.push({
+                label: speedLabel,
+                yAxisID: 'ySpeed',
+                data: speedData,
+                borderWidth: 3,
+                borderColor: [speedColor.getRGBA(0.9)],
+                backgroundColor: [speedColor.getRGBA(0.15)],
+                pointBackgroundColor: speedColor.getRGBA(0.9),
+                pointBorderColor: speedColor.getRGBA(0.9),
+                pointRadius: speedData.length === 1 ? 5 : (speedData.length <= 24 ? 2.5 : 0),
+                pointHoverRadius: 0,
+                fill: false,
+            });
+            rightYAxis = {
+                max: speedAxis.max,
+                stepSize: speedAxis.stepSize,
+                color: 'rgba(0, 114, 224, 0.92)',
+                borderColor: speedColor.getRGBA(0.35),
+                unitLabel: 'pt/h',
+                formatTick: (value) => formatSpeedAxisTick(value, speedAxis.max),
+            };
+        }
+    }
     if (!setStartToZero) {
         if (time < cutoffList[0].endAt) {
             const tempColor = getPresetColor(0)
@@ -141,11 +182,11 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                 longestTime = cutoff.endAt - cutoff.startAt
             }
         }
-        all.push(await drawTimeLineChart({ data, start: new Date(0), end: new Date(longestTime), setStartToZero,server:cutoffServer }))
+        all.push(await drawTimeLineChart({ data, start: new Date(0), end: new Date(longestTime), setStartToZero, server: cutoffServer, rightYAxis }))
         return (stackImage(all))
     }
     else {
-        all.push(await drawTimeLineChart({ data, start: new Date(cutoffList[0].startAt), end: new Date(cutoffList[0].endAt), setStartToZero,server:cutoffServer }))
+        all.push(await drawTimeLineChart({ data, start: new Date(cutoffList[0].startAt), end: new Date(cutoffList[0].endAt), setStartToZero, server: cutoffServer, rightYAxis }))
         return (stackImage(all))
     }
 

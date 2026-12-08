@@ -19,6 +19,15 @@ Chart.register(...registerables);
 FontLibrary.use("old", [`${assetsRootPath}/Fonts/old.ttf`]);
 
 // 5. 定义参数接口
+export interface RightYAxisOptions {
+  max: number;
+  stepSize: number;
+  color?: string;
+  borderColor?: string;
+  unitLabel?: string;
+  formatTick?: (value: number) => string;
+}
+
 interface drawTimeLineChartOptions {
   start: Date;
   end: Date;
@@ -26,7 +35,8 @@ interface drawTimeLineChartOptions {
   data: {
     datasets: any[];
   };
-  server?:Server
+  server?:Server;
+  rightYAxis?: RightYAxisOptions;
 }
 
 const MAX_CHART_POINTS_PER_DATASET = 1000
@@ -78,7 +88,7 @@ function downsampleLTTB<T extends { x: any; y: number }>(data: T[], threshold: n
 
 // 6. 主函数：生成时间轴图表
 export async function drawTimeLineChart(
-  { start, end, setStartToZero = false, data,server }: drawTimeLineChartOptions,
+  { start, end, setStartToZero = false, data, server, rightYAxis }: drawTimeLineChartOptions,
   displayLabel = false,widthNum:number = 800,heightNum:number =900
 ) {
   const width = widthNum;
@@ -149,15 +159,57 @@ export async function drawTimeLineChart(
   // 8. 计算 y 轴最大值
   let yMax = 0
   for (const dataset of chartDatasets) {
+    if (dataset.yAxisID && dataset.yAxisID !== 'y') continue;
     for (const point of dataset.data ?? []) {
       if (Number.isFinite(point?.y) && point.y > yMax) yMax = point.y
     }
+  }
+
+  const scales: any = {
+    x: xOptions,
+    y: {
+      min: 0,
+      max: Math.floor((yMax + 1000) * 1.1), // 美观输出
+      border: { color: GUIDE_THEME.border },
+      grid: { color: GUIDE_THEME.divider, drawTicks: false },
+      ticks: {
+        color: GUIDE_THEME.muted,
+        font: { family: GUIDE_THEME.fontFamily, size: 16 },
+        padding: 10,
+      },
+    },
+  };
+
+  if (rightYAxis) {
+    scales.ySpeed = {
+      type: 'linear',
+      position: 'right',
+      min: 0,
+      max: rightYAxis.max,
+      border: { color: rightYAxis.borderColor ?? 'rgba(0, 132, 255, 0.35)' },
+      grid: { drawOnChartArea: false, drawTicks: false },
+      ticks: {
+        stepSize: rightYAxis.stepSize,
+        autoSkip: false,
+        color: rightYAxis.color ?? 'rgba(0, 114, 224, 0.92)',
+        font: { family: GUIDE_THEME.fontFamily, size: 15 },
+        padding: 8,
+        callback(value: any) {
+          const numeric = Number(value);
+          if (!Number.isFinite(numeric)) return '';
+          return rightYAxis.formatTick ? rightYAxis.formatTick(numeric) : String(numeric);
+        },
+      },
+    };
   }
   
   // 9. 配置 Chart.js 选项
   const options: ChartOptions<'line'> = {
     color: GUIDE_THEME.text,
     font: { family: GUIDE_THEME.fontFamily, size: 16 },
+    ...(rightYAxis
+      ? { layout: { padding: { top: rightYAxis.unitLabel ? 26 : 0, right: 6 } } }
+      : {}),
     elements: {
       line: {
         // Explicit dataset colors remain unchanged.
@@ -193,26 +245,35 @@ export async function drawTimeLineChart(
         cornerRadius: 8,
       },
     },
-    scales: {
-      x: xOptions,
-      y: {
-        min: 0,
-        max: Math.floor((yMax + 1000) * 1.1), // 美观输出
-        border: { color: GUIDE_THEME.border },
-        grid: { color: GUIDE_THEME.divider, drawTicks: false },
-        ticks: {
-          color: GUIDE_THEME.muted,
-          font: { family: GUIDE_THEME.fontFamily, size: 16 },
-          padding: 10,
-        },
-      },
-    },
+    scales,
   };
+
+  const plugins: any[] = [];
+  if (rightYAxis?.unitLabel) {
+    plugins.push({
+      id: 'rightYAxisUnit',
+      afterDraw(chart: any) {
+        const area = chart.chartArea;
+        if (!area) return;
+        const drawCtx = chart.ctx;
+        drawCtx.save();
+        drawCtx.font = `14px ${GUIDE_THEME.fontFamily}`;
+        drawCtx.fillStyle = rightYAxis.color ?? 'rgba(0, 114, 224, 0.92)';
+        drawCtx.textAlign = 'left';
+        drawCtx.textBaseline = 'bottom';
+        const textWidth = drawCtx.measureText(rightYAxis.unitLabel).width;
+        const textX = Math.min(area.right + 8, chart.width - 4 - textWidth);
+        drawCtx.fillText(rightYAxis.unitLabel, textX, area.top - 10);
+        drawCtx.restore();
+      },
+    });
+  }
 
   // 10. Chart.js 配置
   const config = {
     type: 'line' as const,
     data: chartData,
+    ...(plugins.length > 0 ? { plugins } : {}),
     options: {
       ...options,
       responsive: false, // 重要：关闭 Chart.js 自适应模式

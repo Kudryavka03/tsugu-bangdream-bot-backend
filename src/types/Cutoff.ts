@@ -8,7 +8,7 @@ import * as fs from 'fs';
 import path from 'path'
 import { getDateByServerTimezone, GetProbablyTimeDifference, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
 import { hasSubscriptCache, readSubscriptCache } from './CutoffCacheSystem';
-import { computeCutoffSpeedByTime } from './cutoffCompareHelper';
+import { computeCutoffSpeedByTime, HourlySpeedPoint, sampleCutoffHourlySpeed } from './cutoffCompareHelper';
 
 export type ManualCutoffOptions = {
     startAt: number;
@@ -667,6 +667,12 @@ export class Cutoff {
     }
     getAnyCutoffSpeedByTime(ts:number=0,prevTimeOffset:number=3600000){
         return computeCutoffSpeedByTime(this.cutoffs, ts, prevTimeOffset);
+    }
+    getHourlySpeedData(intervalMs: number = 3_600_000): HourlySpeedPoint[] {
+        if (this.isExist == false || !this.cutoffs) {
+            return [];
+        }
+        return sampleCutoffHourlySpeed(this.cutoffs, this.startAt, this.endAt, intervalMs);
     }
     checkIfTsExist(ts:number):number{
         if (this.cutoffs.length == 0) return 0;
