@@ -48,11 +48,16 @@ class ConcurrencyLimiter {
 
 const limiter = new ConcurrencyLimiter(8); // 限制8个并发真实网络请求
 const debugFlags = false
-async function callAPIAndCacheResponse(url: string, cacheTime: number = 0, retryCount: number = 3,isForceUseCache = true,rtLevel=1): Promise<object> {
+function normalizeApiUrl(url: string): string {
   if (url.includes('hhwx.org/api/tracker/data')) {
-    url = url.replace('hhwx.org/api/tracker/data', 'hhwx.org/api/bandori/tracker/data');  // HHWX数据源修复
+    return url.replace('hhwx.org/api/tracker/data', 'hhwx.org/api/bandori/tracker/data');  // HHWX数据源修复
   }
-  const rateLimitFn = (url.includes('api/tracker/data') || url.includes('mode='))
+  return url;
+}
+
+async function callAPIAndCacheResponse(url: string, cacheTime: number = 0, retryCount: number = 3,isForceUseCache = true,rtLevel=1): Promise<object> {
+  url = normalizeApiUrl(url);
+  const rateLimitFn = (url.includes('api/tracker/data') || url.includes('mode=') || url.includes('api/bandori/player'))
     ? <T>(fn: () => Promise<T>) => limiter.run(fn)
     : undefined;
   if (debugFlags && url.includes('/api/events/all.6.json')){
@@ -124,7 +129,7 @@ async function callAPIAndCacheResponseF(
     } catch (e) {
       
       //console.log(e.response.status )
-      if (e && (e.response.status === 404|| e.response.status === 422)){ // 找不到就是找不到，不需要重试了。如果是访问上限，错误码不会是404/422
+      if (e?.response && (e.response.status === 404 || e.response.status === 422)){ // 找不到就是找不到，不需要重试了。如果是访问上限，错误码不会是404/422
         logger(`API`, `Failed to get JSON from "${url}". Server returned ${e.response.status} err code. No more retries will be made.`);
         throw e;
       }
@@ -141,6 +146,7 @@ async function callAPIAndCacheResponseF(
   throw new Error(`Failed to get JSON from "${url}" after ${retryCount} attempts`);
 }
 export async function existLocalCache(url:string){
+    url = normalizeApiUrl(url);
     const cacheDir = getCacheDirectory(url);
     const fileName = getFileNameFromUrl(url);
     const cacheFilePath = path.join(cacheDir || '', `${fileName || ''}`);

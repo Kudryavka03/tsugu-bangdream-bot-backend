@@ -24,6 +24,7 @@ interface EventListLayoutOptions {
     minimumColumnWidth?: number;
     maxHeight?: number;
     maxColumns?: number;
+    maxPixels?: number;
     outerWidth?: number;
     outerHeight?: number;
     minimumOutputWidth?: number;
@@ -72,6 +73,7 @@ export function planEventListLayout(
     {
         rowGap = 30, columnGap = 30, minimumColumnWidth = 800,
         maxHeight = 7000, maxColumns = 7,
+        maxPixels = Infinity,
         outerWidth = 200, outerHeight = 324, minimumOutputWidth = 0,
     }: EventListLayoutOptions = {},
 ): EventListPage[] {
@@ -80,7 +82,8 @@ export function planEventListLayout(
     const pages: EventListPage[] = [];
     const ranges = getEventListPageRanges(blocks.map(block => block.height), { rowGap, maxHeight, maxColumns });
 
-    for (const { start: pageStart, end: pageEnd } of ranges) {
+    for (let rangeIndex = 0; rangeIndex < ranges.length;) {
+        const { start: pageStart, end: pageEnd } = ranges[rangeIndex];
         const pageBlocks = blocks.slice(pageStart, pageEnd);
         const count = pageBlocks.length;
         const prefixHeight = [0];
@@ -154,11 +157,20 @@ export function planEventListLayout(
                 candidates.push({ columns, width, height, area });
             }
         }
-        const minimumArea = Math.min(...candidates.map(page => page.area));
-        const compactCandidates = candidates.filter(page => page.area <= minimumArea * 1.08);
+        const fitting = candidates.filter(page => page.area <= maxPixels);
+        if (fitting.length === 0 && count > 1) {
+            // Keep components at their original size by fitting fewer rows onto each page.
+            const middle = pageStart + Math.floor(count / 2);
+            ranges.splice(rangeIndex, 1, { start: pageStart, end: middle }, { start: middle, end: pageEnd });
+            continue;
+        }
+        const usable = fitting.length > 0 ? fitting : candidates;
+        const minimumArea = Math.min(...usable.map(page => page.area));
+        const compactCandidates = usable.filter(page => page.area <= minimumArea * 1.08);
         const shape = (page: EventListPage) => Math.abs(Math.log(Math.max(minimumOutputWidth, page.width + outerWidth) / (page.height + outerHeight)));
         compactCandidates.sort((a, b) => shape(a) - shape(b) || a.area - b.area);
         pages.push(compactCandidates[0]);
+        rangeIndex++;
     }
     return pages;
 }

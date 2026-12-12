@@ -1,17 +1,17 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { Canvas, CanvasRenderingContext2D, Image, loadImage } from 'skia-canvas';
+import { Canvas, CanvasRenderingContext2D, Image } from 'skia-canvas';
 import pLimit from 'p-limit';
-import svg2img from 'svg2img';
-import { drawCardIconCached } from '@/components/card';
-import { loadOrCreateDiskPngBuffer, runWithRenderScope } from '@/image/renderScope';
+import { drawCardIcon } from '@/components/card';
+import { runWithRenderScope } from '@/image/renderScope';
 import { drawDatablock } from '@/components/dataBlock';
 import { drawTips } from '@/components/tips';
 import { drawScheduleTitle } from '@/components/title';
 import { getDateByServerTimezone, getServerUtcOffset } from '@/components/list/time';
 import { assetsRootPath, serverNameFullList } from '@/config';
 import { outputFinalCanv } from '@/image/output';
-import { drawCrispImage as drawCrispImageBase, renderAlignedThumbnail } from '@/image/resample';
+import { getJpegQuality } from '@/image/jpegQuality';
+import { loadSizedSvgImage } from '@/image/utils';
 import {
     CornerRadius,
     roundedRectPath,
@@ -29,6 +29,7 @@ import {
     CalendarCardItem,
     CalendarEventItem,
     CalendarGridCell,
+    CalendarHolidayItem,
     CalendarMonthData,
     CalendarSongItem,
     CalendarSpecialSongItem,
@@ -59,6 +60,13 @@ const SONG_CARD_GAP = 6;
 const MAX_COMPACT_SONGS = 8;
 const MAX_CALENDAR_CARDS_PER_DAY = 12;
 const CALENDAR_RENDER_SCALE = 1.25;
+const SERVER_ICON_HEIGHT = 34;
+const ATTRIBUTE_ICON_SIZE = 20;
+const EVENT_WATERMARK_SIZE = 66;
+const BIRTHDAY_WATERMARK_SIZE = 60;
+const SINGLE_SONG_WATERMARK_SIZE = 64;
+const COMPACT_SONG_WATERMARK_SIZE = 50;
+const CARD_ICON_SIZE = 62;
 
 const CN_WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'] as const;
 const JP_WEEKDAY_LABELS = ['日', '月', '火', '水', '木', '金', '土'] as const;
@@ -79,36 +87,29 @@ export function formatCalendarGeneratedTips(nowMs: number, server: Server): stri
     return `生成时间：${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月${d.getUTCDate()}日 ${weekdaySuffix} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())} (${tzText})`;
 }
 
-function drawCrispImage(
+function calendarPixels(logicalSize: number): number {
+    return Math.max(1, Math.round(logicalSize * CALENDAR_RENDER_SCALE));
+}
+
+function drawCalendarImage(
     ctx: CanvasRenderingContext2D,
-    source: Image | Canvas,
+    source: Image,
     x: number,
     y: number,
     width: number,
     height: number,
 ): void {
-    drawCrispImageBase(ctx, source, x, y, width, height, { scale: CALENDAR_RENDER_SCALE });
-}
-
-const alignedCalendarThumbCache = new WeakMap<object, Map<string, Canvas>>();
-
-function getOrBuildAlignedCalendarThumb(
-    source: Image | Canvas,
-    physW: number,
-    physH: number,
-): Canvas {
-    let bySize = alignedCalendarThumbCache.get(source);
-    const key = `${physW}x${physH}`;
-    const hit = bySize?.get(key);
-    if (hit) return hit;
-
-    const rendered = renderAlignedThumbnail(source, physW, physH);
-    if (!bySize) {
-        bySize = new Map();
-        alignedCalendarThumbCache.set(source, bySize);
-    }
-    bySize.set(key, rendered);
-    return rendered;
+    const transform = ctx.currentTransform;
+    const physX = Math.round(x * transform.a + transform.e);
+    const physY = Math.round(y * transform.d + transform.f);
+    const physW = Math.max(1, Math.round(width * transform.a));
+    const physH = Math.max(1, Math.round(height * transform.d));
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, physX, physY, physW, physH);
+    ctx.restore();
 }
 
 function drawAlignedRoundedCalendarThumb(
@@ -155,13 +156,18 @@ function drawAlignedRoundedCalendarThumb(
         ctx.restore();
     }
 
-    const alignedThumb = getOrBuildAlignedCalendarThumb(source, physSize, physSize);
     ctx.save();
     pathFn(ctx, sx, sy, sw, sh, radius);
     ctx.clip();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(alignedThumb, physX, physY);
+    if (source instanceof Canvas) {
+        // Card icons are already rendered at the exact physical size.
+        ctx.drawImage(source, physX, physY);
+    } else {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(source, physX, physY, physSize, physSize);
+    }
     ctx.restore();
 
     if (border) {
@@ -186,20 +192,37 @@ const SPECIAL_JACKET_BORDER_COLOR = 'rgba(218, 62, 162, 0.30)';
 const SPECIAL_ACCENT_TEXT = '#a8267d';
 const SPECIAL_TITLE_HALO = 'rgba(253, 243, 250, 0.94)';
 
+const CN_HOLIDAY_DATE_COLOR = '#e12d52';
+const CN_HOLIDAY_PILL_FILL = 'rgba(244, 63, 94, 0.11)';
+const CN_HOLIDAY_PILL_BORDER = 'rgba(244, 63, 94, 0.28)';
+const CN_HOLIDAY_PILL_TEXT = '#d4264b';
+
+const CN_WORKDAY_DATE_COLOR = '#4b5563';
+
+const INTL_FESTIVAL_PILL_FILL = '#fff1f6';
+const INTL_FESTIVAL_PILL_BORDER = 'rgba(243, 24, 100, 0.22)';
+const INTL_FESTIVAL_PILL_TEXT = '#c42760';
+
 interface LoadedCalendarAssets {
     serverIcon: Image | null;
     attributeIcons: Map<string, Image | null>;
     characterIcons: Map<number, Image | null>;
     songJackets: Map<number, Image | null>;
-    bandIcons: Map<number, Image | null>;
+    bandIcons: Map<number, Map<number, Image>>;
     birthdayIcon: Image | null;
-    cardIcons: Map<number, Canvas | Image | null>;
+    cardIcons: Map<number, Canvas | null>;
 }
 
 function getDateTextColor(col: number): string {
     if (col === 0) return SUNDAY_COLOR;
     if (col === 6) return SATURDAY_COLOR;
     return WEEKDAY_COLOR;
+}
+
+function getCellDateTextColor(col: number, holiday?: CalendarHolidayItem): string {
+    if (holiday?.kind === 'cn_holiday') return CN_HOLIDAY_DATE_COLOR;
+    if (holiday?.kind === 'cn_workday') return CN_WORKDAY_DATE_COLOR;
+    return getDateTextColor(col);
 }
 
 function resolveEventDisplayName(event: CalendarEventItem, mainServer: Server): string {
@@ -408,9 +431,9 @@ function drawHeaderBar(ctx: CanvasRenderingContext2D, data: CalendarMonthData, s
     ctx.save();
     let leftX = 8;
     if (serverIcon) {
-        const iconH = 34;
+        const iconH = SERVER_ICON_HEIGHT;
         const iconW = Math.round((serverIcon.width / serverIcon.height) * iconH);
-        drawCrispImage(ctx, serverIcon, leftX, centerY - iconH / 2, iconW, iconH);
+        drawCalendarImage(ctx, serverIcon, leftX, centerY - iconH / 2, iconW, iconH);
         leftX += iconW + 10;
     }
     const utcOffset = getServerUtcOffset(server);
@@ -435,11 +458,13 @@ function drawHeaderBar(ctx: CanvasRenderingContext2D, data: CalendarMonthData, s
 
     // Right: compact legend
     ctx.save();
-    setFontStyle(ctx, 17, 'old');
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
 
-    const legendItems: Array<{ label: string; kind: 'official' | 'predicted' | 'birthday' | 'song' | 'special' | 'card' }> = [
+    const legendItems: Array<{
+        label: string;
+        kind: 'official' | 'predicted' | 'birthday' | 'song' | 'special' | 'card' | 'holiday' | 'workday';
+    }> = [
         { label: '官方活动', kind: 'official' },
         { label: '预测档期', kind: 'predicted' },
         { label: '成员生日', kind: 'birthday' },
@@ -447,10 +472,18 @@ function drawHeaderBar(ctx: CanvasRenderingContext2D, data: CalendarMonthData, s
         { label: 'SP谱面', kind: 'special' },
         { label: '新增卡牌', kind: 'card' },
     ];
+    if (server === Server.cn) {
+        legendItems.push(
+            { label: '休假', kind: 'holiday' },
+            { label: '调休', kind: 'workday' },
+        );
+    }
 
-    const gap = 11;
-    const iconBoxSize = 19;
-    const labelGap = 5;
+    const isCompactLegend = legendItems.length > 6;
+    setFontStyle(ctx, isCompactLegend ? 15 : 17, 'old');
+    const gap = isCompactLegend ? 8 : 11;
+    const iconBoxSize = isCompactLegend ? 18 : 19;
+    const labelGap = isCompactLegend ? 4 : 5;
     const itemWidths = legendItems.map((item) => iconBoxSize + labelGap + ctx.measureText(item.label).width);
     const totalLegendWidth = itemWidths.reduce((a, b) => a + b, 0) + gap * (legendItems.length - 1);
     let lx = GRID_WIDTH - totalLegendWidth - 6;
@@ -509,6 +542,10 @@ function drawHeaderBar(ctx: CanvasRenderingContext2D, data: CalendarMonthData, s
                 shadow: true,
             });
             drawGuideStar(ctx, lx + iconBoxSize / 2, centerY + 0.5, 5.0, OFFICIAL_PINK, false);
+        } else if (item.kind === 'holiday') {
+            drawCnScheduleSquareBadge(ctx, '休', lx, iy, iconBoxSize, 5, 11);
+        } else if (item.kind === 'workday') {
+            drawCnScheduleSquareBadge(ctx, '班', lx, iy, iconBoxSize, 5, 11);
         } else {
             drawRoundedBoxWithSoftShadow(ctx, lx, iy, iconBoxSize, iconBoxSize, 5, {
                 fill: '#ffffff',
@@ -559,7 +596,7 @@ const CARD_GROUP_FOOTER_HEIGHT = 20;
 function getCardGridLayout(count: number): CardGridLayout {
     return {
         cols: 3,
-        iconSize: 62,
+        iconSize: CARD_ICON_SIZE,
         colGap: 5,
         rowGap: 5,
         showId: true,
@@ -695,10 +732,177 @@ function drawTodayBackground(
     y: number,
     w: number,
     h: number,
+    holiday?: CalendarHolidayItem,
+): void {
+    if (holiday?.isCnOffDay) {
+        drawCnHolidayCellBackground(ctx, x, y, w, h, true);
+        return;
+    }
+    ctx.save();
+    ctx.fillStyle = holiday?.isCnWorkday ? '#f6f3f8' : '#fdf8fa';
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+}
+
+function drawCnHolidayCellBackground(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    isCurrentMonth: boolean,
 ): void {
     ctx.save();
-    ctx.fillStyle = '#fdf8fa';
+    if (!isCurrentMonth) ctx.globalAlpha = 0.42;
+    const grad = ctx.createLinearGradient(x, y, x, y + h);
+    grad.addColorStop(0, '#ffe8ed');
+    grad.addColorStop(0.48, '#fff3f5');
+    grad.addColorStop(1, '#fff9f8');
+    ctx.fillStyle = grad;
     ctx.fillRect(x, y, w, h);
+    ctx.restore();
+}
+
+function drawCnWorkdayCellBackground(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    isCurrentMonth: boolean,
+): void {
+    ctx.save();
+    if (!isCurrentMonth) ctx.globalAlpha = 0.42;
+    const grad = ctx.createLinearGradient(x, y, x, y + h);
+    grad.addColorStop(0, '#ebeff5');
+    grad.addColorStop(0.55, '#f3f5fa');
+    grad.addColorStop(1, '#f8f9fc');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+}
+
+function drawCnCellTopRibbon(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    kind: 'cn_holiday' | 'cn_workday',
+    isCurrentMonth: boolean,
+): void {
+    ctx.save();
+    if (!isCurrentMonth) ctx.globalAlpha = 0.42;
+    if (kind === 'cn_holiday') {
+        const grad = ctx.createLinearGradient(x, y, x + w, y);
+        grad.addColorStop(0, '#f43f5e');
+        grad.addColorStop(1, '#fb7185');
+        ctx.fillStyle = grad;
+    } else {
+        ctx.fillStyle = '#7b8aa1';
+    }
+    ctx.fillRect(x, y, w, 3);
+    ctx.restore();
+}
+
+function drawCnScheduleSquareBadge(
+    ctx: CanvasRenderingContext2D,
+    badge: '休' | '班',
+    x: number,
+    y: number,
+    size: number,
+    radius: number,
+    fontSize: number,
+): void {
+    ctx.save();
+    if (badge === '休') {
+        ctx.shadowColor = 'rgba(244, 63, 94, 0.24)';
+        ctx.shadowBlur = 3;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 1.5;
+        const grad = ctx.createLinearGradient(x, y, x + size, y + size);
+        grad.addColorStop(0, '#f43f5e');
+        grad.addColorStop(1, '#ff6877');
+        ctx.fillStyle = grad;
+    } else {
+        ctx.shadowColor = 'rgba(71, 85, 105, 0.18)';
+        ctx.shadowBlur = 2.5;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 1.5;
+        const grad = ctx.createLinearGradient(x, y, x + size, y + size);
+        grad.addColorStop(0, '#64748b');
+        grad.addColorStop(1, '#7d8ca3');
+        ctx.fillStyle = grad;
+    }
+    roundedRectPath(ctx, x, y, size, size, radius);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${fontSize}px ${GUIDE_THEME.fontFamily}`;
+    ctx.fillText(badge, x + size / 2, y + size / 2 + 0.5);
+    ctx.restore();
+}
+
+function drawFestivalNamePill(
+    ctx: CanvasRenderingContext2D,
+    text: string,
+    x: number,
+    centerY: number,
+    maxWidth: number,
+    variant: 'cn_holiday' | 'international' | 'today',
+): void {
+    const isCnHoliday = variant === 'cn_holiday';
+    const isToday = variant === 'today';
+    const height = isToday ? 18 : isCnHoliday ? 20 : 19;
+    const padX = isToday ? 6 : isCnHoliday ? 7 : 6.5;
+    const fontSize = isToday ? 11 : 11.5;
+    const minPillW = padX * 2 + 12;
+    if (maxWidth < minPillW) return;
+
+    ctx.save();
+    ctx.font = `${isCnHoliday || isToday ? 700 : 600} ${fontSize}px ${GUIDE_THEME.fontFamily}`;
+    const fitted = fitSingleLineText(ctx, text, maxWidth - padX * 2, 0.84);
+    if (!fitted.text) {
+        ctx.restore();
+        return;
+    }
+
+    const pillW = Math.min(maxWidth, fitted.renderedWidth + padX * 2);
+    const pillY = centerY - height / 2;
+    roundedRectPath(ctx, x, pillY, pillW, height, height / 2);
+
+    if (isToday) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+    } else if (isCnHoliday) {
+        ctx.fillStyle = CN_HOLIDAY_PILL_FILL;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = CN_HOLIDAY_PILL_BORDER;
+        ctx.stroke();
+        ctx.fillStyle = CN_HOLIDAY_PILL_TEXT;
+    } else {
+        ctx.fillStyle = INTL_FESTIVAL_PILL_FILL;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = INTL_FESTIVAL_PILL_BORDER;
+        ctx.stroke();
+        ctx.fillStyle = INTL_FESTIVAL_PILL_TEXT;
+    }
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    if (fitted.scale < 1) {
+        ctx.translate(x + padX, centerY + 0.5);
+        ctx.scale(fitted.scale, 1);
+        ctx.fillText(fitted.text, 0, 0);
+    } else {
+        ctx.fillText(fitted.text, x + padX, centerY + 0.5);
+    }
     ctx.restore();
 }
 
@@ -707,12 +911,14 @@ function drawTodayHeaderCapsule(
     cx: number,
     rowY: number,
     label: string,
+    holiday?: CalendarHolidayItem,
 ): void {
     const hx = cx + 7;
     const hy = rowY + 5;
     const hw = CELL_WIDTH - 14;
     const hh = 29;
     const radius = hh / 2;
+    const capsuleCenterY = hy + hh / 2;
 
     // Section-heading-matched gradient capsule banner
     ctx.save();
@@ -730,16 +936,43 @@ function drawTodayHeaderCapsule(
     setFontStyle(ctx, 17.5, 'old');
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    drawBoldText(ctx, label, hx + 13, hy + hh / 2 + 0.5, '#ffffff', 1.15);
+    drawBoldText(ctx, label, hx + 13, capsuleCenterY + 0.5, '#ffffff', 1.15);
+    const labelW = ctx.measureText(label).width;
     ctx.restore();
 
-    // Right bold white TODAY label
+    // Right: optional inverted mini 休/班 badge + bold white TODAY label
+    const hasBadge = Boolean(holiday?.badge);
+    let todayRightX = hx + hw - 13;
+    if (holiday?.badge) {
+        const badgeSize = 18;
+        const bx = hx + hw - 6 - badgeSize;
+        const by = capsuleCenterY - badgeSize / 2;
+        ctx.save();
+        roundedRectPath(ctx, bx, by, badgeSize, badgeSize, 5);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+        ctx.fill();
+        ctx.fillStyle = holiday.badge === '休' ? CN_HOLIDAY_DATE_COLOR : '#475569';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `700 11px ${GUIDE_THEME.fontFamily}`;
+        ctx.fillText(holiday.badge, bx + badgeSize / 2, capsuleCenterY + 0.5);
+        ctx.restore();
+        todayRightX = bx - 5;
+    }
+
     ctx.save();
     setFontStyle(ctx, 12.5, 'old');
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    drawBoldText(ctx, 'TODAY', hx + hw - 13, hy + hh / 2 + 0.5, '#ffffff', 0.95);
+    drawBoldText(ctx, 'TODAY', todayRightX, capsuleCenterY + 0.5, '#ffffff', 0.95);
+    const todayW = ctx.measureText('TODAY').width;
     ctx.restore();
+
+    if (holiday?.name) {
+        const pillX = hx + 13 + labelW + 6;
+        const maxPillW = (hasBadge ? todayRightX - todayW - 6 : todayRightX - todayW - 6) - pillX;
+        drawFestivalNamePill(ctx, holiday.name, pillX, capsuleCenterY, maxPillW, 'today');
+    }
 }
 
 function drawWeekEventBar(
@@ -762,8 +995,8 @@ function drawWeekEventBar(
     const radius: [number, number, number, number] = [leftRadius, rightRadius, rightRadius, leftRadius];
 
     const eventBandId = resolveEventSingleBandIconId(seg.event.characters);
-    const eventBandIcon = eventBandId != null ? (assets.bandIcons.get(eventBandId) ?? null) : null;
-    const barWatermarkOpts = { targetSize: 66, visibleWidthRatio: 0.72, topOffset: 6, alpha: 0.26 };
+    const eventBandIcon = assets.bandIcons.get(eventBandId)?.get(EVENT_WATERMARK_SIZE) ?? null;
+    const barWatermarkOpts = { targetSize: EVENT_WATERMARK_SIZE, visibleWidthRatio: 0.72, topOffset: 6, alpha: 0.26 };
 
     drawCardSurfaceWithWatermark(
         ctx,
@@ -790,8 +1023,8 @@ function drawWeekEventBar(
     const attrName = getSingleEventAttribute(seg.event.attributes);
     const attrIcon = attrName ? assets.attributeIcons.get(attrName) : null;
     if (attrIcon && width > 140) {
-        const iconSize = 20;
-        drawCrispImage(ctx, attrIcon, contentLeft, y + 7, iconSize, iconSize);
+        const iconSize = ATTRIBUTE_ICON_SIZE;
+        drawCalendarImage(ctx, attrIcon, contentLeft, y + 7, iconSize, iconSize);
         contentLeft += iconSize + 6;
     }
 
@@ -813,7 +1046,7 @@ function drawWeekEventBar(
                 let ax = avatarRightLimit - groupW;
                 const ay = y + (height - avatarSize) / 2;
                 for (const icon of charIcons) {
-                    drawCrispImage(ctx, icon, ax, ay, avatarSize, avatarSize);
+                    drawCalendarImage(ctx, icon, ax, ay, avatarSize, avatarSize);
                     ax += avatarSize + avatarGap;
                 }
                 contentRight = avatarRightLimit - groupW - 10;
@@ -948,7 +1181,7 @@ function drawBirthdayBadge(
             shadow: true,
         },
         birthdayIcon,
-        { targetSize: 60, visibleWidthRatio: 0.74, topOffset: 5, alpha: 0.25 },
+        { targetSize: BIRTHDAY_WATERMARK_SIZE, visibleWidthRatio: 0.74, topOffset: 5, alpha: 0.25 },
     );
 
     let textX = x + 10;
@@ -960,7 +1193,7 @@ function drawBirthdayBadge(
         ctx.beginPath();
         ctx.arc(ax + avatarSize / 2, y + BIRTHDAY_BADGE_HEIGHT / 2, avatarSize / 2, 0, Math.PI * 2);
         ctx.clip();
-        drawCrispImage(ctx, icon, ax, ay, avatarSize, avatarSize);
+        drawCalendarImage(ctx, icon, ax, ay, avatarSize, avatarSize);
         ctx.restore();
 
         ctx.save();
@@ -1119,9 +1352,7 @@ function drawCardSurfaceWithWatermark(
     const iconY = y + watermarkOpts.topOffset;
 
     ctx.globalAlpha = watermarkOpts.alpha ?? 0.28;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(watermarkIcon, iconX, iconY, drawW, drawH);
+    drawCalendarImage(ctx, watermarkIcon, iconX, iconY, drawW, drawH);
     ctx.restore();
 
     if (borderWidth > 0) {
@@ -1180,7 +1411,7 @@ function drawSingleSongCard(
             },
         bandIcon,
         {
-            targetSize: 64,
+            targetSize: SINGLE_SONG_WATERMARK_SIZE,
             visibleWidthRatio: 0.72,
             topOffset: 7,
             alpha: 0.28,
@@ -1310,7 +1541,7 @@ function drawCompactSongCard(
             },
         bandIcon,
         {
-            targetSize: 50,
+            targetSize: COMPACT_SONG_WATERMARK_SIZE,
             visibleWidthRatio: 0.70,
             topOffset: 6,
             alpha: 0.28,
@@ -1431,7 +1662,7 @@ function drawSingleSpecialSongCard(
         },
         bandIcon,
         {
-            targetSize: 64,
+            targetSize: SINGLE_SONG_WATERMARK_SIZE,
             visibleWidthRatio: 0.72,
             topOffset: 7,
             alpha: 0.24,
@@ -1563,7 +1794,7 @@ function drawCompactSpecialSongCard(
         },
         bandIcon,
         {
-            targetSize: 50,
+            targetSize: COMPACT_SONG_WATERMARK_SIZE,
             visibleWidthRatio: 0.70,
             topOffset: 6,
             alpha: 0.24,
@@ -1666,7 +1897,7 @@ function drawCardReleaseGroup(
     x: number,
     y: number,
     width: number,
-    cardIcons: Map<number, Canvas | Image | null>,
+    cardIcons: Map<number, Canvas | null>,
 ): number {
     const groupHeight = measureCardReleaseGroupHeight(cards);
     if (groupHeight <= 0) return 0;
@@ -1929,7 +2160,7 @@ function drawCellDailyItems(
                     iw,
                     data.server,
                     assets.songJackets.get(s.songId) ?? null,
-                    assets.bandIcons.get(s.bandId) ?? null,
+                    assets.bandIcons.get(s.bandId)?.get(SINGLE_SONG_WATERMARK_SIZE) ?? null,
                 ),
             drawCompact: (s, ix, iy, iw) =>
                 drawCompactSongCard(
@@ -1940,7 +2171,7 @@ function drawCellDailyItems(
                     iw,
                     data.server,
                     assets.songJackets.get(s.songId) ?? null,
-                    assets.bandIcons.get(s.bandId) ?? null,
+                    assets.bandIcons.get(s.bandId)?.get(COMPACT_SONG_WATERMARK_SIZE) ?? null,
                 ),
             drawOverflow: (ox, oy, ow) =>
                 drawSongOverflowBar(ctx, ox, oy, ow, `等共 ${songs.length} 首曲目上架`),
@@ -1959,7 +2190,7 @@ function drawCellDailyItems(
                     iw,
                     data.server,
                     assets.songJackets.get(s.songId) ?? null,
-                    assets.bandIcons.get(s.bandId) ?? null,
+                    assets.bandIcons.get(s.bandId)?.get(SINGLE_SONG_WATERMARK_SIZE) ?? null,
                 ),
             drawCompact: (s, ix, iy, iw) =>
                 drawCompactSpecialSongCard(
@@ -1970,7 +2201,7 @@ function drawCellDailyItems(
                     iw,
                     data.server,
                     assets.songJackets.get(s.songId) ?? null,
-                    assets.bandIcons.get(s.bandId) ?? null,
+                    assets.bandIcons.get(s.bandId)?.get(COMPACT_SONG_WATERMARK_SIZE) ?? null,
                 ),
             drawOverflow: (ox, oy, ow) =>
                 drawSongOverflowBar(ctx, ox, oy, ow, `等共 ${specialSongs.length} 首 SP 谱面追加`, {
@@ -1987,42 +2218,10 @@ function drawCellDailyItems(
     }
 }
 
-let birthdayWatermarkPromise: Promise<Image | null> | undefined;
-
-function renderSvgToPngBufferHiRes(svgBuffer: Buffer, targetWidth: number): Promise<Buffer> {
-    return new Promise((resolve, reject) => {
-        svg2img(
-            svgBuffer.toString('utf-8'),
-            {
-                quality: 100,
-                resvg: { fitTo: { mode: 'width', value: targetWidth } },
-            },
-            (error, buffer) => {
-                if (error) {
-                    reject(new Error(`Failed to convert SVG to PNG: ${error.message}`));
-                    return;
-                }
-                resolve(buffer);
-            },
-        );
-    });
-}
-
 function getBirthdayWatermarkIcon(): Promise<Image | null> {
-    if (!birthdayWatermarkPromise) {
-        const svgPath = path.join(assetsRootPath, 'res', 'icon', 'birthday.svg');
-        birthdayWatermarkPromise = loadOrCreateDiskPngBuffer('svg_icon', `${svgPath}:w256`, async () => {
-            const svgBuf = await fs.readFile(svgPath);
-            const buffer = await renderSvgToPngBufferHiRes(svgBuf, 256);
-            return { buffer };
-        })
-            .then((pngBuf) => loadImage(pngBuf))
-            .catch(() => {
-                birthdayWatermarkPromise = undefined;
-                return null;
-            });
-    }
-    return birthdayWatermarkPromise;
+    const svgPath = path.join(assetsRootPath, 'res', 'icon', 'birthday.svg');
+    return loadSizedSvgImage(svgPath, calendarPixels(BIRTHDAY_WATERMARK_SIZE), () => fs.readFile(svgPath))
+        .catch(() => null);
 }
 
 export function getSingleEventAttribute(attributes?: Array<{ attribute?: string }>): string | undefined {
@@ -2034,12 +2233,20 @@ async function loadCalendarAssets(data: CalendarMonthData): Promise<LoadedCalend
 
     const attrSet = new Set<string>();
     const charMap = new Map<number, CalendarBirthdayItem['character'] | null>();
-    const bandIds = new Set<number>();
+    const bandSizes = new Map<number, Set<number>>();
+    function requestBandIcon(bandId: number, size: number) {
+        let sizes = bandSizes.get(bandId);
+        if (!sizes) {
+            sizes = new Set();
+            bandSizes.set(bandId, sizes);
+        }
+        sizes.add(size);
+    }
     for (const ev of data.events) {
         const attr = getSingleEventAttribute(ev.attributes);
         if (attr) attrSet.add(attr);
         const eventBandId = resolveEventSingleBandIconId(ev.characters);
-        if (eventBandId != null) bandIds.add(eventBandId);
+        if (eventBandId != null) requestBandIcon(eventBandId, EVENT_WATERMARK_SIZE);
         for (const c of ev.characters ?? []) {
             if (!charMap.has(c.characterId)) {
                 charMap.set(c.characterId, null);
@@ -2052,12 +2259,16 @@ async function loadCalendarAssets(data: CalendarMonthData): Promise<LoadedCalend
         }
     }
 
-    const songMap = new Map<number, { songId: number; bandId: number }>();
+    const songIds = new Set<number>();
     for (const list of [...data.songsByDayUtc.values(), ...(data.specialSongsByDayUtc?.values() ?? [])]) {
         const limitCount = Math.min(list.length, MAX_COMPACT_SONGS);
         for (let i = 0; i < limitCount; i++) {
             const s = list[i];
-            if (!songMap.has(s.songId)) songMap.set(s.songId, { songId: s.songId, bandId: s.bandId });
+            songIds.add(s.songId);
+            if (Number.isSafeInteger(s.bandId)) {
+                const isSingle = list.length <= 2 || (i === 0 && limitCount % 2 === 1);
+                requestBandIcon(s.bandId, isSingle ? SINGLE_SONG_WATERMARK_SIZE : COMPACT_SONG_WATERMARK_SIZE);
+            }
         }
     }
 
@@ -2073,14 +2284,10 @@ async function loadCalendarAssets(data: CalendarMonthData): Promise<LoadedCalend
     const attributeIcons = new Map<string, Image | null>();
     const characterIcons = new Map<number, Image | null>();
     const songJackets = new Map<number, Image | null>();
-    const bandIcons = new Map<number, Image | null>();
-    const cardIcons = new Map<number, Canvas | Image | null>();
+    const bandIcons = new Map<number, Map<number, Image>>();
+    const cardIcons = new Map<number, Canvas | null>();
 
-    for (const s of songMap.values()) {
-        if (Number.isSafeInteger(s.bandId)) bandIds.add(s.bandId);
-    }
-
-    const serverIconPromise = getIcon(data.server).catch(() => null);
+    const serverIconPromise = getIcon(data.server, calendarPixels(SERVER_ICON_HEIGHT)).catch(() => null);
     const birthdayIconPromise = data.birthdaysByDayUtc.size > 0
         ? getBirthdayWatermarkIcon()
         : Promise.resolve(null);
@@ -2088,7 +2295,7 @@ async function loadCalendarAssets(data: CalendarMonthData): Promise<LoadedCalend
     const attrPromises = [...attrSet].map((attr) =>
         limit(async () => {
             try {
-                const icon = await new Attribute(attr).getIcon();
+                const icon = await new Attribute(attr).getIcon(calendarPixels(ATTRIBUTE_ICON_SIZE));
                 attributeIcons.set(attr, icon);
             } catch {
                 attributeIcons.set(attr, null);
@@ -2112,39 +2319,35 @@ async function loadCalendarAssets(data: CalendarMonthData): Promise<LoadedCalend
         }),
     );
 
-    const songPromises = [...songMap.values()].map((songEntry) =>
+    const songPromises = [...songIds].map((songId) =>
         limit(async () => {
             try {
-                const songObj = new Song(songEntry.songId);
+                const songObj = new Song(songId);
                 if (!songObj.isExist) {
-                    songJackets.set(songEntry.songId, null);
+                    songJackets.set(songId, null);
                     return;
                 }
                 const jacketServer = getServerByPriority(songObj.publishedAt, [data.server, Server.jp, Server.cn]);
                 const jacket = await songObj.getSongJacketImage(
                     jacketServer != null ? [jacketServer, data.server, Server.jp, Server.cn] : [data.server, Server.jp, Server.cn],
                 );
-                songJackets.set(songEntry.songId, jacket);
+                songJackets.set(songId, jacket);
             } catch {
-                songJackets.set(songEntry.songId, null);
+                songJackets.set(songId, null);
             }
         }),
     );
 
-    const bandPromises = [...bandIds].map((bandId) =>
-        limit(async () => {
-            const info = resolveSongBandInfo(bandId);
-            try {
-                if (info.type === 'icon') {
-                    bandIcons.set(bandId, await getBandIcon(info.iconBandId));
-                } else {
-                    bandIcons.set(bandId, null);
-                }
-            } catch {
-                bandIcons.set(bandId, null);
-            }
-        }),
-    );
+    const bandPromises = [...bandSizes].flatMap(([bandId, sizes]) => {
+        const info = resolveSongBandInfo(bandId);
+        if (info.type !== 'icon') return [];
+        const variants = new Map<number, Image>();
+        bandIcons.set(bandId, variants);
+        return [...sizes].map(size => limit(async () => {
+            const icon = await getBandIcon(info.iconBandId, calendarPixels(size)).catch(() => null);
+            if (icon) variants.set(size, icon);
+        }));
+    });
 
     const cardPromises = [...cardMap.values()].map((cardEntry) =>
         limit(async () => {
@@ -2155,14 +2358,14 @@ async function loadCalendarAssets(data: CalendarMonthData): Promise<LoadedCalend
                     return;
                 }
                 const cardServer = getServerByPriority(cardObj.releasedAt, [data.server, Server.jp, Server.cn]) ?? Server.jp;
-                const cardCanvas = await drawCardIconCached({
+                const cardCanvas = await drawCardIcon({
                     card: cardObj,
                     trainingStatus: true,
                     skillTypeVisible: true,
                     cardTypeVisible: true,
                     cardIdVisible: false,
                     server: cardServer,
-                });
+                }, calendarPixels(CARD_ICON_SIZE));
                 cardIcons.set(cardEntry.cardId, cardCanvas);
             } catch {
                 cardIcons.set(cardEntry.cardId, null);
@@ -2224,17 +2427,25 @@ export async function renderCalendarContentCanvas(data: CalendarMonthData): Prom
     for (let row = 0; row < 6; row++) {
         const rh = rowHeights[row];
 
-        // Cell backgrounds (today & out-of-month tint)
+        // Cell backgrounds (today, holiday/workday & out-of-month tint)
         for (let col = 0; col < 7; col++) {
             const cell = data.cells[row * 7 + col];
+            const holiday = data.holidaysByDayUtc?.get(cell.dayUtcMs);
             const cx = col * CELL_WIDTH;
             if (cell.isToday) {
-                drawTodayBackground(ctx, cx, rowY, CELL_WIDTH, rh);
-            } else if (!cell.isCurrentMonth) {
-                ctx.save();
-                ctx.fillStyle = '#f8f9fb';
-                ctx.fillRect(cx, rowY, CELL_WIDTH, rh);
-                ctx.restore();
+                drawTodayBackground(ctx, cx, rowY, CELL_WIDTH, rh, holiday);
+            } else {
+                if (!cell.isCurrentMonth) {
+                    ctx.save();
+                    ctx.fillStyle = '#f8f9fb';
+                    ctx.fillRect(cx, rowY, CELL_WIDTH, rh);
+                    ctx.restore();
+                }
+                if (holiday?.kind === 'cn_holiday') {
+                    drawCnHolidayCellBackground(ctx, cx, rowY, CELL_WIDTH, rh, cell.isCurrentMonth);
+                } else if (holiday?.kind === 'cn_workday') {
+                    drawCnWorkdayCellBackground(ctx, cx, rowY, CELL_WIDTH, rh, cell.isCurrentMonth);
+                }
             }
         }
 
@@ -2257,21 +2468,61 @@ export async function renderCalendarContentCanvas(data: CalendarMonthData): Prom
         }
         ctx.restore();
 
-        // Date numbers (top-left of each cell)
+        // Top accent ribbon for CN holiday/workday cells (drawn cleanly inside grid borders)
         for (let col = 0; col < 7; col++) {
             const cell = data.cells[row * 7 + col];
+            if (cell.isToday) continue;
+            const holiday = data.holidaysByDayUtc?.get(cell.dayUtcMs);
+            if (!holiday || (holiday.kind !== 'cn_holiday' && holiday.kind !== 'cn_workday')) continue;
+            const ribbonX = col * CELL_WIDTH + (col > 0 ? 1 : 0);
+            const ribbonW = CELL_WIDTH - (col > 0 ? 1 : 0);
+            const ribbonY = rowY + (row > 0 ? 1 : 0);
+            drawCnCellTopRibbon(ctx, ribbonX, ribbonY, ribbonW, holiday.kind, cell.isCurrentMonth);
+        }
+
+        // Date numbers, festival pills & 休/班 badges (top of each cell)
+        for (let col = 0; col < 7; col++) {
+            const cell = data.cells[row * 7 + col];
+            const holiday = data.holidaysByDayUtc?.get(cell.dayUtcMs);
             const cx = col * CELL_WIDTH;
             const label = cell.day === 1 && !cell.isCurrentMonth ? `${cell.month}/1` : String(cell.day);
             ctx.save();
             if (cell.isToday) {
-                drawTodayHeaderCapsule(ctx, cx, rowY, label);
+                drawTodayHeaderCapsule(ctx, cx, rowY, label, holiday);
             } else {
-                if (!cell.isCurrentMonth) ctx.globalAlpha = 0.34;
-                ctx.fillStyle = getDateTextColor(col);
+                const dateX = cx + 12;
+                const dateY = rowY + 10;
+                const headerCenterY = rowY + 21;
+                if (!cell.isCurrentMonth) ctx.globalAlpha = 0.36;
+                ctx.fillStyle = getCellDateTextColor(col, holiday);
                 ctx.font = `600 20px ${GUIDE_THEME.fontFamily}`;
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'top';
-                ctx.fillText(label, cx + 12, rowY + 10);
+                ctx.fillText(label, dateX, dateY);
+                const dateWidth = ctx.measureText(label).width;
+
+                if (holiday) {
+                    if (!cell.isCurrentMonth) ctx.globalAlpha = 0.50;
+                    const badgeSize = 22;
+                    const badgeX = cx + CELL_WIDTH - 10 - badgeSize;
+                    if (holiday.badge) {
+                        drawCnScheduleSquareBadge(
+                            ctx,
+                            holiday.badge,
+                            badgeX,
+                            headerCenterY - badgeSize / 2,
+                            badgeSize,
+                            6,
+                            13,
+                        );
+                    }
+                    if (holiday.name) {
+                        const pillX = dateX + dateWidth + 7;
+                        const rightLimit = holiday.badge ? badgeX - 6 : cx + CELL_WIDTH - 10;
+                        const pillVariant = holiday.kind === 'cn_holiday' ? 'cn_holiday' : 'international';
+                        drawFestivalNamePill(ctx, holiday.name, pillX, headerCenterY, rightLimit - pillX, pillVariant);
+                    }
+                }
             }
             ctx.restore();
         }
@@ -2357,7 +2608,8 @@ export async function drawEventCalendar(
 
         try {
             if (compress) {
-                return [await finalCanvas.toBuffer('jpeg', { quality: 0.94, downsample: false })];
+                const quality = getJpegQuality(finalCanvas.width * finalCanvas.height);
+                return [await finalCanvas.toBuffer('jpeg', { quality, downsample: false })];
             }
             return [await finalCanvas.toBuffer('png')];
         } finally {

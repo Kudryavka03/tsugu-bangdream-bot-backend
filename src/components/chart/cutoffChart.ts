@@ -38,14 +38,14 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
         if (setStartToZero) {
             lableName = `[${cutoff.eventId}] ${eventTitle} T${cutoff.tier}`
             list.push(await drawList({
-                content: [tempColor.generateColorBlock(0.8), lableName],
+                content: [tempColor.generateColorBlock(0.8, 20), lableName],
                 textSize: 20,
             }))
         }
         else {
             lableName = `T${cutoff.tier}`
             list.push(await drawList({
-                content: [tempColor.generateColorBlock(0.8), `T${cutoff.tier}`],
+                content: [tempColor.generateColorBlock(0.8, 20), `T${cutoff.tier}`],
                 textSize: 20,
             }))
         }
@@ -123,7 +123,7 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
             const timeOffset = setStartToZero ? cutoffList[0].startAt : 0;
             const speedLabel = `每小时增速 (峰值 ${maxSpeed} pt/h)`;
             list.push(await drawList({
-                content: [speedColor.generateColorBlock(0.8), speedLabel],
+                content: [speedColor.generateColorBlock(0.8, 20), speedLabel],
                 textSize: 20,
             }));
             const speedData = speedPoints.map((point) => ({

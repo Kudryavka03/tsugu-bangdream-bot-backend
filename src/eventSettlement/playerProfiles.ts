@@ -1,6 +1,6 @@
 import pLimit from 'p-limit';
 import { existLocalCache } from '@/api/getApi';
-import { Bestdoriurl } from '@/config';
+import { Bestdoriurl, HHWX_Url } from '@/config';
 import type { EventSettlementPlayerSnapshot } from '@/eventSettlement/store';
 import { Player } from '@/types/Player';
 import { Server } from '@/types/Server';
@@ -63,6 +63,10 @@ async function loadSnapshot(
 }
 
 async function loadCachedSnapshot(playerId: number): Promise<EventSettlementPlayerSnapshot | undefined> {
+    if (await existLocalCache(`${HHWX_Url}/api/bandori/player/cn/${playerId}`)) {
+        const snapshot = await loadSnapshot(playerId, 2, true);
+        if (snapshot) return snapshot;
+    }
     const url = `${Bestdoriurl}/api/player/cn/${playerId}`;
     for (const mode of cacheModes) {
         if (!await existLocalCache(`${url}?mode=${mode}`)) continue;

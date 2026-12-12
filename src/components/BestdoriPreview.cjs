@@ -1,6 +1,7 @@
 
 const Canvas = require('skia-canvas')
 require('ts-node/register');
+const { getJpegQuality } = require('../image/jpegQuality');
 const fs = require('fs')
 var assetsRootPath = process.env.ASROOT
 var useGpu = false
@@ -554,7 +555,8 @@ async function DrawPreview ({ meta, chartData }) {
             //
         }
     })
-    var buffer = await canvas.toBuffer('jpeg',{quality:0.6,downsample: true})
+    const quality = getJpegQuality(canvas.width * canvas.height);
+    var buffer = await canvas.toBuffer('jpeg', { quality, downsample: true });
     return {buffer,transferList: [buffer.buffer]}
 }
 module.exports.DrawPreview = DrawPreview

@@ -1,5 +1,4 @@
 import { Canvas, CanvasRenderingContext2D, Image } from 'skia-canvas';
-import { drawCrispImage } from './resample';
 import { GUIDE_THEME } from './theme';
 
 export type CornerRadius = number | [number, number, number, number];
@@ -23,7 +22,6 @@ interface RoundedImageOptions {
     shadow?: boolean;
     border?: boolean;
     borderColor?: string;
-    scale?: number;
 }
 
 const decorations = new WeakMap<object, SurfaceDecoration[]>();
@@ -313,19 +311,20 @@ export function drawDecoratedImage(
     source: Canvas | Image,
     x: number,
     y: number,
-    width: number = source.width,
-    height: number = source.height,
+    replayCanvas = false,
 ): void {
-    const scaleX = width / source.width;
-    const scaleY = height / source.height;
-    drawSurfaceShadows(ctx, source, x, y, scaleX, scaleY);
-    ctx.drawImage(source, x, y, width, height);
-    drawSurfaceBorders(ctx, source, x, y, scaleX, scaleY);
+    drawSurfaceShadows(ctx, source, x, y);
+    if (replayCanvas && source instanceof Canvas) {
+        ctx.drawCanvas(source, x, y);
+    } else {
+        ctx.drawImage(source, x, y);
+    }
+    drawSurfaceBorders(ctx, source, x, y);
 }
 
 export function drawRoundedImage(
     ctx: CanvasRenderingContext2D,
-    image: Canvas | Image,
+    image: Image,
     x: number,
     y: number,
     width: number,
@@ -335,7 +334,6 @@ export function drawRoundedImage(
         shadow = true,
         border = true,
         borderColor = GUIDE_THEME.border,
-        scale,
     }: RoundedImageOptions = {},
 ): void {
     const safeRadius = Math.max(0, Math.min(radius, width / 2, height / 2));
@@ -354,7 +352,9 @@ export function drawRoundedImage(
     ctx.save();
     titleMatchedRoundedRectPath(ctx, x, y, width, height, safeRadius);
     ctx.clip();
-    drawCrispImage(ctx, image, x, y, width, height, scale != null ? { scale } : undefined);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(image, x, y, width, height);
     ctx.restore();
 
     if (border) {
@@ -365,74 +365,4 @@ export function drawRoundedImage(
         ctx.stroke();
         ctx.restore();
     }
-}
-
-interface JacketFrame65Assets {
-    shadowCanvas: Canvas;
-    maskCanvas130: Canvas;
-    borderCanvas65: Canvas;
-}
-
-let cachedJacketFrame65: JacketFrame65Assets | null = null;
-
-/**
- * Pre-generates the 65x65 (r=8) rounded song jacket shadow, 2x supersampled alpha mask,
- * and 1px border in memory (~100 KB total) so list views never touch disk for jacket frames
- * and avoid per-row bezier clip / stroke overhead.
- */
-export function initRoundedJacketFrame65(): JacketFrame65Assets {
-    if (cachedJacketFrame65) return cachedJacketFrame65;
-
-    const shadowCanvas = new Canvas(68, 70);
-    shadowCanvas.gpu = false;
-    const sctx = shadowCanvas.getContext('2d');
-    sctx.fillStyle = 'rgba(150, 0, 51, 0.09)';
-    titleMatchedRoundedRectPath(sctx, 1, 2, 65, 65, 8);
-    sctx.fill();
-    sctx.fillStyle = 'rgba(150, 0, 51, 0.045)';
-    titleMatchedRoundedRectPath(sctx, 2, 4, 65, 65, 8);
-    sctx.fill();
-
-    const maskCanvas130 = new Canvas(130, 130);
-    maskCanvas130.gpu = false;
-    const mctx = maskCanvas130.getContext('2d');
-    mctx.fillStyle = '#ffffff';
-    titleMatchedRoundedRectPath(mctx, 0, 0, 130, 130, 16);
-    mctx.fill();
-
-    const borderCanvas65 = new Canvas(66, 66);
-    borderCanvas65.gpu = false;
-    const bctx = borderCanvas65.getContext('2d');
-    bctx.strokeStyle = GUIDE_THEME.border;
-    bctx.lineWidth = 1;
-    titleMatchedRoundedRectPath(bctx, 0.5, 0.5, 64, 64, 7.5);
-    bctx.stroke();
-
-    cachedJacketFrame65 = { shadowCanvas, maskCanvas130, borderCanvas65 };
-    return cachedJacketFrame65;
-}
-
-export function renderRoundedJacket65(image: Canvas | Image): Canvas {
-    const { shadowCanvas, maskCanvas130, borderCanvas65 } = initRoundedJacketFrame65();
-
-    const step = new Canvas(130, 130);
-    step.gpu = false;
-    const stepCtx = step.getContext('2d');
-    stepCtx.imageSmoothingEnabled = true;
-    stepCtx.imageSmoothingQuality = 'high';
-    stepCtx.drawImage(image, 0, 0, 130, 130);
-    stepCtx.globalCompositeOperation = 'destination-in';
-    stepCtx.drawImage(maskCanvas130, 0, 0);
-
-    const out = new Canvas(68, 70);
-    out.gpu = false;
-    const ctx = out.getContext('2d');
-    ctx.drawImage(shadowCanvas, 0, 0);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(step, 0, 0, 65, 65);
-    step.width = 1;
-    ctx.drawImage(borderCanvas65, 0, 0);
-
-    return out;
 }

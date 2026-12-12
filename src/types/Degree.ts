@@ -1,7 +1,7 @@
 import { Server } from '@/types/Server';
 import { downloadFileCache } from '@/api/downloadFileCache'
 import { downloadFile } from '@/api/downloadFile';
-import { Canvas, Image, loadImage } from 'skia-canvas';
+import { Canvas, Image } from 'skia-canvas';
 import mainAPI from '@/types/_Main';
 import { Bestdoriurl } from '@/config';
 import { loadImageScoped } from '@/image/renderScope';
@@ -31,13 +31,12 @@ export class Degree {
         this.rank = degreeData['rank'];
         this.degreeName = degreeData['degreeName'];
     }
-    async getDegreeImage(server: Server): Promise<Image | Canvas> {
+    async getDegreeImage(server: Server, scale = 1): Promise<Image | Canvas> {
         const temp_baseImageName = this.baseImageName[server]
         //if start with "ani_"
         if (temp_baseImageName.startsWith("ani_")) {
             try {
-                let degreeImageBuffer = await getFrameFromAnimatedDegreeAsset(temp_baseImageName, server)
-                return degreeImageBuffer
+                return await getFrameFromAnimatedDegreeAsset(temp_baseImageName, server, undefined, scale);
             }
             catch (e) {
                 console.error(e)
@@ -85,7 +84,7 @@ class Frame {
     paddingBottom: number;
 }
 
-export async function getFrameFromAnimatedDegreeAsset(baseImageName: string, server: Server, frame?: number): Promise<Canvas> {
+export async function getFrameFromAnimatedDegreeAsset(baseImageName: string, server: Server, frame?: number, scale = 1): Promise<Canvas> {
 
     // script
     // example https://bestdori.com/assets/cn/ani_degree_bilibili_day1_rip/assets-star-forassetbundle-startapp-thumbnail-animedegree-ani_degree_bilibili_day1-ani_degree_bilibili_day1.asset
@@ -94,7 +93,7 @@ export async function getFrameFromAnimatedDegreeAsset(baseImageName: string, ser
     const script = await readJSONFromBuffer(srciptBuffer)
     const frames: Array<Frame> = script['Base']['mSprites'] as Array<Frame>
     const framecount = frames.length
-    if (!frame) {
+    if (frame == null) {
         //random frame
         frame = Math.floor(Math.random() * framecount)
     }
@@ -118,9 +117,13 @@ export async function getFrameFromAnimatedDegreeAsset(baseImageName: string, ser
 
     //get frame data
     const frameData = frames[frame]
-    const canvas = new Canvas(frameData.width, frameData.height)
+    const width = Math.max(1, Math.round(frameData.width * scale));
+    const height = Math.max(1, Math.round(frameData.height * scale));
+    const canvas = new Canvas(width, height)
     const ctx = canvas.getContext('2d')
-    ctx.drawImage(texture, frameData.x, frameData.y, frameData.width, frameData.height, 0, 0, frameData.width, frameData.height)
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(texture, frameData.x, frameData.y, frameData.width, frameData.height, 0, 0, width, height)
     //return frame image
     return canvas
 }

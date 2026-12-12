@@ -1,5 +1,5 @@
 import express, { Request, Response } from 'express';
-import { body } from 'express-validator';
+import { body, query } from 'express-validator';
 import bodyParser from 'body-parser';
 import { UserDB, getUserPlayerByUser, userPlayerInList } from '@/database/userDB';
 import { submitRoomNumber, queryAllRoom } from '@/types/Room';
@@ -28,10 +28,11 @@ router.post('/submitRoomNumber',
         body('time').isInt(),
         body('avatarUrl').isString().optional(),
         body('bandoriStationToken').isString().optional(),
+        body('forwardToBandoriStation').optional().custom(value => typeof value === 'boolean'),
     ],
     middleware,
     async (req: Request, res: Response) => {
-        const { number, rawMessage, platform, userId, userName, time, avatarUrl, bandoriStationToken } = req.body;
+        const { number, rawMessage, platform, userId, userName, time, avatarUrl, bandoriStationToken, forwardToBandoriStation } = req.body;
         const user = await userDB.getUser(platform, userId);
         let userPlayerInList: userPlayerInList
         try {
@@ -49,7 +50,8 @@ router.post('/submitRoomNumber',
                 time: time,
                 userName: userName,
                 avatarUrl: avatarUrl,
-                bandoriStationToken
+                bandoriStationToken,
+                forwardToBandoriStation
             },
                 userPlayerInList
             )
@@ -69,10 +71,11 @@ router.post('/submitRoomNumber',
 );
 
 router.get('/queryAllRoom',
+    query('includeBandoriStation').optional().custom(value => value === 'true' || value === 'false'),
     middleware,
     async (req: Request, res: Response) => {
         try {
-            let roomList = await queryAllRoom()
+            const roomList = await queryAllRoom(req.query.includeBandoriStation !== 'false');
             res.status(200).json({
                 status: 'success',
                 data: roomList

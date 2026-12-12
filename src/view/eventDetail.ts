@@ -3,7 +3,7 @@ import { getEventScoreLeaders, getEventTopTeam, type EventScoreLeader } from '@/
 import { Card } from '@/types/Card'
 import { Character } from '@/types/Character';
 import { drawList, line, drawListByServerList, drawListMerge, drawListTextWithImages } from '@/components/list';
-import { drawCardIconCached } from '@/components/card';
+import { drawCardIcon } from '@/components/card';
 import { drawDatablock } from '@/components/dataBlock'
 import { drawGachaDatablock } from '@/components/dataBlock/gacha'
 import { Image, Canvas } from 'skia-canvas'
@@ -519,7 +519,7 @@ async function drawEventTeamCardRow(card: Card, server: Server, details: string)
     const prefixes = card.prefix ?? []
     const cardName = prefixes[getServerByPriority(prefixes, [server])]
     const title = cardName ? `${characterName}（${cardName}）` : characterName
-    const icon = await drawCardIconCached({ card, trainingStatus: true, server }, 64)
+    const icon = await drawCardIcon({ card, trainingStatus: true, server }, 64)
     const description = drawText({
         text: `${title}\n${details}`,
         textSize: 28,

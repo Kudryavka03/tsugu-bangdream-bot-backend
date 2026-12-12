@@ -1,4 +1,5 @@
 import { Canvas, ImageData } from 'skia-canvas';
+import { getJpegQuality } from './image/jpegQuality';
 
 export default async function ({ width, height, pixels,format }) {
         const canvas = new Canvas(width, height);
@@ -16,7 +17,7 @@ export default async function ({ width, height, pixels,format }) {
 
         // 输出 PNG/JPEG
         const buffer = format === 'jpeg'
-            ? await canvas.toBuffer('jpeg',0.6)
+            ? await canvas.toBuffer('jpeg', { quality: getJpegQuality(width * height) })
             : await canvas.toBuffer('png');
 
         return  buffer

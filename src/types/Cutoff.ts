@@ -115,7 +115,7 @@ export class Cutoff {
             tier: this.tier,
             forceReadCache,
             validateFreshness: !forceReadCache,
-            endAt: forceReadCache ? this.endAt : undefined,
+            endAt: this.endAt,
         })
         if (!result) return null
         this.dataSourceName = result.sourceName
@@ -165,7 +165,7 @@ export class Cutoff {
         let pCutoffData
         //如果cutoff的活动已经结束，则使用缓存
         const time = new Date().getTime()
-        if (time < this.endAt + 1000 * 60 * 60 * 1) {
+        if (!Number.isFinite(this.endAt) || time <= this.endAt) {
             cutoffData = await this.getFinalCutoffsData()
             if(!cutoffData){
                 this.isExist = false;

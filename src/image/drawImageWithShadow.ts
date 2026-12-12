@@ -37,7 +37,11 @@ export function drawImageWithShadow(
     ctx.shadowOffsetY = shadowOffsetY;
 
     // Draw the image
-    ctx.drawImage(image, dx, dy, dWidth, dHeight);
+    if (image instanceof Canvas) {
+        ctx.drawImage(image, dx, dy);
+    } else {
+        ctx.drawImage(image, dx, dy, dWidth, dHeight);
+    }
 
     // Restore the state
     ctx.restore();

@@ -27,6 +27,22 @@
 本仓库根目录部分为 Koishi 前端插件, 插件基于 Koishi 内置指令系统开发, 原生支持跨平台使用.  
 插件可以在 Koishi [插件市场](https://koishi.chat/zh-CN/market/)中安装.  
 
+#### HTTP Keep-Alive 连接池
+
+在 Tsugu 插件配置的「HTTP Keep-Alive 连接池」中，可以调整 Tsugu 后端和远程数据库的连接复用。默认启用，每个后端地址最多 32 条并发连接、8 条空闲连接，空闲连接最多保留 50 秒。
+
+自建后端通过 `TSUGU_HTTP_KEEP_ALIVE_TIMEOUT_MS` 配置服务端空闲超时，默认 60000 毫秒。前端空闲保留时间应低于后端和中间代理的空闲超时。
+
+#### BandoriStation 直连
+
+在 Koishi 的 Tsugu 插件配置中打开「BandoriStation 直连」。在密钥字段 `bandoriStationWebSocketToken` 填写 BandoriStation 账号的登录访问 Token 即可上传车牌，留空时仅接收车牌。访问 Token 的获取方式见 [BandoriStation 登录接口](https://github.com/maborosh/BandoriStation/wiki/Server%E6%8E%A5%E5%8F%A3#%E7%99%BB%E9%99%86%E8%B4%A6%E5%8F%B7)。
+
+「有车吗」会显示最近 150 秒内的车牌。车站的实时推送会匹配现有的「监听车牌」规则。监听去重时间可按房间号和描述分别调整，默认值为 0 秒和 60 秒。
+
+直连尚未收到车牌列表或断线时，`ycm`（「有车吗」）会通过 BandoriStation 的 HTTP API 查询车牌。WebSocket 恢复送达车牌数据后，`ycm` 自动切回实时缓存。HTTP 查询失败时，仍会显示缓存中尚未过期的车牌和可用的 Tsugu 房间记录。
+
+启用远程数据库时，请同时更新 Tsugu 后端，使房间记录继续写入远程数据库，并由前端负责车站上传。若此前使用 SmsForwardWeixin 把车站推送转发到同一个 Koishi 实例，切换后可停用这一路车站转发。
+
 ---
 
 > 得益于前后端分离的设计, 除了官方的 Koishi 插件外, 社区还提供了其余主流平台的插件支持

@@ -1,12 +1,18 @@
 import type { Context, Session } from 'koishi'
 import { h, Logger, Schema } from 'koishi'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { performance } from 'node:perf_hooks'
 
 export interface PlateListenerConfig {
   plateListenerHost: string
   plateListenerPort: number
   plateListenerPath: string
   plateListenerToken?: string
+}
+
+interface StationDeduplication {
+  numberSeconds: number
+  descriptionSeconds: number
 }
 
 interface PlateListenerRule {
@@ -39,6 +45,7 @@ interface PlatePayload {
   description?: string
   source?: string
   receive_time?: number
+  publishedAt?: number
   raw?: string
   message?: string
   content?: string
@@ -47,7 +54,15 @@ interface PlatePayload {
   [key: string]: unknown
 }
 
+type PlateUploadResult = 'uploaded' | 'timeout' | undefined
+
+export type WatchPlateUpload = (number: string, description: string) => {
+  result: Promise<PlateUploadResult>
+  ignoreEcho: () => void
+} | undefined
+
 const logger = new Logger('tsugu-plate-listener')
+const PLATE_UPLOAD_WINDOW_MS = 10_000
 const MAX_HOURS = 5
 const DEFAULT_HOURS = 1
 const MAX_COUNT = 30
@@ -266,8 +281,27 @@ function writeJson(res: ServerResponse, statusCode: number, data: unknown) {
   res.end(JSON.stringify(data))
 }
 
-export function registerPlateListener(ctx: Context, config: PlateListenerConfig, commandConfig: Record<string, unknown> = {}) {
+function wasRecentlyReceived(previous: Map<string, number>, key: string, seconds: number, now: number) {
+  if (!key || seconds <= 0) return false
+  const cutoff = now - seconds * 1000
+  for (const [value, time] of previous) {
+    if (time <= cutoff) previous.delete(value)
+  }
+  return previous.has(key)
+}
+
+export function registerPlateListener(ctx: Context, config: PlateListenerConfig, commandConfig: Record<string, unknown> = {}, stationDeduplication?: StationDeduplication) {
   let pendingUpdates: Promise<unknown> | undefined
+  const recentStationNumbers = new Map<string, number>()
+  const recentStationDescriptions = new Map<string, number>()
+  const plateUploads = new Map<string, {
+    startedAt: number
+    submittedAt: number
+    description: string
+    timer: ReturnType<typeof setTimeout>
+    confirm: () => void
+    finish: (result: PlateUploadResult) => void
+  }>()
   ctx.model.extend('plate_listener_rule', {
     id: 'unsigned',
     platform: 'string',
@@ -698,6 +732,74 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     return { matchedGroups: grouped.size, matchedRules: notifiedIds.size }
   }
 
+  const watchUpload: WatchPlateUpload = (number, description) => {
+    const startedAt = performance.now()
+    const previous = plateUploads.get(number)
+    if (previous && startedAt - previous.startedAt < PLATE_UPLOAD_WINDOW_MS) return
+    if (previous) {
+      clearTimeout(previous.timer)
+      previous.finish('timeout')
+    }
+
+    let acceptsEcho = true
+    const result = new Promise<PlateUploadResult>((resolve) => {
+      let settled = false
+      function finish(outcome: PlateUploadResult) {
+        if (settled) return
+        settled = true
+        if (outcome) {
+          const elapsed = (performance.now() - startedAt).toFixed(1)
+          logger.info(`upload number=${number} result=${outcome} ${elapsed} ms`)
+        }
+        resolve(outcome)
+      }
+      const timer = setTimeout(() => {
+        plateUploads.delete(number)
+        finish('timeout')
+      }, PLATE_UPLOAD_WINDOW_MS)
+      plateUploads.set(number, {
+        startedAt,
+        submittedAt: Date.now(),
+        description: stripPlate(description, number).toLowerCase(),
+        timer,
+        confirm() {
+          if (acceptsEcho) finish('uploaded')
+        },
+        finish,
+      })
+    })
+    return { result, ignoreEcho() { acceptsEcho = false } }
+  }
+
+  function receivePlate(payload: PlatePayload, isHistory = false) {
+    const number = getPlateNumber(payload)
+    const upload = plateUploads.get(number)
+    if (upload && performance.now() - upload.startedAt < PLATE_UPLOAD_WINDOW_MS) {
+      const description = stripPlate(getPlateDescription(payload), number).toLowerCase()
+      // BandoriStation uses the same action for the initial list and live pushes.
+      const isNew = !isHistory || (typeof payload.publishedAt === 'number' && payload.publishedAt >= upload.submittedAt)
+      if (isNew && (description === upload.description || (!description && !isHistory))) upload.confirm()
+    }
+    if (isHistory) return Promise.resolve({ matchedGroups: 0, matchedRules: 0 })
+
+    return queueListenerUpdate(async () => {
+      if (!stationDeduplication || payload.source !== 'bandoristation') return handlePayload(payload)
+
+      const now = Date.now()
+      const description = stripPlate(getPlateDescription(payload), number).toLowerCase()
+      const { numberSeconds, descriptionSeconds } = stationDeduplication
+      if (wasRecentlyReceived(recentStationNumbers, number, numberSeconds, now)
+        || wasRecentlyReceived(recentStationDescriptions, description, descriptionSeconds, now)) {
+        return { matchedGroups: 0, matchedRules: 0 }
+      }
+
+      const result = await handlePayload(payload)
+      if (number && numberSeconds > 0) recentStationNumbers.set(number, now)
+      if (description && descriptionSeconds > 0) recentStationDescriptions.set(description, now)
+      return result
+    })
+  }
+
   const cleanupTimer = setInterval(async () => {
     try {
       const result = await queueListenerUpdate(() => ctx.database.remove('plate_listener_rule', {
@@ -726,7 +828,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
         }
       }
       const payload = await readJsonBody(req)
-      const result = await queueListenerUpdate(() => handlePayload(payload))
+      const result = await receivePlate(payload)
       writeJson(res, 200, { ok: true, ...result })
     } catch (error) {
       logger.warn(error)
@@ -753,8 +855,15 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
 
   ctx.on('dispose', () => {
     clearInterval(cleanupTimer)
+    for (const upload of plateUploads.values()) {
+      clearTimeout(upload.timer)
+      upload.finish(undefined)
+    }
+    plateUploads.clear()
     server.close()
   })
+
+  return { receivePlate, watchUpload }
 }
 
 export const plateListenerConfigSchema: Schema<PlateListenerConfig> = Schema.object({

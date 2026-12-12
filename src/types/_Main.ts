@@ -6,7 +6,7 @@ import { logger } from '@/logger'
 import * as path from 'path'
 import { getBandIcon } from './Band'
 import { Server, getIcon, getServerByServerId } from './Server'
-import { Attribute, attributeIconCache } from './Attribute'
+import { Attribute } from './Attribute'
 import { parentPort, threadId,isMainThread  } from'worker_threads';
 import { updateWorkerSyncState } from '@/WorkerPool';
 import { genMetaRankCache } from '@/view/songMetaList'
@@ -68,34 +68,26 @@ export function setOtherFix(data) {
     }
     logger('setOtherFix','Set setOtherFix to Worker Successfully.')
 }
-import { initRoundedJacketFrame65 } from '@/image/surfaceShadow';
 var preCacheIconFlags = false
 //加载mainAPI
 export async function preCacheIcon() {
     if (!preCacheIconFlags) {
         preCacheIconFlags = true;
         logger('mainAPI', 'PreCache Icon...');
-        initRoundedJacketFrame65();
         const tasks: Promise<unknown>[] = [];
-        for (let i = 1; i < 6; i++) {
-            tasks.push(getBandIcon(i));
+        const inlineIconWidth = 40;
+        for (const bandId of [1, 2, 3, 4, 5, 18, 21, 45, 46]) {
+            tasks.push(getBandIcon(bandId, inlineIconWidth));
         }
-        tasks.push(getBandIcon(18));
-        tasks.push(getBandIcon(21));
-        tasks.push(getBandIcon(45));
-        tasks.push(getBandIcon(46));
 
         for (const key in Server) {
             const value = Number(key);
             if (!isNaN(value)) {
-                tasks.push(getIcon(value as Server));
+                tasks.push(getIcon(value as Server, inlineIconWidth));
             }
         }
-        const attributeList = ["cool", "happy", "pure", "powerful"];
-        for (const attributeName of attributeList) {
-            if (attributeIconCache[attributeName] == undefined) {
-                tasks.push(new Attribute(attributeName).getIcon());
-            }
+        for (const attributeName of ['cool', 'happy', 'pure', 'powerful']) {
+            tasks.push(new Attribute(attributeName).getIcon(inlineIconWidth));
         }
         await Promise.allSettled(tasks);
     }

@@ -13,7 +13,7 @@ import { outputFinalBuffer } from '@/image/output'
 import { Song } from '@/types/Song'
 import { drawSongInListBig } from '@/components/list/song';
 import { resizeImage, stackImage } from '@/components/utils';
-import { drawCardIcon, drawCardIconCached } from '@/components/card'
+import { drawCardIcon } from '@/components/card'
 import { runWithRenderScope } from '@/image/renderScope'
 import { eventTypeList, playerDetail } from '@/teamBuilder/types';
 import { drawText } from '@/image/text';
@@ -140,7 +140,7 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
             // const element = cardList[i];
             const cardIconList: Array<Image | Canvas | string> = await Promise.all(
                 cardList[i].map(card =>
-                    drawCardIconCached({
+                    drawCardIcon({
                         card,
                         cardIdVisible: true,
                         skillTypeVisible: true,
@@ -249,7 +249,7 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
                         text: '全部颜色',
                         maxWidth: widthMax
                     }) : resizeImage({
-                        image: await (new Attribute(attribute)).getIcon(),
+                        image: await (new Attribute(attribute)).getIcon(40),
                         heightMax: 40
                     }))
                     content.push(` +${Math.round(areaItemPercent[key][attribute].stat.performance * 10000) / 100}%`)

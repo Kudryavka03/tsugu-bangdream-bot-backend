@@ -17,6 +17,7 @@ export async function drawPlayerCardInList(player: Player,key?:string,cardIdVisi
         textSize = Math.max(1, Math.round(lineHeight / 200 * 180));
         spacing = Math.max(2, Math.round(lineHeight / 200 * 13));
     }
+    const cardWidth = cardIdVisible ? textSize * 6 / 7 : textSize;
     lineHeight = Math.round(lineHeight);
     const promiseList: Promise<Canvas>[] = [];
     const tempCardDataList = player.profile.mainDeckUserSituations.entries
@@ -39,7 +40,7 @@ export async function drawPlayerCardInList(player: Player,key?:string,cardIdVisi
             skillTypeVisible: true,
             cardTypeVisible: false,
             skillLevel: tempCardData.skillLevel,
-        }))
+        }, cardWidth))
     }
     var result = await Promise.all(promiseList)
     for(var r of result){

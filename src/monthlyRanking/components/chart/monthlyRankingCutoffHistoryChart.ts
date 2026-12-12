@@ -30,7 +30,7 @@ export async function drawMonthlyRankingCutoffHistoryChart(cutoffList: MonthlyRa
         const tempColor = getPresetColor(i)
         backgroundColor.push(tempColor.getRGBA(0.8))
         list.push(drawList({
-            content: [tempColor.generateColorBlock(0.8), `[${cutoff.monthlyRankingId}] [${finalEP}] ${eventName}`],
+            content: [tempColor.generateColorBlock(0.8, 20), `[${cutoff.monthlyRankingId}] [${finalEP}] ${eventName}`],
             textSize: 20,
         }))
     }

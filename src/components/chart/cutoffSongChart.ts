@@ -76,7 +76,7 @@ export async function drawCutoffSongChart(
         if (tier === (1)) {
             const labelName = onlyOne ? tierTop : `${songLabel} ${tierTop}`;
             legendList.push(await drawList({
-                content: [tempColor.generateColorBlock(0.8), labelName],
+                content: [tempColor.generateColorBlock(0.8, 20), labelName],
                 textSize: 20,
             }));
             datasets.push({
@@ -94,7 +94,7 @@ export async function drawCutoffSongChart(
 
         const t1Label = onlyOne ? `${tierTop} 参考线 (${tierTopEp})` : `${songLabel} ${tierTop} 参考线 (${tierTopEp})`;
         legendList.push(await drawList({
-            content: [tempColor.generateColorBlock(0.4), t1Label],
+            content: [tempColor.generateColorBlock(0.4, 20), t1Label],
             textSize: 20,
         }));
         datasets.push({
@@ -111,7 +111,7 @@ export async function drawCutoffSongChart(
 
         const tierLabel = onlyOne ? `T${tier}` : `${songLabel} T${tier}`;
         legendList.push(await drawList({
-            content: [tempColor.generateColorBlock(0.8), tierLabel],
+            content: [tempColor.generateColorBlock(0.8, 20), tierLabel],
             textSize: 20,
         }));
         datasets.push({

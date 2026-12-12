@@ -1,10 +1,7 @@
-import { loadImage, Image } from 'skia-canvas'
+import { Image } from 'skia-canvas'
 import { downloadFileCache } from '@/api/downloadFileCache'
 import { Bestdoriurl } from "@/config"
-import { convertSvgToPngBuffer } from '@/image/utils'
-import { assetErrorImageBuffer } from "@/image/utils";
-import { loadOrCreateDiskPngBuffer } from '@/image/renderScope';
-import { logger } from '@/logger';
+import { loadSizedSvgImage } from '@/image/utils'
 
 const attributeColor = {
     'happy': '#ff6600',
@@ -26,30 +23,8 @@ export class Attribute {
         }
     }
 
-    async getIcon(): Promise<Image> {
-        return getAttributeIcon(this.name)
+    async getIcon(targetWidth = 100): Promise<Image> {
+        const svgUrl = `${Bestdoriurl}/res/icon/${this.name}.svg`
+        return loadSizedSvgImage(svgUrl, targetWidth, () => downloadFileCache(svgUrl))
     }
 }
-
-export let attributeIconCache: { [name: string]: Image } = {}   // 不太安全的做法，但是简单有效。
-
-async function getAttributeIcon(attributeName: string): Promise<Image> {
-    if (attributeIconCache[attributeName]) {
-        return attributeIconCache[attributeName]
-    }
-    const svgUrl = `${Bestdoriurl}/res/icon/${attributeName}.svg`
-    let cacheable = true
-    const iconPngBuffer = await loadOrCreateDiskPngBuffer('svg_icon', svgUrl, async () => {
-        const iconSvgBuffer = await downloadFileCache(svgUrl)
-        cacheable = !iconSvgBuffer.equals(assetErrorImageBuffer)
-        const buffer = await convertSvgToPngBuffer(iconSvgBuffer)
-        return { buffer, cacheable }
-    })
-    const image = await loadImage(iconPngBuffer)
-    if (cacheable) {
-        attributeIconCache[attributeName] = image
-        logger('getAttributeIcon', 'Cache HotSpot Image Successful.');
-    }
-
-    return image
-} 

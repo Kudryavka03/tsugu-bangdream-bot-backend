@@ -1,6 +1,5 @@
 import { Player } from "@/types/Player";
 import { Canvas, Image, loadImage } from 'skia-canvas';
-import { resizeImage } from "@/components/utils";
 import { Band } from "@/types/Band";
 import { drawTextMeasureText, drawTextWithImages, setFontStyle } from "@/image/text";
 import { starList } from '@/components/list/rarity'
@@ -172,16 +171,18 @@ export async function drawPlayerDeckTotalRatingInList(player: Player, key?: stri
                     loadRankImage(`rank_${rankId}`),
                     level != 0 ? loadRankImage(`rank_${levelRankId}_${level}`) : Promise.resolve(null),
                 ])
-                const widthMax = 150, heightMax = 100
-                const canvas = new Canvas(widthMax, heightMax)
+                const width = 60, height = 40
+                const scale = width / 150;
+                const canvas = new Canvas(width, height)
                 const ctx = canvas.getContext('2d')
-                ctx.drawImage(baseRankImg, (widthMax - baseRankImg.width) / 2, 0)
+                const rankWidth = Math.round(baseRankImg.width * scale);
+                const rankHeight = Math.round(baseRankImg.height * scale);
+                drawCrispImage(ctx, baseRankImg, Math.round((width - rankWidth) / 2), 0, rankWidth, rankHeight);
                 if (levelImg) {
-                    const rankLevelImage = resizeImage({
-                        image: levelImg,
-                        heightMax: 50
-                    })
-                    ctx.drawImage(rankLevelImage, (widthMax + baseRankImg.width) / 2 + 2 - rankLevelImage.width, 45)
+                    const levelHeight = Math.round(50 * scale);
+                    const levelWidth = Math.round(levelImg.width * levelHeight / levelImg.height);
+                    drawCrispImage(ctx, levelImg, Math.round((width + rankWidth) / 2 + 2 * scale - levelWidth),
+                        Math.round(45 * scale), levelWidth, levelHeight);
                 }
                 return [i, [canvas]]
             }

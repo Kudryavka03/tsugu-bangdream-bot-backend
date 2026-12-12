@@ -1,5 +1,5 @@
 import { callAPIAndCacheResponse } from '@/api/getApi'
-import { Image, loadImage } from 'skia-canvas'
+import { Image } from 'skia-canvas'
 import { downloadFile } from '@/api/downloadFile'
 import { getServerByPriority, Server } from '@/types/Server'
 import mainAPI, { getMainAPIRevision } from '@/types/_Main'
@@ -7,9 +7,7 @@ import { Bestdoriurl } from '@/config'
 import { arraysEqual } from '@/api/utils'
 import { stringToNumberArray } from '@/types/utils'
 import { assetErrorImageBuffer } from "@/image/utils";
-import { getOrComputeScoped, loadImageScoped } from '@/image/renderScope';
-import { renderRoundedJacket65 } from '@/image/surfaceShadow';
-import { Canvas } from 'skia-canvas';
+import { loadImageScoped } from '@/image/renderScope';
 import { cardInfo } from '@/teamBuilder/types'
 
 export const difficultyName = {//难度名称
@@ -316,19 +314,6 @@ export class Song {
         const jacketImageUrl = this.getSongJacketImageURL(displayedServerList)
         const image = await loadImageScoped(jacketImageUrl, () => this.fetchSongJacketBufferWithFallback(jacketImageUrl))
         return cacheOnly ? null : image
-    }
-    /**
-     * Renders a 68x70 rounded 65x65 list jacket in memory using the startup pre-generated
-     * frame overlay + 1-step (400->130->65) downsampling. Deduplicated within the current
-     * render scope and released immediately afterwards (0 disk thumb files, 0 MB idle RAM).
-     */
-    async getSongJacketThumbnail65(displayedServerList: Server[] = [Server.jp, Server.cn]): Promise<Canvas> {
-        const jacketImageUrl = this.getSongJacketImageURL(displayedServerList)
-        return getOrComputeScoped(`jk65:${jacketImageUrl}`, async () => {
-            const rawBuffer = await this.fetchSongJacketBufferWithFallback(jacketImageUrl)
-            const rawImg = new Image(rawBuffer)
-            return renderRoundedJacket65(rawImg)
-        })
     }
     async getSongJacketBuffer(displayedServerList: Server[] = [Server.jp, Server.cn],cacheOnly=false): Promise<Buffer> {
         const jacketImageUrl = this.getSongJacketImageURL(displayedServerList)

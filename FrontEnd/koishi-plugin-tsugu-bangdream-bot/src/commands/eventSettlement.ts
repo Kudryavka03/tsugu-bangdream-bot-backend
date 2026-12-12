@@ -58,6 +58,7 @@ export function registerEventSettlementCommands(
     config: Config,
     observeUserTsugu: (session: Session) => Promise<User['tsugu']>,
     commandConfig: Command.Config,
+    registerCommand: Context['command'] = ctx.command.bind(ctx),
 ): void {
     const url = `${config.backendUrl}/eventSettlement`;
     const headers = config.eventSettlementToken ? { Authorization: `Bearer ${config.eventSettlementToken}` } : undefined;
@@ -69,7 +70,7 @@ export function registerEventSettlementCommands(
         return paresMessageList(reply);
     }
 
-    ctx.command('结榜图 [...args:string]', '登记本群的国服活动 PT 结榜成绩', settings)
+    registerCommand('结榜图 [...args:string]', '登记本群的国服活动 PT 结榜成绩', settings)
         .usage('结榜图 [玩家ID] 排名 PT [自定义签名]\n省略玩家 ID 时使用绑定的国服主 ID。普通登记须在活动结束后的 72 小时内提交。')
         .option('force', '--force 覆盖该玩家已有的成绩')
         .option('eventId', `${eventOption}，登记时须同时使用 --force`)
@@ -130,7 +131,7 @@ export function registerEventSettlementCommands(
             return request('', { groupId, playerId, ranking, pt, signature, eventId, force });
         });
 
-    ctx.command('查结榜图', '查看本群的国服活动 PT 结榜图', { ...settings, checkArgCount: true })
+    registerCommand('查结榜图', '查看本群的国服活动 PT 结榜图', { ...settings, checkArgCount: true })
         .usage('仅限群聊。默认查看最近一期已收官的国服活动。')
         .option('eventId', eventOption)
         .option('group', '--group <group:string> 指定群组 ID，也可写为 平台:群组ID')

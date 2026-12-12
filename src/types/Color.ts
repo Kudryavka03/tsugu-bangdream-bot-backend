@@ -19,11 +19,11 @@ export class Color {
         this.b = b
     }
 
-    generateColorBlock(alpha = 1): Canvas {
-        const colorCanvas = new Canvas(50, 50)
+    generateColorBlock(alpha = 1, size = 50): Canvas {
+        const colorCanvas = new Canvas(size, size)
         const colorCtx = colorCanvas.getContext('2d')
         colorCtx.fillStyle = this.getRGBA(alpha)
-        colorCtx.fillRect(0, 0, 50, 50)
+        colorCtx.fillRect(0, 0, size, size)
         return colorCanvas
     }
 }

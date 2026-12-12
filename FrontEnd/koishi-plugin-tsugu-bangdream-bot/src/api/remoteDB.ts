@@ -1,6 +1,6 @@
 // @ts-nocheck
-import axios_1 from "axios";
 import * as koishi_1 from "koishi";
+import { requestWithTiming } from './requestWithTiming';
 export const remoteDBLogger = new koishi_1.Logger('tsugu-remoteDB');
 const statusCodeList = [200, 409, 422];
 function parseError(e) {
@@ -19,10 +19,9 @@ function parseError(e) {
 }
 export async function getRemoteDBUserData(RemoteDBUrl, platform, userId) {
     try {
-        const postPath = '/user/getUserData';
+        const url = `${RemoteDBUrl}/user/getUserData`;
         const postData = { platform, userId };
-        remoteDBLogger.info(`${RemoteDBUrl}${postPath}`, postData);
-        const result = await axios_1.post(`${RemoteDBUrl}${postPath}`, postData);
+        const result = await requestWithTiming('POST', url, (client) => client.post(url, postData), remoteDBLogger, postData);
         if (!statusCodeList.includes(result.status)) {
             throw new Error();
         }
@@ -34,10 +33,9 @@ export async function getRemoteDBUserData(RemoteDBUrl, platform, userId) {
 }
 export async function changeUserData(RemoteDBUrl, platform, userId, update) {
     try {
-        const postPath = '/user/changeUserData';
+        const url = `${RemoteDBUrl}/user/changeUserData`;
         const postData = { platform, userId, update };
-        remoteDBLogger.info(`${RemoteDBUrl}${postPath}`, postData);
-        const result = await axios_1.post(`${RemoteDBUrl}${postPath}`, postData);
+        const result = await requestWithTiming('POST', url, (client) => client.post(url, postData), remoteDBLogger, postData);
         if (!statusCodeList.includes(result.status)) {
             throw new Error();
         }
@@ -49,10 +47,9 @@ export async function changeUserData(RemoteDBUrl, platform, userId, update) {
 }
 export async function bindPlayerRequest(RemoteDBUrl, platform, userId) {
     try {
-        const postPath = '/user/bindPlayerRequest';
+        const url = `${RemoteDBUrl}/user/bindPlayerRequest`;
         const postData = { platform, userId };
-        remoteDBLogger.info(`${RemoteDBUrl}${postPath}`, postData);
-        const result = await axios_1.post(`${RemoteDBUrl}${postPath}`, postData);
+        const result = await requestWithTiming('POST', url, (client) => client.post(url, postData), remoteDBLogger, postData);
         if (!statusCodeList.includes(result.status)) {
             throw new Error();
         }
@@ -64,10 +61,9 @@ export async function bindPlayerRequest(RemoteDBUrl, platform, userId) {
 }
 export async function bindPlayerVerify(RemoteDBUrl, platform, userId, server, playerId, bindingAction) {
     try {
-        const postPath = '/user/bindPlayerVerification';
+        const url = `${RemoteDBUrl}/user/bindPlayerVerification`;
         const postData = { platform, userId, server, playerId, bindingAction };
-        remoteDBLogger.info(`${RemoteDBUrl}${postPath}`, postData);
-        const result = await axios_1.post(`${RemoteDBUrl}${postPath}`, postData);
+        const result = await requestWithTiming('POST', url, (client) => client.post(url, postData), remoteDBLogger, postData);
         if (!statusCodeList.includes(result.status)) {
             throw new Error();
         }

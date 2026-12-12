@@ -1,10 +1,9 @@
-import { Canvas, CanvasRenderingContext2D } from 'skia-canvas'
+import { Canvas, CanvasRenderingContext2D, Image } from 'skia-canvas'
 import { Band } from "@/types/Band"
 import { Server, getServerByPriority } from "@/types/Server"
 import { Song, SongMetaSkill } from "@/types/Song"
 import { getSongMetaReference } from "@/types/SongQueryMeta"
 import { drawText, drawTextToCtx } from "@/image/text"
-import { resizeImage } from "@/components/utils"
 import {
     drawDifficulity,
     drawDifficulityListInListWithNotesInto,
@@ -40,11 +39,11 @@ export async function drawSongInListForQuerySongInto(
     useFever?: boolean,
     queryMetaReference?: SongQueryMetaReference,
     skill?: SongListMetaSkill,
-    rowWidth: number = 800
+    rowWidth: number = 800,
+    jacket?: Image,
 ): Promise<void> {
     const server = getServerByPriority(song.publishedAt, displayedServerList)
-    const songThumb = await song.getSongJacketThumbnail65()
-    ctx.drawImage(songThumb, x + 50, y + 5)
+    drawRoundedImage(ctx, jacket ?? await song.getSongJacketImage(), x + 50, y + 5, 65, 65, { radius: 8 })
 
     // id（直接绘制到目标ctx，零子Canvas）
     drawTextToCtx(ctx, x, y, {
@@ -176,10 +175,10 @@ export async function drawSongInListInto(
     text?: string,
     displayedServerList: Server[] = globalDefaultServer,
     rowWidth: number = 800,
+    jacket?: Image,
 ): Promise<void> {
     const server = getServerByPriority(song.publishedAt, displayedServerList)
-    const songThumb = await song.getSongJacketThumbnail65()
-    ctx.drawImage(songThumb, x + 50, y + 5)
+    drawRoundedImage(ctx, jacket ?? await song.getSongJacketImage(), x + 50, y + 5, 65, 65, { radius: 8 })
 
     drawTextToCtx(ctx, x, y, {
         text: song.songId.toString(),
@@ -229,17 +228,17 @@ const embeddedSongLine = drawDottedLine({
 
 async function renderEmbeddedSongCanvas(
     songs: Song[],
-    drawInto: (ctx: CanvasRenderingContext2D, y: number, song: Song) => Promise<void>,
+    drawInto: (ctx: CanvasRenderingContext2D, y: number, song: Song, jacket: Image) => Promise<void>,
 ): Promise<Canvas> {
     const height = Math.max(1, 75 * songs.length + 10 * (songs.length - 1))
     const canvas = new Canvas(760, height)
     if (songs.length === 0) return canvas
     const ctx = canvas.getContext("2d")
     const stride = 75 + embeddedSongLine.height
-    await Promise.all(songs.map(s => s.getSongJacketThumbnail65()))
+    const jackets = await Promise.all(songs.map(song => song.getSongJacketImage()))
     for (let i = 0; i < songs.length; i++) {
         const y = i * stride
-        await drawInto(ctx, y, songs[i])
+        await drawInto(ctx, y, songs[i], jackets[i])
         if (i < songs.length - 1) {
             ctx.drawImage(embeddedSongLine, 0, y + 75)
         }
@@ -248,8 +247,8 @@ async function renderEmbeddedSongCanvas(
 }
 
 export async function drawSongListInList(songs: Song[], difficulty?: number, text?: string, displayedServerList: Server[] = globalDefaultServer): Promise<Canvas> {
-    const canvas = await renderEmbeddedSongCanvas(songs, (ctx, y, song) =>
-        drawSongInListInto(ctx, 0, y, song, difficulty, text, displayedServerList, 760)
+    const canvas = await renderEmbeddedSongCanvas(songs, (ctx, y, song, jacket) =>
+        drawSongInListInto(ctx, 0, y, song, difficulty, text, displayedServerList, 760, jacket)
     )
     return drawList({
         key: '歌榜歌曲',
@@ -261,8 +260,8 @@ export async function drawSongListInList(songs: Song[], difficulty?: number, tex
 }
 export async function drawSongListInListWithMoreDetail(songs: Song[], difficulty?: number, text?: string, displayedServerList: Server[] = globalDefaultServer, useFever?: boolean, key = '歌榜歌曲', skill?: SongMetaSkill): Promise<Canvas> {
     const metaSkill = useFever == null ? undefined : getSongMetaReference(useFever, skill)
-    const canvas = await renderEmbeddedSongCanvas(songs, (ctx, y, song) =>
-        drawSongInListForQuerySongInto(ctx, 0, y, song, difficulty, text, displayedServerList, useFever, undefined, metaSkill, 760)
+    const canvas = await renderEmbeddedSongCanvas(songs, (ctx, y, song, jacket) =>
+        drawSongInListForQuerySongInto(ctx, 0, y, song, difficulty, text, displayedServerList, useFever, undefined, metaSkill, 760, jacket)
     )
     return drawList({
         key: key,
@@ -273,8 +272,8 @@ export async function drawSongListInListWithMoreDetail(songs: Song[], difficulty
     })
 }
 export async function drawSongListInListWithMoreDetailCustomKey(songs: Song[], difficulty?: number, text?: string, displayedServerList: Server[] = globalDefaultServer,useFever?:boolean,key?): Promise<Canvas> {
-    const canvas = await renderEmbeddedSongCanvas(songs, (ctx, y, song) =>
-        drawSongInListForQuerySongInto(ctx, 0, y, song, difficulty, text, displayedServerList, useFever, undefined, undefined, 760)
+    const canvas = await renderEmbeddedSongCanvas(songs, (ctx, y, song, jacket) =>
+        drawSongInListForQuerySongInto(ctx, 0, y, song, difficulty, text, displayedServerList, useFever, undefined, undefined, 760, jacket)
     )
     return drawList({
         key: key,
@@ -285,8 +284,8 @@ export async function drawSongListInListWithMoreDetailCustomKey(songs: Song[], d
     })
 }
 export async function drawSongListInListWithMoreDetailKey(songs: Song[], difficulty?: number, text?: string, displayedServerList: Server[] = globalDefaultServer,useFever?:boolean): Promise<Canvas> {
-    const canvas = await renderEmbeddedSongCanvas(songs, (ctx, y, song) =>
-        drawSongInListForQuerySongInto(ctx, 0, y, song, difficulty, undefined, displayedServerList, useFever, undefined, undefined, 760)
+    const canvas = await renderEmbeddedSongCanvas(songs, (ctx, y, song, jacket) =>
+        drawSongInListForQuerySongInto(ctx, 0, y, song, difficulty, undefined, displayedServerList, useFever, undefined, undefined, 760, jacket)
     )
     return drawList({
         key: text,

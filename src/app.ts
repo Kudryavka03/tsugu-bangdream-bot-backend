@@ -6,6 +6,7 @@ process.on('uncaughtException', (err) => {
     console.error('[UNCAUGHT EXCEPTION]', err);
 });
 import express from 'express';
+import { createServer } from 'node:http';
 import { gachaSimulateRouter } from '@/routers/gachaSimulate';
 import { cardIllustrationRouter } from '@/routers/getCardIllustration';
 import { roomListRouter } from '@/routers/roomList';
@@ -138,9 +139,17 @@ if (process.env.ARTICLE == 'true') {
 }
 
 const port: number = parseInt(process.env.BACKEND_PORT || '30000');
+const keepAliveTimeout = Number(process.env.TSUGU_HTTP_KEEP_ALIVE_TIMEOUT_MS?.trim() || 60_000);
 
 if (isNaN(port)) {
     logger('expressMainThread', 'port is not a number');
+    process.exit(1);
+}
+
+// Leave room for the 1-second idle timeout buffer on newer Node.js versions.
+const maxKeepAliveTimeout = 2_147_483_647 - 1_000;
+if (!Number.isInteger(keepAliveTimeout) || keepAliveTimeout < 0 || keepAliveTimeout > maxKeepAliveTimeout) {
+    logger('expressMainThread', `TSUGU_HTTP_KEEP_ALIVE_TIMEOUT_MS must be an integer between 0 and ${maxKeepAliveTimeout}`);
     process.exit(1);
 }
 
@@ -157,7 +166,7 @@ app.use((err: any, req: express.Request, res: express.Response, _next: express.N
     res.status(status).json({ status: 'failed', data: message });
 });
 
-app.listen(port, () => {
+createServer({ keepAliveTimeout }, app).listen(port, () => {
     logger(`expressMainThread`, `listening on port ${port}`);
 });
 function measureLag(interval = 350) {

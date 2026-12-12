@@ -3,7 +3,7 @@ import { Character } from "@/types/Character";
 import mainAPI, { setMainAPI } from "@/types/_Main"
 import { match, checkRelationList, FuzzySearchResult } from "@/fuzzySearch"
 import { Canvas, CanvasRenderingContext2D } from 'skia-canvas'
-import { drawCardIconCached, loadImageOnce } from "@/components/card"
+import { drawCardIcon, loadImageOnce } from "@/components/card"
 import { drawDatablockHorizontal } from '@/components/dataBlock';
 import { drawTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
@@ -295,23 +295,18 @@ async function drawCardListLineInto(
         if (checkpoint) await checkpoint();
         const icons = await collectCardDraws(
             sorted.slice(start, start + batchSize).map(card =>
-                drawCardIconCached({
+                drawCardIcon({
                     card,
                     trainingStatus: afterTraining,
                     cardIdVisible: true,
                     skillTypeVisible: true,
-                })
+                }, 120)
             ),
             checkpoint,
         );
         for (const [offset, icon] of icons.entries()) {
             const x = (start + offset) * cardColumnWidth;
-            if (icon.width === 120) {
-                ctx.drawImage(icon, x, yOffset);
-            } else {
-                const ratio = 120 / icon.width;
-                drawCrispImage(ctx, icon, x, yOffset, icon.width * ratio, icon.height * ratio);
-            }
+            ctx.drawImage(icon, x, yOffset);
         }
     }
 }

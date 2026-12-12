@@ -1,13 +1,17 @@
 const assert = require('node:assert/strict')
 const { once } = require('node:events')
 const http = require('node:http')
+const { performance } = require('node:perf_hooks')
 const test = require('node:test')
+const axios = require('axios')
 const { App } = require('koishi')
+const { roomNumber } = require('../lib/commands/roomNumber')
 const { registerPlateListener } = require('../lib/plateListener')
+const rooms = require('../lib/types/Room')
 
 const finalReminder = '本次推送为最后一次车牌推送。如需继续，请发送「继续监听」，或重新设置监听规则。'
 
-async function setupListener(t, platform = 'onebot', beforeSend) {
+async function setupListener(t, platform = 'onebot', beforeSend, stationDeduplication) {
   const app = new App()
   const rows = []
   const messages = []
@@ -28,7 +32,7 @@ async function setupListener(t, platform = 'onebot', beforeSend) {
     return server
   })
 
-  registerPlateListener({
+  const { receivePlate, watchUpload } = registerPlateListener({
     model: { extend() {} },
     command: app.command.bind(app),
     middleware(handle) { handleMessage = handle },
@@ -63,13 +67,15 @@ async function setupListener(t, platform = 'onebot', beforeSend) {
       },
     }],
     on(_event, dispose) { t.after(dispose) },
-  }, { plateListenerHost: '127.0.0.1', plateListenerPort: 0, plateListenerPath: '/plate' })
+  }, { plateListenerHost: '127.0.0.1', plateListenerPort: 0, plateListenerPath: '/plate' }, {}, stationDeduplication)
   await once(server, 'listening')
 
   return {
     rows,
     messages,
     notifiedChannels,
+    receivePlate,
+    watchUpload,
     run(name, args = '', overrides = {}) {
       const command = app.$commander.get(name)
       return command.execute({ ...command.parse(args), session: { ...session, ...overrides } })
@@ -77,17 +83,92 @@ async function setupListener(t, platform = 'onebot', beforeSend) {
     receive(content, overrides = {}) {
       return handleMessage({ ...session, content, ...overrides }, () => 'next')
     },
-    async submit(description) {
+    async submit(description, payload = {}) {
       const response = await fetch(`http://127.0.0.1:${server.address().port}/plate`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ number: 411392, description }),
+        body: JSON.stringify({ number: 411392, description, ...payload }),
       })
       assert.equal(response.status, 200)
       return (await response.json()).matchedRules
     },
   }
 }
+
+test('an immediate WebSocket echo confirms the upload even when listener deduplication skips the reminder', async (t) => {
+  const listener = await setupListener(t, 'onebot', undefined, { numberSeconds: 60, descriptionSeconds: 60 })
+  await listener.run('监听车牌', '猪车')
+  const payload = { number: '041392', description: '猪车 q3', source: 'bandoristation' }
+  await listener.receivePlate(payload)
+  assert.equal(listener.messages.length, 1)
+
+  const storeRoom = t.mock.method(rooms, 'submitRoomNumber', async () => {})
+  const station = {
+    sendRoom(number, description) {
+      assert.equal(number, payload.number)
+      assert.equal(description, payload.description)
+      void listener.receivePlate(payload)
+      return true
+    },
+  }
+  const session = { content: `${payload.number} ${payload.description}`, username: 'user' }
+  const user = { shareRoomNumber: true, platform: 'onebot', userId: 'user', userPlayerList: [] }
+  const upload = roomNumber({}, session, user, payload.number, listener.watchUpload, station)
+  assert.equal(await upload, '车牌已上传')
+  assert.equal(await roomNumber({}, session, { ...user, userId: 'other' }, payload.number, listener.watchUpload, station), '请稍后再上传')
+  assert.equal(storeRoom.mock.callCount(), 1)
+  assert.equal(storeRoom.mock.calls[0].arguments[0].number, payload.number)
+  assert.equal(storeRoom.mock.calls[0].arguments[2], false)
+  assert.equal(listener.messages.length, 1)
+})
+
+test('an HTTP submission waits for the matching listener callback and ignores unrelated and historical plates', async (t) => {
+  const listener = await setupListener(t)
+  const request = t.mock.method(axios, 'post', async () => ({ status: 200, data: { status: 'success' } }))
+  const config = { RemoteDBSwitch: true, RemoteDBUrl: 'http://localhost' }
+  const session = { content: '411392 猪车 q3', username: 'user', event: {} }
+  const user = { shareRoomNumber: true, platform: 'onebot', userId: 'user' }
+  let reply
+  const upload = roomNumber(config, session, user, '411392', listener.watchUpload).then((result) => { reply = result })
+  assert.equal(await roomNumber(config, session, user, '411392', listener.watchUpload), '请稍后再上传')
+  assert.equal(request.mock.callCount(), 1)
+
+  await listener.receivePlate({ number: '411392', description: '猪车 q3', publishedAt: Date.now() - 1000 }, true)
+  await listener.submit('猪车 q3', { number: 411393 })
+  await listener.submit('猪车 q2')
+  assert.equal(reply, undefined)
+
+  await listener.submit('411392 猪车  q3')
+  await upload
+  assert.equal(reply, '车牌已上传')
+})
+
+test('an upload times out after ten seconds even if the submission request still has no response', async (t) => {
+  const listener = await setupListener(t)
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const request = t.mock.method(axios, 'post', () => new Promise(() => {}))
+  const config = { RemoteDBSwitch: true, RemoteDBUrl: 'http://localhost' }
+  const session = { content: '411392 猪车 q3', username: 'user', event: {} }
+  const user = { shareRoomNumber: true, platform: 'onebot', userId: 'user' }
+  const upload = roomNumber(config, session, user, '411392', listener.watchUpload)
+  const otherUpload = roomNumber(config, { ...session, content: '411393 猪车 q3' }, user, '411393', listener.watchUpload)
+  await listener.receivePlate({ number: '411393' })
+  assert.equal(await otherUpload, '车牌已上传')
+
+  now = 9999
+  t.mock.timers.tick(9999)
+  assert.equal(await roomNumber(config, session, user, '411392', listener.watchUpload), '请稍后再上传')
+  now = 10000
+  t.mock.timers.tick(1)
+  assert.equal(await upload, '车牌上传超时')
+
+  const retry = roomNumber(config, session, user, '411392', listener.watchUpload)
+  await listener.receivePlate({ number: 411392, description: '猪车 q3' })
+  assert.equal(await retry, '车牌已上传')
+  assert.equal(request.mock.callCount(), 3)
+})
 
 test('spaces require every group and slash permits either alternative', async (t) => {
   const listener = await setupListener(t)

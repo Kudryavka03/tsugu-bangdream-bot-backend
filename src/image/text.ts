@@ -363,6 +363,15 @@ interface TextWithImagesOptions {
     color?: string;
     font?: "default" | "old"
 }
+
+function getInlineImageWidth(image: Canvas | Image, textSize: number): number {
+    return image instanceof Canvas ? image.width : textSize * image.width / image.height;
+}
+
+function getInlineLineHeight(line: Array<string | Canvas | Image>, lineHeight: number): number {
+    return line.reduce((height, item) => item instanceof Canvas ? Math.max(height, item.height) : height, lineHeight);
+}
+
 const measureCache = new LRUCacheNumber(5000);
 function cachedMeasureText(ctx, text,textSize, font) {                             // 缓存Measure+
     const key = `${textSize}:${font}:${text}`;
@@ -391,9 +400,10 @@ export function measureTextWithImagesHeight({
     lineHeight = textSize * 4 / 3,
     content,
     spacing = textSize / 3,
+    font = 'old',
 }: TextWithImagesOptions): number {
-    const { numberOfLines } = warpTextWithImages({ textSize, maxWidth, lineHeight, content, spacing });
-    return Math.floor(Math.max(1, numberOfLines) * lineHeight);
+    const wrappedText = warpTextWithImages({ textSize, maxWidth, content, spacing, font });
+    return Math.floor(Math.max(lineHeight, wrappedText.reduce((height, line) => height + getInlineLineHeight(line, lineHeight), 0)));
 }
 
 // 画文字包含图片
@@ -406,70 +416,43 @@ export function drawTextWithImages({
     color = GUIDE_THEME.text,
     font = 'old'
 }: TextWithImagesOptions) {
-    //var t1 = Date.now()
-    var wrappedTextData = warpTextWithImages({ textSize, maxWidth, lineHeight, content, spacing });
-    var wrappedText = wrappedTextData.wrappedText
-    var canvas: Canvas
-    if (wrappedTextData.numberOfLines == 0) {
-        var canvas: Canvas = new Canvas(1, Math.max(1, Math.round(lineHeight)));
+    const wrappedText = warpTextWithImages({ textSize, maxWidth, content, spacing, font });
+    const lineHeights = wrappedText.map(line => getInlineLineHeight(line, lineHeight));
+    let width = wrappedText.length ? maxWidth : 1;
+    if (wrappedText.length === 1) {
+        const measureCtx = getFontCanvasCtxFromPool(setFontStyleArgs(textSize, font));
+        width = wrappedText[0].reduce((sum, item) => sum + spacing + (typeof item === 'string'
+            ? cachedMeasureText(measureCtx, item, textSize, font)
+            : getInlineImageWidth(item, textSize)), 0) - spacing;
     }
-    //单行文字，宽度为第一行的宽度
-    else if (wrappedTextData.numberOfLines == 1) {
-        //canvas = reCanvas;
-        const ctx  = getFontCanvasCtxFromPool(setFontStyleArgs(textSize, font));
-        //setFontStyle(ctx, textSize, font);
-        var Width = 0
-        for (var n = 0; n < wrappedText[0].length; n++) {
-            if (typeof wrappedText[0][n] === "string") {
-                //Width += ctx.measureText(wrappedText[0][n] as string).width
-                //var flags = wrappedText[0][n] as string + textSize + font
-                Width += cachedMeasureText(ctx, wrappedText[0][n] as string,textSize, font)
-            } else {
-                //等比例缩放图片，至高度与textSize相同
-                let tempImage = wrappedText[0][n] as Canvas | Image
-                let tempWidth = textSize * tempImage.width / tempImage.height//等比例缩放到高度与字体大小相同后，图片宽度
-                Width += tempWidth
-            }
-            Width += spacing
-        }
-        canvas = new Canvas(Math.max(1, Math.ceil(Width - spacing)), Math.max(1, Math.round(lineHeight)));
-    }
-    //多行文字
-    else {
-        canvas = new Canvas(Math.max(1, Math.ceil(maxWidth)), Math.max(1, Math.round(lineHeight * wrappedTextData.numberOfLines)));
-
-    }
+    const height = Math.max(lineHeight, lineHeights.reduce((sum, line) => sum + line, 0));
+    const canvas = new Canvas(Math.max(1, Math.ceil(width)), Math.max(1, Math.round(height)));
     const ctx = canvas.getContext('2d');
-    let y = lineHeight / 2 + textSize / 3
     ctx.textBaseline = 'alphabetic'
     setFontStyle(ctx, textSize, font);
     ctx.fillStyle = color;
-    for (var i = 0; i < wrappedText.length; i++) {
-        let tempX = 0
-        for (var n = 0; n < wrappedText[i].length; n++) {
-            if (typeof wrappedText[i][n] === "string") {
-                ctx.fillText(wrappedText[i][n] as string, tempX, y);
-                //tempX += ctx.measureText(wrappedText[i][n] as string).width
-                tempX += cachedMeasureText(ctx, wrappedText[i][n] as string,textSize, font)
-
+    let top = 0;
+    for (const [index, line] of wrappedText.entries()) {
+        const centerY = top + lineHeights[index] / 2;
+        let x = 0;
+        for (const item of line) {
+            if (typeof item === 'string') {
+                ctx.fillText(item, x, centerY + textSize / 3);
+                x += cachedMeasureText(ctx, item, textSize, font);
             } else {
-                //等比例缩放图片，至高度与textSize相同
-                let tempImage = wrappedText[i][n] as Canvas | Image
-                let tempWidth = textSize * tempImage.width / tempImage.height//等比例缩放到高度与字体大小相同后，图片宽度
-                const drawW = Math.max(1, Math.round(tempWidth));
-                const drawH = Math.max(1, Math.round(textSize));
-                const drawX = Math.round(tempX);
-                const drawY = Math.round(y - (textSize / 3) - (textSize / 2));
-                drawCrispImage(ctx, tempImage, drawX, drawY, drawW, drawH);
-                tempX += tempWidth
+                const itemWidth = getInlineImageWidth(item, textSize);
+                const left = Math.round(x);
+                if (item instanceof Canvas) {
+                    ctx.drawImage(item, left, Math.round(centerY - item.height / 2));
+                } else {
+                    drawCrispImage(ctx, item, left, Math.round(centerY - textSize / 2), Math.max(1, Math.round(itemWidth)), Math.max(1, Math.round(textSize)));
+                }
+                x += itemWidth;
             }
-            if (tempX != 0) {
-                tempX += spacing
-            }
+            if (x !== 0) x += spacing;
         }
-        y += lineHeight;
+        top += lineHeights[index];
     }
-    //console.log('绘制用时：'+ (Date.now() - t1))
     return canvas;
 }
 
@@ -477,7 +460,6 @@ export function drawTextWithImages({
 function warpTextWithImages({
     textSize = 40,
     maxWidth,
-    lineHeight = textSize * 4 / 3,
     content,
     spacing = textSize / 3,
     font = 'old'
@@ -548,29 +530,23 @@ function warpTextWithImages({
                 }
             }
         } else  {
-            const type = content[i]?.constructor?.name;
-            if (type === 'Canvas' || type === 'Image') {
-                //content[i] instanceof Canvas || content[i] instanceof Image
-            //console.log('Image')
-            let tempImage = content[i] as Image;
-            let tempWidth = tempImage.width * (textSize / tempImage.height);
-            if (tempX + tempWidth > maxWidth) {
-                newLine();
+            const image = content[i];
+            if (image instanceof Canvas || image instanceof Image) {
+                const imageWidth = getInlineImageWidth(image, textSize);
+                if (tempX + imageWidth > maxWidth) {
+                    newLine();
+                }
+                temp[lineNumber].push(image);
+                tempX += imageWidth;
             }
-            temp[lineNumber].push(tempImage);
-            tempX += tempWidth;
+            tempX += spacing;
         }
-        tempX += spacing;
-    }
     }
     if (temp[temp.length - 1].length === 0) {
         temp.pop();
     }
 
-    return {
-        numberOfLines: temp.length,
-        wrappedText: temp,
-    };
+    return temp;
 }
 
 

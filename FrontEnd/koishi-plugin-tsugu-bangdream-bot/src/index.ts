@@ -41,6 +41,9 @@ import { joinActivityTimeRangeArgs, resolveActivityTimeWindow, splitActivityTime
 import { registerMonthlyRankingCommands } from "./registerMonthlyRankingCommands";
 import { registerEventSettlementCommands } from "./commands/eventSettlement";
 import { plateListenerConfigSchema, registerPlateListener } from "./plateListener";
+import { BandoriStationClient } from "./api/bandoriStation";
+import { createTsuguHttpPool, tsuguHttpDefaults, type TsuguHttpConfig } from "./api/tsuguHttp";
+import { StationRoomCache } from "./types/Room";
 
 const songDiffAliases = ['songsdiffs', 'songsdiff', 'songdiffs', 'musicdiff'];
 const scatterAliases = ['查分数图', '散点图', '分数图'];
@@ -69,10 +72,14 @@ declare module 'koishi' {
     }
 }
 
-export interface Config {
+export interface Config extends TsuguHttpConfig {
     useEasyBG: boolean;
     compress: boolean;
     bandoriStationToken: string;
+    bandoriStationWebSocketEnabled: boolean;
+    bandoriStationWebSocketToken?: string;
+    bandoriStationPlateDedupSeconds: number;
+    bandoriStationDescriptionDedupSeconds: number;
     backendUrl: string;
     eventSettlementToken?: string;
     eventSettlementGroupTitles?: Record<string, string>;
@@ -93,7 +100,7 @@ export const Config = koishi_1.Schema.intersect([
     koishi_1.Schema.object({
         useEasyBG: koishi_1.Schema.boolean().default(false).description('是否使用简易背景, 启用这将大幅提高速度, 关闭将使部分界面效果更美观'),
         compress: koishi_1.Schema.boolean().default(true).description('是否压缩图片, 启用会使图片质量下降, 大幅提高速度, 体积减小从而减少图片传输时所需的时间, 关闭会提高画面清晰度'),
-        bandoriStationToken: koishi_1.Schema.string().description('BandoriStationToken, 用于发送车牌, 可以去 https://github.com/maborosh/BandoriStation/wiki/API%E6%8E%A5%E5%8F%A3 申请。缺失情况下, 视为Tsugu车牌'),
+        bandoriStationToken: koishi_1.Schema.string().role('secret').description('旧版 HTTP 车牌上传口令。留空时沿用 Tsugu 口令。'),
         reply: koishi_1.Schema.boolean().default(false).description('消息是否回复用户'),
         at: koishi_1.Schema.boolean().default(false).description('消息是否@用户'),
         noSpace: koishi_1.Schema.boolean().default(false).description('是否启用无需空格触发大部分指令, 启用这将方便一些用户使用习惯, 但会增加bot误判概率, 仍然建议使用空格'),
@@ -109,10 +116,53 @@ export const Config = koishi_1.Schema.intersect([
         }),
         koishi_1.Schema.object({}),
     ]),
+    koishi_1.Schema.object({
+        httpKeepAlive: koishi_1.Schema.boolean().default(tsuguHttpDefaults.httpKeepAlive).description('复用到 Tsugu 后端和远程数据库的 HTTP 连接。'),
+        httpMaxSockets: koishi_1.Schema.natural().min(1).default(tsuguHttpDefaults.httpMaxSockets).description('启用连接池时，每个后端地址允许的最大并发连接数。'),
+        httpMaxFreeSockets: koishi_1.Schema.natural().min(1).default(tsuguHttpDefaults.httpMaxFreeSockets).description('每个后端地址最多保留的空闲连接数，有效上限为最大并发连接数。'),
+        httpFreeSocketTimeoutMs: koishi_1.Schema.natural().min(1).max(2_147_483_647).default(tsuguHttpDefaults.httpFreeSocketTimeoutMs).description('空闲连接保留时间（毫秒）。请设为低于后端和代理的空闲超时。'),
+    }).description('HTTP Keep-Alive 连接池'),
+    koishi_1.Schema.object({
+        bandoriStationWebSocketEnabled: koishi_1.Schema.boolean().default(false).description('通过 WebSocket 直连 BandoriStation，接收并上传车牌。'),
+        bandoriStationWebSocketToken: koishi_1.Schema.string().role('secret').description('BandoriStation 登录后获得的访问 Token。留空时仅接收车牌。'),
+        bandoriStationPlateDedupSeconds: koishi_1.Schema.natural().default(0).description('车牌监听的同一房间号去重时间（秒）。0 表示关闭。'),
+        bandoriStationDescriptionDedupSeconds: koishi_1.Schema.natural().default(60).description('车牌监听的相同描述去重时间（秒）。0 表示关闭。'),
+    }).description('BandoriStation 直连'),
     plateListenerConfigSchema,
 ]);
 export function apply(ctx: Context, config: Config) {
-    registerPlateListener(ctx, config, cmdConfig);
+    const httpPool = createTsuguHttpPool(config);
+    ctx.on('dispose', httpPool.dispose);
+    const registerCommand: Context['command'] = (definition, description, options) => {
+        const command = typeof description === 'string'
+            ? ctx.command(definition, description, options)
+            : ctx.command(definition, description);
+        return command.action(({ next }) => httpPool.run(next), true);
+    };
+
+    const { receivePlate, watchUpload } = registerPlateListener(ctx, config, cmdConfig, config.bandoriStationWebSocketEnabled ? {
+        numberSeconds: config.bandoriStationPlateDedupSeconds,
+        descriptionSeconds: config.bandoriStationDescriptionDedupSeconds,
+    } : undefined);
+    const stationRooms = config.bandoriStationWebSocketEnabled ? new StationRoomCache() : undefined;
+    let stationClient: BandoriStationClient | undefined;
+    if (stationRooms) {
+        const logger = new koishi_1.Logger('tsugu-bandoristation');
+        stationClient = new BandoriStationClient(config.bandoriStationWebSocketToken?.trim() ?? '', (rooms, isHistory) => {
+            stationRooms.add(rooms);
+            for (const room of rooms) {
+                void receivePlate({
+                    number: room.number,
+                    description: room.description,
+                    source: 'bandoristation',
+                    publishedAt: room.time,
+                }, isHistory).catch(() => logger.warn('处理 BandoriStation 车牌监听推送失败'));
+            }
+        }, logger);
+        const client = stationClient;
+        ctx.on('ready', () => client.start());
+        ctx.on('dispose', () => client.stop());
+    }
     // 扩展 user 表存储玩家绑定数据
     ctx.model.extend('user', {
         'tsugu.userId': 'string',
@@ -157,16 +207,15 @@ export function apply(ctx: Context, config: Config) {
     }
     //判断是否为车牌
     ctx.middleware(async (session, next) => {
-        const number = (0, utils_1.checkLeftDigits)(session.content);
-        if (number != 0 ) {
+        const plate = session.content.match(/^\d{5,6}/)?.[0];
+        if (!plate || Number(plate) === 0) return next();
+        const reply = await httpPool.run(async () => {
             await session.observeUser(['tsugu']);
             const tsuguUserData = await observeUserTsugu(session);
-            await (0, roomNumber_1.roomNumber)(config, session, tsuguUserData, number, session.content);
-            return next();
-        }
-        else {
-            return next();
-        }
+            return roomNumber_1.roomNumber(config, session, tsuguUserData, plate, watchUpload, stationClient);
+        });
+        if (reply) await session.send(reply);
+        return next();
     });
     // 使得打指令不需要加空格
     ctx.middleware((session, next) => {
@@ -298,29 +347,29 @@ export function apply(ctx: Context, config: Config) {
       })
       */
     //玩家相关
-    ctx.command('开启车牌转发', '开启车牌转发', cmdConfig)
+    registerCommand('开启车牌转发', '开启车牌转发', cmdConfig)
         .userFields(['tsugu'])
         .action(async ({ session }) => {
         return await (0, user_1.commandSwitchShareRoomNumberMode)(config, session, true);
     });
-    ctx.command('关闭车牌转发', '关闭车牌转发', cmdConfig)
+    registerCommand('关闭车牌转发', '关闭车牌转发', cmdConfig)
         .userFields(['tsugu'])
         .action(async ({ session }) => {
         return await (0, user_1.commandSwitchShareRoomNumberMode)(config, session, false);
     });
-    ctx.command('开启默认镜像谱面', '开启默认镜像谱面（仅对当前用户生效）', cmdConfig)
+    registerCommand('开启默认镜像谱面', '开启默认镜像谱面（仅对当前用户生效）', cmdConfig)
         .alias('开启默认镜像')
         .userFields(['tsugu'])
         .action(async ({ session }) => {
         return await (0, user_1.commandSwitchDefaultMirrorChart)(config, session, true);
     });
-    ctx.command('关闭默认镜像谱面', '关闭默认镜像谱面（仅对当前用户生效）', cmdConfig)
+    registerCommand('关闭默认镜像谱面', '关闭默认镜像谱面（仅对当前用户生效）', cmdConfig)
         .alias('关闭默认镜像')
         .userFields(['tsugu'])
         .action(async ({ session }) => {
         return await (0, user_1.commandSwitchDefaultMirrorChart)(config, session, false);
     });
-    ctx.command('默认镜像谱面 [mode:string]', '查看或设置是否默认镜像谱面（仅对当前用户生效）', cmdConfig)
+    registerCommand('默认镜像谱面 [mode:string]', '查看或设置是否默认镜像谱面（仅对当前用户生效）', cmdConfig)
         .alias('设置默认镜像谱面', '默认镜像')
         .usage('设置当前用户在查谱面时是否默认生成镜像谱面。不填参数可查看当前状态，参数支持 on/off 或 开启/关闭。')
         .example('默认镜像谱面 : 查看当前默认镜像谱面设置')
@@ -338,7 +387,7 @@ export function apply(ctx: Context, config: Config) {
         }
         return await (0, user_1.commandSwitchDefaultMirrorChart)(config, session, parsed);
     });
-    ctx.command('绑定玩家 [serverName:text]', '绑定玩家信息', cmdConfig)
+    registerCommand('绑定玩家 [serverName:text]', '绑定玩家信息', cmdConfig)
         .usage('开始玩家数据绑定流程, 请不要在"绑定玩家"指令后添加玩家ID。省略服务器名时, 默认为绑定到你当前的主服务器。请在获得临时验证数字后, 将玩家签名改为该数字, 并回复你的玩家ID')
         .userFields(['tsugu'])
         .action(async ({ session }, serverName) => {
@@ -353,7 +402,7 @@ export function apply(ctx: Context, config: Config) {
         }
         return await (0, user_1.commandBindPlayer)(config, session, mainServer);
     });
-    ctx.command('解除绑定 [serverName:text]', '解除当前服务器的玩家绑定', cmdConfig)
+    registerCommand('解除绑定 [serverName:text]', '解除当前服务器的玩家绑定', cmdConfig)
         .alias('解绑玩家')
         .usage('解除指定服务器的玩家数据绑定。省略服务器名时, 默认为当前的主服务器')
         .userFields(['tsugu'])
@@ -369,7 +418,7 @@ export function apply(ctx: Context, config: Config) {
         }
         return await (0, user_1.commandUnbindPlayer)(config, session, mainServer);
     });
-    ctx.command('主服务器 <serverName:text>', '设置主服务器', cmdConfig)
+    registerCommand('主服务器 <serverName:text>', '设置主服务器', cmdConfig)
         .alias('服务器模式', '切换服务器')
         .usage('将指定的服务器设置为你的主服务器')
         .example('主服务器 cn : 将国服设置为主服务器')
@@ -392,7 +441,7 @@ export function apply(ctx: Context, config: Config) {
         }
         return await (0, user_1.commandSwitchServerMode)(config, session, mainServer);
     });
-    ctx.command('设置显示服务器 <...serverList>', '设定信息显示中的默认服务器排序', cmdConfig)
+    registerCommand('设置显示服务器 <...serverList>', '设定信息显示中的默认服务器排序', cmdConfig)
         .alias('默认服务器', '设置默认服务器')
         .usage('使用空格分隔服务器列表')
         .example('设置默认服务器 国服 日服 : 将国服设置为第一服务器, 日服设置为第二服务器')
@@ -400,19 +449,19 @@ export function apply(ctx: Context, config: Config) {
         .action(async ({ session }, ...serverList) => {
         return await (0, user_1.commandSwitchDisplayedServerList)(config, session, serverList);
     });
-    ctx.command('玩家状态 [index:integer]', '查询自己的玩家状态', cmdConfig)
+    registerCommand('玩家状态 [index:integer]', '查询自己的玩家状态', cmdConfig)
         .shortcut(/^(.+服)玩家状态$/, { args: ['$1'] })
         .userFields(['tsugu'])
         .action(async ({ session }, index) => {
         return await (0, user_1.commandPlayerInfo)(config, session, index);
     });
-    ctx.command('玩家状态列表', '查询目前已经绑定的所有玩家信息', cmdConfig)
+    registerCommand('玩家状态列表', '查询目前已经绑定的所有玩家信息', cmdConfig)
         .alias('玩家列表', '玩家信息列表')
         .userFields(['tsugu'])
         .action(async ({ session }) => {
         return await (0, user_1.commandPlayerList)(config, session);
     });
-    ctx.command('玩家默认ID <index:integer>', '设置默认显示的玩家ID', cmdConfig)
+    registerCommand('玩家默认ID <index:integer>', '设置默认显示的玩家ID', cmdConfig)
         .usage('调整玩家状态指令，和发送车牌时的默认玩家信息。\n规则: \n如果该ID对应的玩家信息在当前默认服务器中, 显示。\n如果不在当前默认服务器中, 显示当前默认服务器的编号最靠前的玩家信息')
         .alias('默认玩家ID', '默认玩家', '玩家ID')
         .userFields(['tsugu'])
@@ -423,16 +472,16 @@ export function apply(ctx: Context, config: Config) {
         return await (0, user_1.commandSwitchPlayerIndex)(config, session, index);
     });
     //其他
-    ctx.command('ycm [keyword:text]', '获取车牌', cmdConfig)
+    registerCommand('ycm [keyword:text]', '获取车牌', cmdConfig)
         .alias('有车吗', '车来')
         .usage(`获取所有车牌车牌, 可以通过关键词过滤`)
         .example('ycm : 获取所有车牌')
         .example('ycm 大分: 获取所有车牌, 其中包含"大分"关键词的车牌')
         .action(async ({ session }, keyword) => {
-        const list = await (0, roomList_1.commandRoomList)(config, keyword);
+        const list = await (0, roomList_1.commandRoomList)(config, keyword, stationRooms, stationClient);
         return ((0, utils_1.paresMessageList)(list));
     });
-    ctx.command('查玩家 <playerQuery:string> [serverName:text]', '查询玩家信息', cmdConfig)
+    registerCommand('查玩家 <playerQuery:string> [serverName:text]', '查询玩家信息', cmdConfig)
         .alias('查询玩家')
         .usage('按玩家 ID 或当前活动前十排名查询。使用 t1 到 t10 或 tier1 到 tier10。省略服务器名时使用主服务器。')
         .example('查玩家 10000000 : 查询你当前默认服务器中, 玩家ID为10000000的玩家信息')
@@ -460,7 +509,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchPlayer_1.commandSearchPlayer)(config, playerId, mainServer);
         return ((0, utils_1.paresMessageList)(list));
     });
-    ctx.command("查卡 [word:text]", "查卡", cmdConfig)
+    registerCommand("查卡 [word:text]", "查卡", cmdConfig)
         .alias('查卡牌')
         .usage([
             '根据关键词或卡牌 ID 查询卡牌信息。可连写已收录的条件，例如 5x绿萝。',
@@ -479,7 +528,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchCard_1.commandCard)(config, displayedServerList, text, tsuguUserData.mainServer);
         return ((0, utils_1.paresMessageList)(list));
     });
-    ctx.command('查卡面 <cardId:text>', '查卡面', cmdConfig)
+    registerCommand('查卡面 <cardId:text>', '查卡面', cmdConfig)
         .alias('查卡插画', '查插画')
         .usage('根据卡片ID查询卡片插画').example('查卡面 1399 :返回1399号卡牌的插画')
         .usage('根据卡片描述查询卡片插画').example('查卡面 香澄 5x 花后 :返回香澄 5星的花后卡面（存在多个结果将会显示多个结果）')
@@ -490,7 +539,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, getCardIllustration_1.commandGetCardIllustration)(config, cardId);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command('查角色 [word:text]', '查角色', { ...cmdConfig, strictOptions: true })
+    registerCommand('查角色 [word:text]', '查角色', { ...cmdConfig, strictOptions: true })
         .usage([
             '根据关键词、角色ID或生日查询角色信息。支持生日格式 10.27、1027、721、7.21、7月21日、7月21。',
             '查角色 +、++、+N 查询后续第 N 个生日日期组；查角色 -、--、-N 查询之前第 N 个生日日期组，同日的多名角色会一起显示。+0、-0 查询今天生日；今天无人生日时返回最近生日。',
@@ -509,7 +558,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchCharacter_1.commandCharacter)(config, displayedServerList, text, tsuguUserData.mainServer);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("查活动 [word:text]", "查活动", { ...cmdConfig, strictOptions: true })
+    registerCommand("查活动 [word:text]", "查活动", { ...cmdConfig, strictOptions: true })
         .option('fever', feverSearchOption)
         .usage([
             '根据关键词或活动 ID 查询活动信息，多个查询条件请用空格分隔。',
@@ -543,7 +592,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchEvent_1.commandEvent)(config, displayedServerList, query.text, tsuguUserData.mainServer, query.feverSkill);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command('活动日历 [...args:string]', '查询服务器活动日历', { ...cmdConfig, strictOptions: true })
+    registerCommand('活动日历 [...args:string]', '查询服务器活动日历', { ...cmdConfig, strictOptions: true })
         .alias('查日历', '日历', '查日程', '日程', 'schedule', 'calendar')
         .option('serverName', '-s <serverName:string> 指定主服务器')
         .option('event', '-e <event:string> 按指定活动（活动ID或名称）所在月份查询')
@@ -577,7 +626,7 @@ export function apply(ctx: Context, config: Config) {
         );
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("查语音 [word:text]", "查询活动奖励语音", cmdConfig)
+    registerCommand("查语音 [word:text]", "查询活动奖励语音", cmdConfig)
         .alias('cyy')
         .usage([
             '查询活动奖励语音，并直接发送语音消息。',
@@ -593,7 +642,7 @@ export function apply(ctx: Context, config: Config) {
         const tsuguUserData = await observeUserTsugu(session);
         await (0, searchEventVoice_1.commandEventVoice)(config, session, text, tsuguUserData.mainServer);
     });
-    ctx.command("查月榜 <word:text>", "查月榜", cmdConfig)
+    registerCommand("查月榜 <word:text>", "查月榜", cmdConfig)
         .usage('根据关键词、月榜ID或月份查询月榜信息（支持 2026.9、2026.09、2609、202609）')
         .example('查月榜 17 :返回17号月榜的信息')
         .example('查月榜 2026.9 :返回2026年9月月榜的信息')
@@ -606,7 +655,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchMonthlyRanking_1.commandMonthlyRanking)(config, displayedServerList, text);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("查曲 [word:text]", "查曲", cmdConfig)
+    registerCommand("查曲 [word:text]", "查曲", cmdConfig)
         .option('fever', '-f, ' + feverSearchOption)
         .usage([
             '根据关键词或歌曲 ID 查询歌曲信息，多个查询条件请用空格分隔。',
@@ -635,7 +684,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchSong_1.commandSong)(config, displayedServerList, query.text, tsuguUserData.mainServer, query.feverSkill);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command('songdiff [...word:string]', '比较两个服务器的歌曲列表', cmdConfig)
+    registerCommand('songdiff [...word:string]', '比较两个服务器的歌曲列表', cmdConfig)
         .alias(...songDiffAliases)
         .option('sourceServer', '-s <server:string> 源服务器，默认日服')
         .option('destinationServer', '-d <server:string> 目标服务器，默认主服务器，主服务器为日服时默认国服')
@@ -649,7 +698,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await searchSong_1.commandSongDiff(config, mainServer, text, options.sourceServer, options.destinationServer);
         return utils_1.paresMessageList(list);
     });
-    ctx.command('物量查曲 [text:text]', '按谱面物量查询歌曲', cmdConfig)
+    registerCommand('物量查曲 [text:text]', '按谱面物量查询歌曲', cmdConfig)
         .usage([
             '仅按谱面总物量查询歌曲，无需添加 note 前缀。',
             '输入一个非负整数，或用 + 将多个非负整数相加；加号两侧可以留空格。',
@@ -665,7 +714,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchSong_1.commandSong)(config, tsuguUserData.displayedServerList, parsed.value.searchText, tsuguUserData.mainServer);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("查谱面 [songId:string] [...difficultyArgs:string]", "查谱面", cmdConfig)
+    registerCommand("查谱面 [songId:string] [...difficultyArgs:string]", "查谱面", cmdConfig)
         .option('mirror', '-m 镜像谱面')
         .option('defaultMirror', '-M, --default-mirror [mode:string] 设置是否默认镜像谱面（仅对当前用户生效，支持 on/off/开/关/开启/关闭）')
         .userFields(['tsugu'])
@@ -740,7 +789,7 @@ export function apply(ctx: Context, config: Config) {
         const finalList = settingNotice ? [settingNotice, ...withMirrorNotice] : withMirrorNotice;
         return (0, utils_1.paresMessageList)(finalList);
     });
-    ctx.command("随机曲 [word:text]", "随机曲", cmdConfig)
+    registerCommand("随机曲 [word:text]", "随机曲", cmdConfig)
         .usage('根据关键词或曲目ID查询曲目信息')
         .alias('随机')
         .example('随机曲 lv24 :在所有包含24等级难度的曲中, 随机返回其中一个').example('随机曲 lv24 ag :在所有包含24等级难度的afterglow曲中, 随机返回其中一个')
@@ -750,7 +799,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, songRandom_1.commandSongRandom)(config, mainServer, text);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command('查询分数表 [searchCondition:text]', '查询分数表', cmdConfig)
+    registerCommand('查询分数表 [searchCondition:text]', '查询分数表', cmdConfig)
         .option('serverName', '-s [serverName:string] 指定数据服务器')
         .option('fever', feverSearchOption)
         .usage('查询歌曲分数表，默认使用用户的主服务器。可用 -s 指定服务器，用 --fever 加成 秒数设置有 Fever 榜单的算分参数。')
@@ -772,7 +821,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, songMeta_1.commandSongMeta)(config, displayedServerList, mainServer, query.text, query.feverSkill);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command('亏火计算 <text:text>', '计算两首曲目之间的亏火情况', cmdConfig)
+    registerCommand('亏火计算 <text:text>', '计算两首曲目之间的亏火情况', cmdConfig)
         .alias('亏火')
         .alias('缺火计算')
         .alias('缺火')
@@ -787,7 +836,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, calcLoseFire_1.commandCalcLoseFire)(config, mainServer, parsed.song1, parsed.song2, parsed.diff1, parsed.diff2);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command('满火计算 <text:text>', '计算火完全回复满的时间', cmdConfig)
+    registerCommand('满火计算 <text:text>', '计算火完全回复满的时间', cmdConfig)
         .alias('满火')
         .alias('mhjs')
         .alias('mh')
@@ -796,7 +845,7 @@ export function apply(ctx: Context, config: Config) {
         .action(({ session }, text) => {
         return (0, calcFullFire_1.commandCalcFullFire)(text);
     });
-	ctx.command("查试炼 [origin:string] [index:number]", "查试炼", cmdConfig)
+	registerCommand("查试炼 [origin:string] [index:number]", "查试炼", cmdConfig)
 		.usage("查询当前服务器当前活动试炼信息\n可以自定义活动ID和日期")
 		.alias("查stage", "查舞台", "查festival", "查5v5")
 		.example("查试炼 2024.12.25 :返回2024.12.25对应活动的试炼信息, 包含歌曲meta")
@@ -820,7 +869,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, eventStage_1.commandEventStage)(config, mainServer, eventId, index, date, true);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command('火罐计算 [text:text]', '计算活动换箱抽取策略', cmdConfig)
+    registerCommand('火罐计算 [text:text]', '计算活动换箱抽取策略', cmdConfig)
         .alias('抽火罐')
         .alias('抽火')
         .alias('火罐抽取')
@@ -837,7 +886,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, calcFireBonus_1.commandCalcFireBonus)(config, tsuguUserData.mainServer, parsed.value);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command('控分 [text:text]', '计算活动控分方案', cmdConfig)
+    registerCommand('控分 [text:text]', '计算活动控分方案', cmdConfig)
         .alias('控分助手')
         .usage(controlScore_1.CONTROL_SCORE_GUIDE)
         .example('控分 500 :使用当前活动、0%加成计算')
@@ -865,7 +914,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, controlScore_1.commandControlScore)(config, mainServer, parsed.value);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("查卡池 <gachaId:integer>", "查卡池", cmdConfig)
+    registerCommand("查卡池 <gachaId:integer>", "查卡池", cmdConfig)
         .usage('根据卡池ID查询卡池信息')
         .action(async ({ session }, gachaId) => {
         if (gachaId == undefined) {
@@ -876,7 +925,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchGacha_1.commandGacha)(config, displayedServerList, gachaId);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("ycx <tier:integer> [eventId:integer] [serverName]", "查询指定档位的预测线", cmdConfig)
+    registerCommand("ycx <tier:integer> [eventId:integer] [serverName]", "查询指定档位的预测线", cmdConfig)
 		.option('compare', '-c <compare:text> 与其他活动的同一档线进行对比 如ycx1000 -c 305t1000 307t2000 302')
         .usage(`查询指定档位的预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有活动ID的话, 活动为当前活动\n可用档线:\n:\n${(0, utils_1.tierListOfServerToString)()}`)
         .example('ycx 1000 :返回默认服务器当前活动1000档位的档线与预测线').example('ycx 1000 177 jp:返回日服177号活动1000档位的档线与预测线')
@@ -896,7 +945,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, cutoffDetail_1.commandCutoffDetail)(config, mainServer, tier, eventId,options.compare);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("预热档线 <tier:string> [eventId:string] [serverName:text]", "添加档线缓存订阅", cmdConfig)
+    registerCommand("预热档线 <tier:string> [eventId:string] [serverName:text]", "添加档线缓存订阅", cmdConfig)
         .alias('添加档线缓存', '添加预热档线')
         .usage('添加指定活动与档线的档线缓存订阅。档线支持纯数字或T加数字。省略活动ID时默认当前活动，省略服务器时使用用户的主服务器')
         .example('预热档线 T1000 :添加主服务器当前活动的1000档线缓存')
@@ -924,7 +973,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, cutoffCache_1.commandAddCutoffCache)(config, mainServer, tier, eventId == undefined ? undefined : Number(eventId));
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("删除档线 <id:string>", "删除档线缓存订阅", cmdConfig)
+    registerCommand("删除档线 <id:string>", "删除档线缓存订阅", cmdConfig)
         .alias('删除预热档线', '移除档线', '移除预热档线')
         .usage('根据档线缓存状态中显示的预热ID删除订阅')
         .example('删除档线 S3E320T100D60 :删除预热ID为S3E320T100D60的档线缓存订阅')
@@ -935,14 +984,14 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, cutoffCache_1.commandDelCutoffCache)(config, id);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("档线缓存状态", "查询档线缓存订阅列表", cmdConfig)
+    registerCommand("档线缓存状态", "查询档线缓存订阅列表", cmdConfig)
         .alias('查看档线缓存', '档线缓存', '预热档线列表')
         .action(async () => {
         const list = await (0, cutoffCache_1.commandCutoffCacheStatus)(config);
         return (0, utils_1.paresMessageList)(list);
     });
     
-    ctx.command("ycxall [eventId:integer] [serverName]", "查询所有档位的预测线", cmdConfig)
+    registerCommand("ycxall [eventId:integer] [serverName]", "查询所有档位的预测线", cmdConfig)
         .usage(`查询所有档位的预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有活动ID的话, 活动为当前活动\n可用档线:\n${(0, utils_1.tierListOfServerToString)()}`)
         .example('ycxall :返回默认服务器当前活动所有档位的档线与预测线').example('ycxall 177 jp:返回日服177号活动所有档位的档线与预测线')
         .alias('myycx')
@@ -959,7 +1008,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, cutoffAll_1.commandCutoffAll)(config, mainServer, eventId);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("lsycx <tier:integer> [eventId:integer] [serverName]", "查询指定档位的预测线", cmdConfig)
+    registerCommand("lsycx <tier:integer> [eventId:integer] [serverName]", "查询指定档位的预测线", cmdConfig)
         .usage(`查询指定档位的预测线, 与最近的4期活动类型相同的活动的档线数据, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有活动ID的话, 活动为当前活动\n可用档线:\n${(0, utils_1.tierListOfServerToString)()}`)
         .example('lsycx 1000 :返回默认服务器当前活动的档线与预测线, 与最近的4期活动类型相同的活动的档线数据').example('lsycx 1000 177 jp:返回日服177号活动1000档位档线与最近的4期活动类型相同的活动的档线数据')
         .action(async ({ session }, tier, eventId, serverName) => {
@@ -978,7 +1027,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, cutoffListOfRecentEvent_1.commandCutoffListOfRecentEvent)(config, mainServer, tier, eventId);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command('歌榜 <tier:string> [...args:string]', '查询歌榜档位分数', cmdConfig)
+    registerCommand('歌榜 <tier:string> [...args:string]', '查询歌榜档位分数', cmdConfig)
         .alias('查歌榜', 'gb', 'cgb', 'ycxmusic')
         .alias('gball', { args: ['all'] })
         .alias('ycxmusicall', { args: ['all'] })
@@ -1037,7 +1086,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, cutoffSong_1.commandCutoffSong)(config, mainServer, tier, eventId, songId);
         return (0, utils_1.paresMessageList)(list);
     });
-    ctx.command("歌榜T10 [eventId] [serverName]", "查询歌榜T10", cmdConfig)
+    registerCommand("歌榜T10 [eventId] [serverName]", "查询歌榜T10", cmdConfig)
         .alias('查歌榜T10').alias('歌榜10').alias('查歌榜10').alias('歌榜前十').alias('gb10').alias('cgb10')
         .option('song', '-s <songId:integer> 指定歌曲ID')
         .usage('查询活动歌曲的T10；多歌曲活动需要使用 -s 指定歌曲ID。')
@@ -1060,7 +1109,7 @@ export function apply(ctx: Context, config: Config) {
             const list = await (0, songTop10_1.commandSongTop10)(config, mainServer, eventId == undefined ? undefined : Number(eventId), options.song);
             return (0, utils_1.paresMessageList)(list);
         });
-    ctx.command('抽卡模拟 [times:integer] [gachaId:integer]', cmdConfig)
+    registerCommand('抽卡模拟 [times:integer] [gachaId:integer]', cmdConfig)
         .usage('模拟抽卡, 如果没有卡池ID的话, 卡池为当前活动的卡池')
         .example('抽卡模拟:模拟抽卡10次').example('抽卡模拟 300 922 :模拟抽卡300次, 卡池为922号卡池')
         .channelFields(['tsugu_gacha'])
@@ -1112,7 +1161,7 @@ export function apply(ctx: Context, config: Config) {
         return { eventId, mainServer, range };
     }
 
-    ctx.command('查散点图 <playerId:string> [...参数:string]', '查询前十玩家的活动分数变动散点图', { ...cmdConfig, strictOptions: true })
+    registerCommand('查散点图 <playerId:string> [...参数:string]', '查询前十玩家的活动分数变动散点图', { ...cmdConfig, strictOptions: true })
         .alias(...scatterAliases)
         .option('count', '-c <count:posint> 只显示最近指定次数的分数变动')
         .option('day', '-d <day:posint> 只显示活动第几天的记录')
@@ -1136,7 +1185,7 @@ export function apply(ctx: Context, config: Config) {
             rank ? undefined : playerId, rank ? Number(rank[1]) : undefined, mainServer, 4, eventId, options.day, undefined, window.value);
         return utils_1.paresMessageList(list);
     });
-    ctx.command('前十车速 [...参数:string]', '查询活动前十车速', { ...cmdConfig, strictOptions: true })
+    registerCommand('前十车速 [...参数:string]', '查询活动前十车速', { ...cmdConfig, strictOptions: true })
         .option('from', activityFromOption)
         .option('to', activityToOption)
         .usage('默认查询当前活动的即时车速。可选活动 ID、服务器和开始-结束时间，按服务器时间计算。')
@@ -1151,7 +1200,7 @@ export function apply(ctx: Context, config: Config) {
             eventId, undefined, undefined, window.value);
         return utils_1.paresMessageList(list);
     });
-    ctx.command('分速表 [...参数:string]', '查询活动前十分速表', { ...cmdConfig, strictOptions: true })
+    registerCommand('分速表 [...参数:string]', '查询活动前十分速表', { ...cmdConfig, strictOptions: true })
         .alias('分速图')
         .option('from', activityFromOption)
         .option('to', activityToOption)
@@ -1167,7 +1216,7 @@ export function apply(ctx: Context, config: Config) {
             eventId, undefined, undefined, window.value);
         return utils_1.paresMessageList(list);
     });
-    ctx.command('查岗 [playerId:string] [...参数:string]', '查询前十车速', { ...cmdConfig, strictOptions: true })
+    registerCommand('查岗 [playerId:string] [...参数:string]', '查询前十车速', { ...cmdConfig, strictOptions: true })
         .option('count', '-c <count:number> 指定显示最近的几次分数变化，默认20次')
         .option('day', '-d <day:number> 指定活动开始的第几天的分数变动详情')
         .option('from', activityFromOption)
@@ -1237,7 +1286,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, topRateDetail_1.commandTopRateDetail)(config, options.count, playerId, tier, mainServer, mode, cgEventId, options.day, cgLimit, window.value);
         return ((0, utils_1.paresMessageList)(list));
     });
-    ctx.command('查变动 <playerId:string> [serverName:string]', '查询任意Top10玩家的分数变动统计情况', cmdConfig)
+    registerCommand('查变动 <playerId:string> [serverName:string]', '查询任意Top10玩家的分数变动统计情况', cmdConfig)
         .option('count', '-c <count:number> 无作用')
         .option('cgEventId', '-e <count:number> 指定活动编号')
         .action(async ({ session, options }, playerId, serverName) => {
@@ -1270,7 +1319,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, topRateDetail_1.commandTopRateDetail)(config, options.count, playerId, tier, mainServer, mode,options.cgEventId);
         return ((0, utils_1.paresMessageList)(list));
     });
-    ctx.command('查停摆 <playerId:string> [serverName:string]', '查询任意Top10玩家的停摆情况', cmdConfig)
+    registerCommand('查停摆 <playerId:string> [serverName:string]', '查询任意Top10玩家的停摆情况', cmdConfig)
         .option('count', '-c <count:number> 无作用')
         .option('cgEventId', '-e <count:number> 指定活动编号')
         .action(async ({ session, options }, playerId, serverName) => {
@@ -1303,8 +1352,8 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, topRateDetail_1.commandTopRateDetail)(config, options.count, playerId, tier, mainServer, mode,options.cgEventId);
         return ((0, utils_1.paresMessageList)(list));
     });
-    registerMonthlyRankingCommands(ctx, config, observeUserTsugu, cmdConfig);
-    registerEventSettlementCommands(ctx, config, observeUserTsugu, cmdConfig);
+    registerMonthlyRankingCommands(ctx, config, observeUserTsugu, cmdConfig, registerCommand);
+    registerEventSettlementCommands(ctx, config, observeUserTsugu, cmdConfig, registerCommand);
     /*
   ctx.on('command/before-execute', (argv) => {
     const { command, session } = argv;

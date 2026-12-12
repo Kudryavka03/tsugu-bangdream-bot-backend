@@ -291,7 +291,7 @@ export async function drawListByServerList(content: Array<string | null>, key?: 
         if (servers.length > 0) {
             // 对于同一组内容，只需要绘制一次图标和内容
             for (let i = 0; i < servers.length; i++) {
-                tempcontent.push(await getIcon(servers[i]));
+                tempcontent.push(await getIcon(servers[i], 40));
             }
             // 添加对应的内容
             tempcontent.push(serverContent);
@@ -303,7 +303,7 @@ export async function drawListByServerList(content: Array<string | null>, key?: 
     if (tempcontent.length == 0) {
         const tempServer = getServerByPriority(content, serverList);
         //console.log(content)
-        tempcontent.push(await getIcon(tempServer));
+        tempcontent.push(await getIcon(tempServer, 40));
        
         tempcontent.push(content[tempServer]);
         tempcontent.push('\n');

@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Canvas, loadImage, Image,CanvasRenderingContext2D as SkiaCtx } from 'skia-canvas';
 import svg2img  from 'svg2img';
+import { loadOrCreateDiskImage } from '@/image/renderScope';
 
 const assetsRootPath: string = path.join(__dirname, '../../assets');
 
@@ -89,26 +90,45 @@ export function getTextWidth(text: string, textSize: number, font: string) {    
     return metrics.width;
 }
 
-export function convertSvgToPngBuffer(svgBuffer: Buffer): Promise<Buffer> {
-  //console.trace()
+function convertSvgToPngBuffer(svgBuffer: Buffer, width: number): Promise<Buffer> {
     return new Promise((resolve, reject) => {
-      // 将 SVG buffer 转换为字符串
-      const svgString = svgBuffer.toString('utf-8');
-  
-      // 使用 svg2img 将 SVG 字符串转换为 PNG buffer
-      svg2img(svgString,{
-        quality:70,
-        resvg: {
-          //shapeRendering: 0,
-          //textRendering: 0,
-          //imageRendering: 1,
-          fitTo: { mode: 'width', value: 100 }
-        }
-      }, (error, buffer) => {
-        if (error) {
-          return reject(new Error(`Failed to convert SVG to PNG: ${error.message}`));
-        }
-        resolve(buffer);
-      });
+        svg2img(svgBuffer.toString('utf-8'), {
+            resvg: { fitTo: { mode: 'width', value: width } },
+        }, (error, buffer) => {
+            if (error) {
+                reject(new Error(`Failed to convert SVG to PNG: ${error.message}`));
+                return;
+            }
+            resolve(buffer);
+        });
     });
-  }
+}
+
+const sizedSvgImages = new LRUCacheAny(128);
+const pendingSvgImages = new Map<string, Promise<Image>>();
+
+export function loadSizedSvgImage(
+    sourceKey: string,
+    targetWidth: number,
+    loadSvg: () => Promise<Buffer>,
+): Promise<Image> {
+    const width = Number.isFinite(targetWidth) ? Math.max(1, Math.round(targetWidth)) : 100;
+    // Reuse the existing disk entries for the original 100px size.
+    const cacheKey = width === 100 ? sourceKey : `${sourceKey}:w${width}`;
+    const cached: Image | null = sizedSvgImages.get(cacheKey);
+    if (cached) return Promise.resolve(cached);
+
+    let pending = pendingSvgImages.get(cacheKey);
+    if (!pending) {
+        pending = loadOrCreateDiskImage('svg_icon', cacheKey, async () =>
+            convertSvgToPngBuffer(await loadSvg(), width)
+        ).then(image => {
+            sizedSvgImages.set(cacheKey, image);
+            return image;
+        }).finally(() => {
+            pendingSvgImages.delete(cacheKey);
+        });
+        pendingSvgImages.set(cacheKey, pending);
+    }
+    return pending;
+}

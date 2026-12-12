@@ -1,10 +1,8 @@
 import { downloadFileCache } from '@/api/downloadFileCache'
-import { loadImage, Image } from 'skia-canvas'
+import { Image } from 'skia-canvas'
 import { globalDefaultServer, serverNameFullList } from '@/config'
 import { globalServerPriority, Bestdoriurl } from '@/config'
-import { loadImageFromPath, convertSvgToPngBuffer, assetErrorImageBuffer } from '@/image/utils';
-import { loadOrCreateDiskPngBuffer } from '@/image/renderScope';
-import { logger } from '@/logger';
+import { loadImageFromPath, loadSizedSvgImage } from '@/image/utils';
 
 
 //服务器列表，因为有TW而不适用country
@@ -38,31 +36,12 @@ export function getServerByName(name: string): Server {
     return server
 }
 
-let serverIconCache: { [server: number]: Image } = {}
-
-export async function getIcon(server: Server): Promise<Image> {
-    if (serverIconCache[server]) {
-        return serverIconCache[server]
-    }
-    let image: Image
-    let readyToCache = false
+export async function getIcon(server: Server, targetWidth = 100): Promise<Image> {
     if (server == Server.tw) {
-        image = await loadImageFromPath('./assets/tw.png')
+        return loadImageFromPath('./assets/tw.png')
     }
-    else {
-        const svgUrl = `${Bestdoriurl}/res/icon/${Server[server]}.svg`
-        readyToCache = true
-        const iconPngBuffer = await loadOrCreateDiskPngBuffer('svg_icon', svgUrl, async () => {
-            const iconSvgBuffer = await downloadFileCache(svgUrl)
-            readyToCache = !iconSvgBuffer.equals(assetErrorImageBuffer)
-            const buffer = await convertSvgToPngBuffer(iconSvgBuffer)
-            return { buffer, cacheable: readyToCache }
-        })
-        if (readyToCache) logger('getServerIcon','Cache HotSpot Image Successful.');
-        image = await loadImage(iconPngBuffer)
-    }
-    if (readyToCache) serverIconCache[server] = image
-    return image
+    const svgUrl = `${Bestdoriurl}/res/icon/${Server[server]}.svg`
+    return loadSizedSvgImage(svgUrl, targetWidth, () => downloadFileCache(svgUrl))
 }
 
 export function getServerByPriority(content: Array<any>, displayedServerList: Server[] = globalDefaultServer) {

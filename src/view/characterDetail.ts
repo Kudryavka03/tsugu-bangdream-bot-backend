@@ -94,7 +94,7 @@ export async function drawCharacterDetail(characterId: number, displayedServerLi
     listRight.push(await drawList(
         {
             key: '应援色',
-            content: [character.colorCode, tempColor.generateColorBlock(1)],
+            content: [character.colorCode, tempColor.generateColorBlock(1, 40)],
             maxWidth: rightListWidth
         }
     ))

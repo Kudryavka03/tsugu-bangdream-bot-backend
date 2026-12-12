@@ -14,7 +14,7 @@ export async function drawAttributeInList({
 }: AttributeInListOptions): Promise<Canvas> {
     var list: Array<string | Image | Canvas> = []
     if (content.length == 1 && text == undefined) {
-        list.push(await content[0].getIcon())
+        list.push(await content[0].getIcon(40))
         list.push(content[0].name.toUpperCase())
         var canvas = drawList({
             key: key,
@@ -23,7 +23,7 @@ export async function drawAttributeInList({
         return canvas
     }
     else {
-        list.push(await content[0].getIcon())
+        list.push(await content[0].getIcon(40))
         list.push(text)
         var canvas = drawList({
             key: key,

@@ -23,7 +23,7 @@ export async function drawMonthlyRankingCutoffChart(cutoffList: MonthlyRankingCu
             : `T${ cutoff.tier }`;
 
         list.push(await drawList({
-            content: [tempColor.generateColorBlock(0.8), labelName],
+            content: [tempColor.generateColorBlock(0.8, 20), labelName],
             textSize: 20,
         }));
 

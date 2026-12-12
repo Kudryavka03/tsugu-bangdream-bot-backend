@@ -37,8 +37,8 @@ export async function drawMonthlyRankingInList(monthlyRanking: MonthlyRanking, d
     for (let i = 0; i < displayedServerList.length; i++) {
         const server = displayedServerList[i];
         if (monthlyRanking.startAt[server] != null) {
-            content.push(await getIcon(server), ` ${monthlyRanking.monthlyRankingName[server]}\n`);
-            content.push(new Canvas(313,313), ` ${changeTimefomant(monthlyRanking.startAt[server])} - ${changeTimefomant(monthlyRanking.endAt[server])}\n`);
+            content.push(await getIcon(server, Math.round(textSize)), ` ${monthlyRanking.monthlyRankingName[server]}\n`);
+            content.push(new Canvas(Math.round(textSize), Math.round(textSize)), ` ${changeTimefomant(monthlyRanking.startAt[server])} - ${changeTimefomant(monthlyRanking.endAt[server])}\n`);
         }
     }
 

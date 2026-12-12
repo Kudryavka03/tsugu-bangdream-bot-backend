@@ -1,9 +1,7 @@
 import { drawList } from '@/components/list'
-import { drawCardIconCached } from '@/components/card'
+import { drawCardIcon } from '@/components/card'
 import { Card } from '@/types/Card'
 import { Server } from '@/types/Server'
-import { drawRoundedRectWithText } from '@/image/drawRect'
-import { Canvas } from 'skia-canvas'
 
 interface CardIconInListOptions {
     key?: string;
@@ -65,21 +63,14 @@ export async function drawCardListInList({
     } else {
         textSize = Math.max(1, Math.round(lineHeight / 200 * 180));
     }
+    const cardWidth = cardIdVisible ? textSize * 6 / 7 : textSize;
     lineHeight = Math.round(lineHeight);
     const list = await Promise.all(cardList.flatMap(card => {
         const trainingStates = trainingStatus == null ? card.getTrainingStatusList() : [trainingStatus]
-        return trainingStates.map(async state => {
-            if (card.cardId === leaderCardId) {
-                const baseIcon = await drawCardIconCached({ card, trainingStatus: state, cardIdVisible, skillTypeVisible, cardTypeVisible, server })
-                const icon = new Canvas(baseIcon.width, baseIcon.height)
-                const ctx = icon.getContext('2d')
-                ctx.drawImage(baseIcon, 0, 0)
-                const badge = drawRoundedRectWithText({ text: '队长', textSize: 20 })
-                ctx.drawImage(badge, (icon.width - badge.width) / 2, 5)
-                return icon
-            }
-            return drawCardIconCached({ card, trainingStatus: state, cardIdVisible, skillTypeVisible, cardTypeVisible, server })
-        })
+        return trainingStates.map(state => drawCardIcon({
+            card, trainingStatus: state, cardIdVisible, skillTypeVisible, cardTypeVisible, server,
+            leader: card.cardId === leaderCardId,
+        }, cardWidth));
     }))
     return drawList({
         key: key,

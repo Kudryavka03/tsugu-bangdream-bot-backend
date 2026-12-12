@@ -3,6 +3,7 @@ import axios from "axios";
 import type { AxiosRequestConfig } from "axios";
 import * as koishi_1 from "koishi";
 import { unpack } from 'msgpackr'
+import { requestWithTiming } from './requestWithTiming';
 export const getReplyFromBackendLogger = new koishi_1.Logger('tsugu-getReplyFromBackend');
 function base64ToList(basd64List) {
     const result = [];
@@ -19,7 +20,7 @@ function base64ToList(basd64List) {
 }
 async function sendPostRequest(url, data) {
     try {
-        const response = await axios.post(url, data);
+        const response = await requestWithTiming('POST', url, (client) => client.post(url, data), getReplyFromBackendLogger, data);
         const result = response.data;
         switch (response.status) {
             case 200:
@@ -73,7 +74,6 @@ async function sendPostRequest(url, data) {
     }
 }
 export async function getReplyFromBackendOld(url, data) {
-    getReplyFromBackendLogger.info(url, data);
     const result = await sendPostRequest(url, data);
     return base64ToList(result);
 }
@@ -82,13 +82,11 @@ export async function getTypedReplyFromBackend(
   data: unknown,
   headers?: AxiosRequestConfig['headers'],
 ): Promise<BackendMessage[]> {
-  getReplyFromBackendLogger.info(url, data)
-
-  const response = await axios.post<ArrayBuffer>(url, data, {
+  const response = await requestWithTiming('POST', url, (client) => client.post<ArrayBuffer>(url, data, {
     headers,
     responseType: 'arraybuffer',
     validateStatus: () => true,
-  })
+  }), getReplyFromBackendLogger, data)
 
   if (response.status !== 200) {
     return [`错误: 后端返回状态码 ${response.status}`]

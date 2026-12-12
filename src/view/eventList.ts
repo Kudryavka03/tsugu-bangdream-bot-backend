@@ -7,7 +7,7 @@ import { line } from '@/components/list';
 import { stackImage } from '@/components/utils'
 import { drawCrispImage } from '@/image/resample'
 import { drawScheduleTitle } from '@/components/title';
-import { outputFinalBuffer } from '@/image/output'
+import { MAX_PRE_ENCODE_PIXELS, outputFinalBuffer } from '@/image/output'
 import { Server, getIcon, getServerByName, getServerByPriority } from '@/types/Server'
 import { Event, getPresentEvent, sortEventList } from '@/types/Event';
 import type { SongMetaSkill } from '@/types/Song';
@@ -147,6 +147,7 @@ async function renderEventList(tempEventList: Event[], displayedServerList: Serv
     const eventListPageLimits = { rowGap: line.height, maxHeight, maxColumns };
     const layoutOptions = {
         ...eventListPageLimits,
+        maxPixels: compress === false ? undefined : MAX_PRE_ENCODE_PIXELS,
         columnGap: 30,
         minimumColumnWidth: eventColumnMinWidth,
         outerWidth: 200,
@@ -276,8 +277,8 @@ async function prepareEventListRow(event: Event, displayedServerList: Server[], 
         if (stat !== 'eventId' && value != 0) statText += ` ${statConfig[stat].name} +${value}%`;
     }
     const [serverIcons, attributeIconGroups, characterIconGroups, gachaResults] = await Promise.all([
-        Promise.all(timeServers.map(server => getIcon(server))),
-        Promise.all(attributes.map(([, values]) => Promise.all(values.map(attribute => attribute.getIcon())))),
+        Promise.all(timeServers.map(server => getIcon(server, eventTextSize))),
+        Promise.all(attributes.map(([, values]) => Promise.all(values.map(attribute => attribute.getIcon(eventTextSize))))),
         Promise.all(characters.map(([, values]) => Promise.all(values.map(character => character.getIcon())))),
         Promise.all(displayedServerList.map(server => getEventGachaAndCardList(event, server, true))),
     ]);

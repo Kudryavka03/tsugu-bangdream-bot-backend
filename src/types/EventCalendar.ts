@@ -8,7 +8,26 @@ import {
 } from '@/components/list/time';
 import { createFullNameMatcher, fuzzySearch, match } from '@/fuzzySearch';
 import { AVE_MUJICA_BAND_ID } from '@/types/Band';
+import {
+    BUILTIN_CN_HOLIDAY_SCHEDULE,
+    CalendarHolidayItem,
+    CalendarHolidayKind,
+    CnHolidayRawDay,
+    CnHolidayYearProvider,
+    collectCalendarHolidays,
+    INTERNATIONAL_FESTIVALS,
+} from '@/types/CalendarHoliday';
 import { Character, CharacterBirthday, getCharacterBirthdayList } from '@/types/Character';
+
+export {
+    BUILTIN_CN_HOLIDAY_SCHEDULE,
+    CalendarHolidayItem,
+    CalendarHolidayKind,
+    CnHolidayRawDay,
+    CnHolidayYearProvider,
+    collectCalendarHolidays,
+    INTERNATIONAL_FESTIVALS,
+};
 import { Event, getPresentEvent } from '@/types/Event';
 import { Server, getServerByPriority } from '@/types/Server';
 
@@ -106,6 +125,7 @@ export interface CalendarMonthData {
     specialSongsByDayUtc: Map<number, CalendarSpecialSongItem[]>;
     birthdaysByDayUtc: Map<number, CalendarBirthdayItem[]>;
     cardsByDayUtc: Map<number, CalendarCardItem[]>;
+    holidaysByDayUtc?: Map<number, CalendarHolidayItem>;
 }
 
 const DISTINCT_EVENT_PALETTE: ReadonlyArray<EventCalendarColor> = [
@@ -1143,6 +1163,7 @@ export async function buildCalendarMonthData(
     server: Server,
     now: number = Date.now(),
     birthdayProvider: () => Promise<CharacterBirthday[]> = getCharacterBirthdayList,
+    cnHolidayProvider?: CnHolidayYearProvider,
 ): Promise<CalendarMonthData> {
     const { gridStartUtc, gridEndUtc, cells } = buildCalendarGrid(year, month, server, now);
     const events = collectCalendarEvents(gridStartUtc, gridEndUtc, server);
@@ -1150,7 +1171,10 @@ export async function buildCalendarMonthData(
     const weekSegments = buildWeekEventSegments(events, gridStartUtc);
     const songsByDayUtc = collectCalendarSongs(gridStartUtc, gridEndUtc, server, events);
     const specialSongsByDayUtc = collectCalendarSpecialSongs(gridStartUtc, gridEndUtc, server);
-    const birthdaysByDayUtc = await collectCalendarBirthdays(cells, birthdayProvider);
+    const [birthdaysByDayUtc, holidaysByDayUtc] = await Promise.all([
+        collectCalendarBirthdays(cells, birthdayProvider),
+        collectCalendarHolidays(cells, server, cnHolidayProvider),
+    ]);
     const cardsByDayUtc = collectCalendarCards(gridStartUtc, gridEndUtc, server, events);
 
     return {
@@ -1166,5 +1190,6 @@ export async function buildCalendarMonthData(
         specialSongsByDayUtc,
         birthdaysByDayUtc,
         cardsByDayUtc,
+        holidaysByDayUtc,
     };
 }

@@ -1,4 +1,4 @@
-import { callAPIAndCacheResponse } from '@/api/getApi';
+import { callAPIAndCacheResponse, existLocalCache } from '@/api/getApi';
 import {
     Bestdoriurl,
     HHWX_Url,
@@ -48,6 +48,8 @@ interface CutoffDataSourceDefinition {
     supportedKinds: CutoffDataKind[];
 }
 
+export const POST_END_BACKGROUND_REFRESH_WINDOW_MS = 15 * 60 * 60 * 1000;
+
 interface FetchFromCutoffDataSourcesOptions<T> {
     kind: CutoffDataKind;
     server: Server;
@@ -61,6 +63,8 @@ interface FetchFromCutoffDataSourcesOptions<T> {
     selectBetter?: (current: CutoffDataSourceResult<T>, next: CutoffDataSourceResult<T>) => CutoffDataSourceResult<T>;
     retryFreshWhenProblem?: boolean;
     freshRetryCount?: number;
+    endAt?: number;
+    getLatestDataTime?: (data: T) => number;
 }
 
 const cutoffDataSources: CutoffDataSourceDefinition[] = [
@@ -68,8 +72,7 @@ const cutoffDataSources: CutoffDataSourceDefinition[] = [
         name: 'StarFX',
         baseUrl: StarFx_Url,
         supportedServers: [Server.cn,Server.jp],
-        supportedKinds: ['tracker'],
-        //supportedKinds: ['tracker', 'eventTop'],
+        supportedKinds: ['tracker', 'eventTop'],
     },
     {
         name: 'HHWX',
@@ -122,6 +125,11 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
     const sourceNames = sources.map(source => source.name);
     let bestResult: CutoffDataSourceResult<T> | null = null;
     let preferredSourcePassed = false;
+    const now = Date.now();
+    const hasEndAt = typeof options.endAt === 'number' && Number.isFinite(options.endAt) && options.endAt > 0;
+    const isEventEnded = hasEndAt && Boolean(options.getLatestDataTime) && now > options.endAt!;
+    const isWithinPostEndWindow = isEventEnded && now - options.endAt! <= POST_END_BACKGROUND_REFRESH_WINDOW_MS;
+    const isConfirmedEnded = (data: T) => isEventEnded && options.getLatestDataTime!(data) >= options.endAt!;
 
     const updateBestResult = (result: CutoffDataSourceResult<T>) => {
         if (!bestResult) {
@@ -133,6 +141,63 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
 
     for (const source of sources) {
         try {
+            if (isEventEnded) {
+                const hasCache = await existLocalCache(options.buildUrl(source));
+                if (hasCache) {
+                    const cachedData = await requestData(source, options, true, 1 / 0, 1);
+                    if (!options.validate || options.validate(cachedData, source)) {
+                        const cachedResult = { data: cachedData, sourceName: source.name };
+                        const latestTime = options.getLatestDataTime!(cachedData);
+                        if (isConfirmedEnded(cachedData)) {
+                            updateBestResult(cachedResult);
+                            preferredSourcePassed = preferredSourcePassed || source.name == sources[0]?.name;
+                            break;
+                        }
+                        if (isWithinPostEndWindow && latestTime > 0) {
+                            updateBestResult(cachedResult);
+                            void requestData(source, options, false, 0, options.freshRetryCount ?? 3)
+                                .catch(e => {
+                                    logger('cutoffDataSource', `${options.kind} background refresh from ${source.name} failed: ${e?.message || e}`);
+                                });
+                            preferredSourcePassed = preferredSourcePassed || source.name == sources[0]?.name;
+                            break;
+                        }
+                        try {
+                            const freshData = await requestData(source, options, false, 0, options.freshRetryCount ?? 3);
+                            if (!options.validate || options.validate(freshData, source)) {
+                                const freshResult = { data: freshData, sourceName: source.name };
+                                updateBestResult(freshResult);
+                                if (isConfirmedEnded(freshData)) {
+                                    preferredSourcePassed = preferredSourcePassed || source.name == sources[0]?.name;
+                                    break;
+                                }
+                                continue;
+                            }
+                        } catch (e) {
+                            if (isReportableDataSourceError(e)) {
+                                reportDataSourceProblem(source.name, sourceNames);
+                            }
+                            logger('cutoffDataSource', `${options.kind} fresh refresh from ${source.name} failed: ${e?.message || e}`);
+                        }
+                        updateBestResult(cachedResult);
+                        continue;
+                    }
+                }
+
+                const freshData = await requestData(source, options, false, 0, options.retryCount ?? 3);
+                if (!options.validate || options.validate(freshData, source)) {
+                    updateBestResult({ data: freshData, sourceName: source.name });
+                    if (isConfirmedEnded(freshData)) {
+                        preferredSourcePassed = preferredSourcePassed || source.name == sources[0]?.name;
+                        break;
+                    }
+                    continue;
+                }
+                reportDataSourceProblem(source.name, sourceNames);
+                logger('cutoffDataSource', `${options.kind} data from ${source.name} failed validation, try next source`);
+                continue;
+            }
+
             let data = await requestData(
                 source,
                 options,
@@ -214,7 +279,6 @@ export async function getCutoffTrackerData(params: {
 }): Promise<CutoffDataSourceResult<CutoffTrackerResponse> | null> {
     const forceReadCache = params.forceReadCache ?? false;
     const maxStaleMs = params.maxStaleMs ?? 2700000;
-    const maxEndLagMs = params.maxEndLagMs ?? 410000;
     const now = Date.now();
 
     return fetchFromCutoffDataSources<CutoffTrackerResponse>({
@@ -226,19 +290,17 @@ export async function getCutoffTrackerData(params: {
         isForceUseCache: forceReadCache,
         rtLevel: 1,
         validate: data => data != null && data.result !== false,
-        shouldReportProblem: (data, source) => {
-            const latestTime = getLatestTime(data.cutoffs);
-            if (!latestTime) return Boolean(params.endAt);
-
-            const sourceMaxEndLagMs = source.name === 'StarFX' ? 120000 : maxEndLagMs;
-            if (params.endAt && params.endAt - latestTime > sourceMaxEndLagMs) return true;
-
+        shouldReportProblem: data => {
             if (!params.validateFreshness) return false;
             if (params.server != Server.cn) return false;
+            const latestTime = getLatestTime(data.cutoffs);
+            if (!latestTime) return false;
             return now - latestTime >= maxStaleMs;
         },
         selectBetter: (current, next) => getLatestTime(next.data.cutoffs) > getLatestTime(current.data.cutoffs) ? next : current,
         retryFreshWhenProblem: forceReadCache,
+        endAt: params.endAt,
+        getLatestDataTime: data => getLatestTime(data.cutoffs),
     });
 }
 
@@ -252,7 +314,6 @@ export async function getCutoffEventTopData(params: {
     maxEndLagMs?: number;
 }): Promise<CutoffDataSourceResult<CutoffEventTopResponse> | null> {
     const forceReadCache = params.forceReadCache ?? false;
-    const maxEndLagMs = params.maxEndLagMs ?? 60 * 3 * 1000;
 
     return fetchFromCutoffDataSources<CutoffEventTopResponse>({
         kind: 'eventTop',
@@ -262,14 +323,10 @@ export async function getCutoffEventTopData(params: {
         retryCount: forceReadCache ? 1 : 3,
         isForceUseCache: forceReadCache,
         rtLevel: 1,
-        validate: data => data != null && data.result !== false,
-        shouldReportProblem: data => {
-            if (!params.validateFreshness || !params.endAt) return false;
-            const latestTime = getLatestTime(data.points);
-            if (!latestTime) return true;
-            return params.endAt - latestTime > maxEndLagMs;
-        },
+        validate: data => data != null && data.result !== false && Array.isArray(data.points) && data.points.length > 0 && Array.isArray(data.users) && data.users.length > 0,
         selectBetter: (current, next) => getLatestTime(next.data.points) > getLatestTime(current.data.points) ? next : current,
         retryFreshWhenProblem: forceReadCache,
+        endAt: params.endAt,
+        getLatestDataTime: data => getLatestTime(data.points),
     });
 }

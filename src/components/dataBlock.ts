@@ -21,7 +21,7 @@ const HEADING_SIZE = 70;
 async function drawBlockSurface(
     canvas: Canvas, ctx: CanvasRenderingContext2D,
     width: number, height: number, opacity: number,
-    heading?: string, verticalHeading = false,
+    heading?: string, verticalHeading = false, scale = 1,
 ) {
     ctx.save();
     titleMatchedRoundedRectPath(ctx, 50, 0, width, height, GUIDE_THEME.cardRadius);
@@ -59,39 +59,71 @@ async function drawBlockSurface(
     }
     ctx.restore();
     registerSurfaceDecorations(canvas, [{
-        x: 50, y: 0, width, height,
-        radius: GUIDE_THEME.cardRadius,
+        x: 50 * scale, y: 0, width: width * scale, height: height * scale,
+        radius: GUIDE_THEME.cardRadius * scale,
         cornerStyle: 'title-matched',
         border: false,
     }]);
 }
 
+interface DatablockContentOptions {
+    width: number;
+    height: number;
+    drawContent: (ctx: CanvasRenderingContext2D) => void;
+    topLeftText?: string;
+    opacity?: number;
+    contentPadding?: VerticalDatablockOptions['contentPadding'];
+    scale?: number;
+}
+
+export async function drawDatablockContent({
+    width, height, drawContent, topLeftText, opacity = 0.9,
+    contentPadding: { horizontal = 50, vertical = 50 } = {},
+    scale = 1,
+}: DatablockContentOptions): Promise<Canvas> {
+    const heading = topLeftText == null ? undefined : topLeftText;
+    const headingHeight = heading === undefined ? 0 : HEADING_SIZE;
+    const blockWidth = width + horizontal * 2;
+    const blockHeight = height + vertical * 2 + headingHeight;
+    const canvas = scale === 1
+        ? new Canvas(blockWidth + 100, blockHeight)
+        : new Canvas(Math.round((blockWidth + 100) * scale), Math.round(blockHeight * scale));
+    const ctx = canvas.getContext('2d');
+    ctx.save();
+    if (scale !== 1) ctx.scale(scale, scale);
+    await drawBlockSurface(canvas, ctx, blockWidth, blockHeight, opacity, heading, false, scale);
+    ctx.translate(50 + horizontal, vertical + headingHeight);
+    drawContent(ctx);
+    ctx.restore();
+    return canvas;
+}
+
 /** Default to the established 50px content padding and 70px heading slot. */
 export async function drawDatablock({
     list, BG = true, topLeftText, opacity = 0.9,
-    contentPadding: { horizontal = 50, vertical = 50 } = {},
+    contentPadding,
 }: VerticalDatablockOptions): Promise<Canvas> {
-    // Legacy callers pass null when a gacha has no section title.
-    const heading = topLeftText == null ? undefined : topLeftText;
-    const headingHeight = BG && heading !== undefined ? HEADING_SIZE : 0;
     const contentHeight = list.reduce((sum, image) => sum + image.height, 0);
     const maxW = list.reduce((width, image) => Math.max(width, image.width), 0);
-    const height = contentHeight + (BG ? vertical * 2 : 0) + headingHeight;
-    const blockWidth = maxW + horizontal * 2;
-    const canvas = new Canvas(BG ? blockWidth + 100 : maxW + 200, height);
-    const ctx = canvas.getContext('2d');
-    if (BG) await drawBlockSurface(canvas, ctx, blockWidth, height, opacity, heading);
+    if (BG) {
+        return drawDatablockContent({
+            width: maxW, height: contentHeight, topLeftText, opacity, contentPadding,
+            drawContent(ctx) {
+                let y = 0;
+                for (const image of list) {
+                    drawDecoratedImage(ctx, image, 0, y);
+                    y += image.height;
+                }
+            },
+        });
+    }
 
-    let y = (BG ? vertical : 0) + headingHeight;
-    const x = BG ? 50 + horizontal : 0;
+    const canvas = new Canvas(maxW + 200, contentHeight);
+    const ctx = canvas.getContext('2d');
+    let y = 0;
     for (const image of list) {
-        if (BG) {
-            // Nested decorations must be baked onto an opaque parent body.
-            drawDecoratedImage(ctx, image, x, y);
-        } else {
-            ctx.drawImage(image, x, y);
-            inheritSurfaceDecorations(canvas, image, x, y);
-        }
+        ctx.drawImage(image, 0, y);
+        inheritSurfaceDecorations(canvas, image, 0, y);
         y += image.height;
     }
     return canvas;

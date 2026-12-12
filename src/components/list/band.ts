@@ -17,7 +17,7 @@ export async function drawBandInList({
     var list: Array<string | Image | Canvas> = []
     if (content.length == 1 && text == undefined) {
         if (content[0].hasIcon) {
-            list.push(await content[0].getIcon())
+            list.push(await content[0].getIcon(40))
         }
         list.push(content[0].bandName[server])
         var canvas = drawList({
@@ -30,7 +30,7 @@ export async function drawBandInList({
         for (let i = 0; i < content.length; i++) {
             const band = content[i];
             if (this.hasIcon) {
-                list.push(await band.getIcon())
+                list.push(await band.getIcon(40))
             }
             else {
                 list.push(band.bandName[server])

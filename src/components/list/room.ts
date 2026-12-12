@@ -1,10 +1,10 @@
 import { Room } from "@/types/Room";
 import { Player } from "@/types/Player";
 import { getUserIcon } from "@/api/userIcon"
-import { Canvas, Image } from 'skia-canvas';
+import { Canvas } from 'skia-canvas';
 import { drawDatablock } from "@/components/dataBlock";
-import { drawList, line, drawListWithLine, drawListMerge, drawListMergeWithoutWidth } from "@/components/list";
-import { drawText, releaseCanvas } from "@/image/text";
+import { line, drawListMergeWithoutWidth } from "@/components/list";
+import { drawText } from "@/image/text";
 import { stackImage, stackImageHorizontal } from "@/components/utils";
 import { changeTimefomant } from '@/components/list/time'
 import { drawCardIcon } from '@/components/card'
@@ -12,7 +12,7 @@ import { Card } from '@/types/Card'
 import { drawDegree } from '@/components/degree'
 import { Degree } from "@/types/Degree";
 import { drawRoundedRectWithText } from "@/image/drawRect";
-import { drawCrispImage, renderAlignedThumbnail } from "@/image/resample";
+import { drawCrispImage } from "@/image/resample";
 
 
 export async function drawRoomListTitle() {
@@ -128,10 +128,9 @@ export async function drawRoonInList(room: Room) {
             const side = Math.min(Icon.width, Icon.height)
             const sx = Math.round((Icon.width - side) / 2)
             const sy = Math.round((Icon.height - side) / 2)
-            const squareCrop = new Canvas(side, side)
-            squareCrop.getContext('2d').drawImage(Icon, sx, sy, side, side, 0, 0, side, side)
-            drawCrispImage(ctxLeft, squareCrop, 0, 0, 180, 180)
-            squareCrop.width = 1
+            ctxLeft.imageSmoothingEnabled = true
+            ctxLeft.imageSmoothingQuality = 'high'
+            ctxLeft.drawImage(Icon, sx, sy, side, side, 0, 0, 180, 180)
         }
     }
     //合并
@@ -167,7 +166,6 @@ export async function drawRoonInList(room: Room) {
 
 const ROOM_DECK_SORT = [3, 1, 0, 2, 4]
 const ROOM_CARD_WIDTH = 84   // 84:98 === 6:7 === 180:210，严格整数等比零变形
-const ROOM_CARD_HEIGHT = 98
 const ROOM_CARD_GAP = 6
 
 async function drawPlayerDetailInRoomList(player: Player) {
@@ -189,13 +187,13 @@ async function drawPlayerDetailInRoomList(player: Player) {
             skillTypeVisible: true,
             cardTypeVisible: false,
             skillLevel: cardData.skillLevel,
-        })
+        }, ROOM_CARD_WIDTH)
     })
 
-    const degreePromises: Promise<Canvas | Image>[] = []
+    const degreePromises: Promise<Canvas>[] = []
     for (const key in userProfileDegreeMap) {
         const tempDegree = userProfileDegreeMap[key]
-        degreePromises.push(drawDegree(new Degree(tempDegree.degreeId), player.server))
+        degreePromises.push(drawDegree(new Degree(tempDegree.degreeId), player.server, undefined, 35))
     }
 
     const [cards, stat, degreeImages] = await Promise.all([
@@ -204,14 +202,11 @@ async function drawPlayerDetailInRoomList(player: Player) {
         Promise.all(degreePromises),
     ])
 
-    // 画卡：180x210 一步到位缩至严格 6:7 的 84x98 整数像素，落在整数 x 坐标，彻底消除二次重采样与横向压缩变形
     for (let i = 0; i < cards.length; i++) {
         const cardCanvas = cards[i]
         if (!cardCanvas) continue
-        const thumb = renderAlignedThumbnail(cardCanvas, ROOM_CARD_WIDTH, ROOM_CARD_HEIGHT)
+        ctx.drawImage(cardCanvas, i * (ROOM_CARD_WIDTH + ROOM_CARD_GAP), 8)
         cardCanvas.width = 1
-        ctx.drawImage(thumb, i * (ROOM_CARD_WIDTH + ROOM_CARD_GAP), 8)
-        thumb.width = 1
     }
 
     // 画综合力
@@ -226,16 +221,11 @@ async function drawPlayerDetailInRoomList(player: Player) {
     })
     ctx.drawImage(statTextImage, 800 - statTextImage.width, 0)
 
-    // 画牌子：230x50 严格等比缩至 161x35 整数尺寸直绘到目标画布
     if (degreeImages.length > 0) {
         const degGap = 10
-        const degThumbs = degreeImages.map(img => {
-            const w = Math.max(1, Math.round(img.width * 35 / img.height))
-            return renderAlignedThumbnail(img, w, 35)
-        })
-        const totalDegWidth = degThumbs.reduce((sum, t) => sum + t.width, 0) + degGap * (degThumbs.length - 1)
+        const totalDegWidth = degreeImages.reduce((sum, t) => sum + t.width, 0) + degGap * (degreeImages.length - 1)
         let dx = 800 - totalDegWidth
-        for (const t of degThumbs) {
+        for (const t of degreeImages) {
             ctx.drawImage(t, dx, 56)
             dx += t.width + degGap
             t.width = 1

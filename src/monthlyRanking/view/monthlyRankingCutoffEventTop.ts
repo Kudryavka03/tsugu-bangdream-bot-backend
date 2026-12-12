@@ -8,7 +8,7 @@ import { drawPlayerRankingInList } from '@/components/list/playerRanking';
 import {
     drawMonthlyRankingCutoffTopChart, drawMonthlyRankingCutOffTopSingleChart
 } from '@/monthlyRanking/components/chart/monthlyRankingCutoffChart';
-import { resizeImage, stackImage } from '@/components/utils';
+import { stackImage } from '@/components/utils';
 import { MonthlyRankingCutoffTop } from '@/monthlyRanking/types/MonthlyRankingCutoff';
 import { drawMonthlyRankingDatablock } from '@/monthlyRanking/components/dataBlock/monthlyRanking';
 import { drawDottedLine } from "@/image/dottedLine";
@@ -43,7 +43,7 @@ export async function drawMonthlyRankingCutoffEventTop(monthlyRankingId: number,
         const list: Array<Image | Canvas> = [];
         for (const card of rankingCards) {
             if (card != undefined) {
-                list.push(card.width === 800 ? card : resizeImage({ image: card, widthMax: 800 }));
+                list.push(card);
             }
         }
         list.push(new Canvas(800, 50));

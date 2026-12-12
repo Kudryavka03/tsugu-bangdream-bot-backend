@@ -83,7 +83,7 @@ export async function drawPlayerDetailBlockWithIllust(player: Player): Promise<C
         userId = 'ID未公开'
     }
     var idText = drawTextWithImages({
-        content: [await getIcon(player.server), userId],
+        content: [await getIcon(player.server, 35), userId],
         maxWidth: 800,
         textSize: 35
     })

@@ -9,7 +9,7 @@ export type BackgroundStyle = 'guide' | 'legacy';
 export const DEFAULT_BACKGROUND_STYLE: BackgroundStyle = 'legacy';
 
 interface BGOptions {
-  image?: Image | Canvas;
+  image?: Image;
   text?: string;
   width: number;
   height: number;

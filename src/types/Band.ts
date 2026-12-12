@@ -2,12 +2,12 @@ import * as path from 'path';
 import mainAPI from '@/types/_Main';
 import { parentPort, threadId, isMainThread } from 'worker_threads';
 import { Character } from '@/types/Character';
-import { Image, loadImage } from 'skia-canvas'
+import { Image } from 'skia-canvas'
 import { downloadFileCache } from '@/api/downloadFileCache';
 import { formatNumber } from '@/types/utils';
 import { assetsRootPath, Bestdoriurl } from "@/config"
-import { assetErrorImage, assetErrorImageBuffer, convertSvgToPngBuffer, loadImageFromPath } from '@/image/utils'
-import { loadImageScoped, loadOrCreateDiskPngBuffer } from '@/image/renderScope'
+import { assetErrorImage, loadImageFromPath, loadSizedSvgImage } from '@/image/utils'
+import { loadImageScoped } from '@/image/renderScope'
 import { logger } from '@/logger';
 
 export const AVE_MUJICA_BAND_ID = 46;
@@ -63,8 +63,8 @@ export class Band {
         this._membersLoaded = true
         return members
     }
-    async getIcon(): Promise<Image> {
-        return await getBandIcon(this.bandId)
+    async getIcon(targetWidth = 100): Promise<Image> {
+        return getBandIcon(this.bandId, targetWidth)
     }
     async getLogo(): Promise<Image> {
         const url = `${Bestdoriurl}/assets/jp/band/logo/${formatNumber(this.bandId, 3)}_rip/logoL.png`
@@ -73,36 +73,20 @@ export class Band {
 }
 
 
-let bandIconCache: { [bandId: number]: Image } = {}
+let aveMujicaIcon: Image | undefined
 
-export async function getBandIcon(bandId: number): Promise<Image> {
-    if (bandIconCache[bandId]) {
-        return bandIconCache[bandId]
-    }
+export async function getBandIcon(bandId: number, targetWidth = 100): Promise<Image> {
     if (bandId === AVE_MUJICA_BAND_ID) {
+        if (aveMujicaIcon) return aveMujicaIcon
         const image = await loadImageFromPath(AVE_MUJICA_ICON_PATH)
         if (image !== (await assetErrorImage)) {
-            bandIconCache[bandId] = image
+            aveMujicaIcon = image
             logger('getBandIcon', 'Load Built-in Ave Mujica Icon Successful.')
         }
         return image
     }
     const svgUrl = `${Bestdoriurl}/res/icon/band_${bandId}.svg`
-    let cacheable = true
-    const iconPngBuffer = await loadOrCreateDiskPngBuffer('svg_icon', svgUrl, async () => {
-        const iconSvgBuffer = await downloadFileCache(svgUrl)
-        cacheable = !iconSvgBuffer.equals(assetErrorImageBuffer)
-        const buffer = await convertSvgToPngBuffer(iconSvgBuffer)
-        return { buffer, cacheable }
-    })
-
-    const image = await loadImage(iconPngBuffer)
-    if (cacheable) {
-        bandIconCache[bandId] = image
-        logger('getBandIcon', 'Cache HotSpot Image Successful.')
-    }
-
-    return image
+    return loadSizedSvgImage(svgUrl, targetWidth, () => downloadFileCache(svgUrl))
 }
 
 

@@ -1,16 +1,17 @@
 import { Canvas } from 'skia-canvas'
 
 import { Card } from '@/types/Card';
-import { drawCardIconCached } from '@/components/card';
+import { drawCardIcon } from '@/components/card';
 import { drawDegree } from '@/components/degree';
 import { Server } from '@/types/Server';
 import { Degree } from '@/types/Degree';
-import { drawText, drawTextMeasureText, drawTextToCtx, wrapText } from '@/image/text';
+import { drawTextMeasureText, drawTextToCtx, setFontStyle, wrapText } from '@/image/text';
 import { loadImageScoped } from '@/image/renderScope';
 import { drawCrispImage } from '@/image/resample';
 import { downloadFileCache } from '@/api/downloadFileCache';
 import { Bestdoriurl } from "@/config"
 import type { CutoffEventTop } from '@/types/CutoffEventTop';
+import { GUIDE_THEME } from '@/image/theme';
 
 interface User {
     uid: number | string,
@@ -44,6 +45,7 @@ export async function drawPlayerRankingInList(
     options?: RankingRowOptions,
 ): Promise<Canvas> {
     if (user.ranking == undefined) return;
+    const scale = options?.scale ?? 1;
 
     async function loadAsset<T>(draw: () => Promise<T>): Promise<T | undefined> {
         try {
@@ -60,75 +62,76 @@ export async function drawPlayerRankingInList(
     const headShotImage = user.sid == null ? undefined : loadAsset(async () => {
         const card = new Card(user.sid);
         if (options && !card.isExist) return undefined;
-        return drawCardIconCached({
+        return drawCardIcon({
             card,
             trainingStatus: options ? Boolean(user.strained) : user.strained != 0,
             cardIdVisible: false,
             skillTypeVisible: false,
             cardTypeVisible: false,
             server: options ? server : undefined,
-        });
+        }, Math.max(1, Math.round(90 * scale)));
     });
     const degreeImages = user.degrees.map(id => loadAsset(async () => {
         const degree = new Degree(id);
         if (options && !degree.isExist) return undefined;
-        return drawDegree(degree, server);
+        return drawDegree(degree, server, undefined, Math.max(1, Math.round(25 * scale)));
     }));
     const [badge, headShot, degrees] = await Promise.all([badgeImage, headShotImage, Promise.all(degreeImages)]);
 
     const detailsWidth = options ? 210 : 150;
     const profileWidth = options ? Math.max(1, Math.min(450, w - 210 - detailsWidth - 25)) : 450;
-    const scale = options?.scale ?? 1;
     const introduction = options?.signature ?? removeBraces(user.introduction);
-    const introWrapped = introduction && scale === 1 && !options
-        ? wrapText({ text: introduction, textSize: 20, maxWidth: profileWidth, font: 'old' })
-        : undefined;
-    const introductionImage = introduction && !introWrapped
-        ? drawText({ text: introduction, textSize: 20 * scale, maxWidth: profileWidth * scale })
-        : undefined;
-    const rowHeight = options && introductionImage ? Math.max(h * scale, 83 * scale + introductionImage.height) : h * scale;
+    const introductionSize = 20 * scale;
+    const introductionLineHeight = introductionSize * 4 / 3;
+    const introductionOptions = {
+        text: introduction,
+        textSize: introductionSize,
+        lineHeight: introductionLineHeight,
+        maxWidth: profileWidth * scale,
+        font: 'old' as const,
+    };
+    const introductionHeight = options && introduction
+        ? Math.max(1, wrapText(introductionOptions).numberOfLines) * introductionLineHeight
+        : 0;
+    const rowHeight = introductionHeight > 0 ? Math.max(h * scale, 83 * scale + introductionHeight) : h * scale;
     const canvas = new Canvas(Math.round(w * scale), Math.ceil(rowHeight));
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = backgroundColor;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    if (scale !== 1) ctx.scale(scale, scale);
-
     function drawLabel(text: string, x: number, y: number, textSize: number, maxWidth: number, rightAlign = false) {
-        if (scale === 1 && !options) {
-            const wrapped = wrapText({ text, textSize, maxWidth, font: 'old' });
-            const width =
-                wrapped.numberOfLines === 0
-                    ? 1
-                    : wrapped.numberOfLines === 1
-                    ? Math.max(1, drawTextMeasureText(wrapped.wrappedText[0], textSize, 'old'))
-                    : Math.max(1, maxWidth);
-            const left = rightAlign ? x - width : x;
-            drawTextToCtx(ctx, left, y, { text, textSize, maxWidth, font: 'old' });
+        const pixelSize = textSize * scale;
+        const pixelWidth = maxWidth * scale;
+        if (options) {
+            ctx.save();
+            ctx.fillStyle = GUIDE_THEME.text;
+            ctx.textBaseline = 'alphabetic';
+            ctx.textAlign = rightAlign ? 'right' : 'left';
+            setFontStyle(ctx, pixelSize, 'old');
+            ctx.fillText(text, x * scale, y * scale + pixelSize, pixelWidth);
+            ctx.restore();
             return;
         }
-        const maxPixelWidth = maxWidth * scale;
-        const image = drawText({ text, textSize: textSize * scale, maxWidth: maxPixelWidth, forceSingleLine: Boolean(options) });
-        const pixelWidth = options ? Math.min(maxPixelWidth, image.width) : image.width;
-        const width = pixelWidth / scale;
-        const left = rightAlign ? x - width : x;
-        if (scale === 1 && pixelWidth === image.width) ctx.drawImage(image, left, y);
-        else ctx.drawImage(image, left, y, width, image.height / scale);
+        const textOptions = { text, textSize: pixelSize, maxWidth: pixelWidth, font: 'old' as const };
+        const wrapped = wrapText(textOptions);
+        const naturalWidth = wrapped.numberOfLines === 0
+            ? 1
+            : wrapped.numberOfLines === 1
+                ? Math.max(1, drawTextMeasureText(wrapped.wrappedText[0], pixelSize, 'old'))
+                : Math.max(1, pixelWidth);
+        const left = rightAlign ? x * scale - naturalWidth : x * scale;
+        drawTextToCtx(ctx, left, y * scale, textOptions);
     }
 
-    if (badge) drawCrispImage(ctx, badge, 12, 45, 45, 21, { scale });
+    if (badge) drawCrispImage(ctx, badge, Math.round(12 * scale), Math.round(45 * scale),
+        Math.round(45 * scale), Math.round(21 * scale));
     else drawLabel(`#${user.ranking}`, 12, 45, 21, options ? 68 : 100);
-    if (headShot) drawCrispImage(ctx, headShot, 85, 10, 90, 90, { scale });
+    if (headShot) ctx.drawImage(headShot, Math.round(85 * scale), Math.round(10 * scale));
     const name = removeBraces(user.name);
     if (name) drawLabel(name, 210, 10, 23, profileWidth);
     degrees.filter(Boolean).forEach((degree, i) => {
-        drawCrispImage(ctx, degree, Math.round(210 + (degree.width / 2 + 10) * i), 46, Math.round(degree.width / 2), Math.round(degree.height / 2), { scale });
+        ctx.drawImage(degree, Math.round((210 + 125 * i) * scale), Math.round(46 * scale));
     });
-    if (introWrapped) {
-        drawTextToCtx(ctx, 210, 75, { text: introduction, textSize: 20, maxWidth: profileWidth, font: 'old' });
-    } else if (introductionImage) {
-        if (scale === 1) ctx.drawImage(introductionImage, 210, 75);
-        else ctx.drawImage(introductionImage, 210, 75, introductionImage.width / scale, introductionImage.height / scale);
-    }
+    if (introduction) drawTextToCtx(ctx, 210 * scale, 75 * scale, introductionOptions);
 
     if (user.rank != null) drawLabel(`等级 ${user.rank}`, w - 10, 10, 23, detailsWidth, true);
     if (!options?.hideUserId) drawLabel(`#${user.uid}`, w - 10, 45, 20, detailsWidth, true);

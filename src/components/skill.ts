@@ -4,30 +4,36 @@ import { assetsRootPath } from '@/config'
 import { drawTextWithImages } from '@/image/text'
 import * as path from 'path'
 import { loadImageFromPath } from '@/image/utils';
+import { LRUCacheAny } from '@/LRUCache';
 
 
-var skillIcon: { [skillType: string]: Image } = {}
-const skillIconCanvasCache = new Map<number, Canvas>()
-async function loadImageOnce() {
-    skillIcon.life = await loadImageFromPath(path.join(assetsRootPath, '/Skill/life.png'));
-    skillIcon.judge = await loadImageFromPath(path.join(assetsRootPath, '/Skill/judge.png'));
-    skillIcon.damage = await loadImageFromPath(path.join(assetsRootPath, '/Skill/damage.png'));
-}
-loadImageOnce()
-let textbasePromise: Promise<Image> | null = null;  // 缓存/Card/text.png
-function getTextBase(): Promise<Image> {
-    if (!textbasePromise) {
-        textbasePromise = loadImageFromPath(path.join(assetsRootPath, '/Card/text.png'));
+const skillIconCanvasCache = new LRUCacheAny(256);
+let skillAssets: Promise<{ life: Image; judge: Image; damage: Image; base: Image }> | undefined;
+function getSkillAssets() {
+    if (!skillAssets) {
+        skillAssets = (async () => {
+            const [life, judge, damage, base] = await Promise.all([
+                loadImageFromPath(path.join(assetsRootPath, 'Skill/life.png')),
+                loadImageFromPath(path.join(assetsRootPath, 'Skill/judge.png')),
+                loadImageFromPath(path.join(assetsRootPath, 'Skill/damage.png')),
+                loadImageFromPath(path.join(assetsRootPath, 'Card/text.png')),
+            ]);
+            return { life, judge, damage, base };
+        })().catch(error => {
+            skillAssets = undefined;
+            throw error;
+        });
     }
-    return textbasePromise;
+    return skillAssets;
 }
 //卡牌Icon右下角的技能描述图标
-export async function drawCardIconSkill(skill: Skill): Promise<Canvas> {
-    const cachedCanvas = skillIconCanvasCache.get(skill.skillId)
-    if (cachedCanvas) return cachedCanvas
-    var content: Array<Image | string> = []
-    var EffectTypes = skill.getEffectTypes()
-    var ScoreUpMaxValue = skill.getScoreUpMaxValue()
+export async function drawCardIconSkill(skill: Skill, scale = 1): Promise<Canvas> {
+    const EffectTypes = skill.getEffectTypes();
+    const ScoreUpMaxValue = skill.getScoreUpMaxValue();
+    const cacheKey = `${scale}:${ScoreUpMaxValue}:${EffectTypes.join(',')}`;
+    const cachedCanvas = skillIconCanvasCache.get(cacheKey) as Canvas | null;
+    if (cachedCanvas) return cachedCanvas;
+    const content: Array<Image | string> = [];
     //画数字部分
     if (ScoreUpMaxValue != 0) {
         var skillValue = ScoreUpMaxValue.toString()
@@ -51,31 +57,28 @@ export async function drawCardIconSkill(skill: Skill): Promise<Canvas> {
         content.push(skillValue)
     }
     //图标部分
-    EffectTypes.forEach((EffectType, index) => {
-        if (EffectType == 'judge') {
-            content.push(skillIcon.judge)
+    const assets = await getSkillAssets();
+    for (const effectType of EffectTypes) {
+        if (effectType === 'judge' || effectType === 'life' || effectType === 'damage') {
+            content.push(assets[effectType]);
         }
-        else if (EffectType == 'life') {
-            content.push(skillIcon.life)
-        }
-        else if (EffectType == 'damage') {
-            content.push(skillIcon.damage)
-        }
-    })
-    var stringWithImage = drawTextWithImages({
+    }
+    const stringWithImage = drawTextWithImages({
         content: content,
-        maxWidth: 250,
-        textSize: 27,
-        lineHeight: 30,
-        spacing: 3,
+        maxWidth: 250 * scale,
+        textSize: 27 * scale,
+        lineHeight: 30 * scale,
+        spacing: 3 * scale,
         color: '#ffffff',
         font: 'old'
     })
-    const textbase = await  getTextBase();
-    const canvas = new Canvas(stringWithImage.width + 15, 45)
-    const ctx = canvas.getContext('2d')
-    ctx.drawImage(textbase, stringWithImage.width + 15 - textbase.width, 0)
-    ctx.drawImage(stringWithImage, 5, 0)
-    skillIconCanvasCache.set(skill.skillId, canvas)
-    return canvas
+    const canvas = new Canvas(stringWithImage.width + Math.round(15 * scale), Math.max(1, Math.round(45 * scale)));
+    const ctx = canvas.getContext('2d');
+    const baseWidth = Math.max(1, Math.round(assets.base.width * scale));
+    const baseHeight = Math.max(1, Math.round(assets.base.height * scale));
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(assets.base, canvas.width - baseWidth, 0, baseWidth, baseHeight);
+    ctx.drawImage(stringWithImage, Math.round(5 * scale), 0);
+    skillIconCanvasCache.set(cacheKey, canvas);
+    return canvas;
 }

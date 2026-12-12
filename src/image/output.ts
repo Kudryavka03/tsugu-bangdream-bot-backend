@@ -2,18 +2,20 @@ import { Canvas, Image } from 'skia-canvas';
 import { BackgroundStyle, DEFAULT_BACKGROUND_STYLE, getBackgroundColor, CreateBG, CreateBGEazy, CreateBGPure } from '@/image/BG';
 import { logger } from '@/logger';
 import { drawDecoratedImage, getLogicalHeight } from '@/image/surfaceShadow';
+import { getJpegQuality } from '@/image/jpegQuality';
 var useGpu = false  // 控制是否使用GPU
-/** 预判整图压缩体积接近或超过 5MB 的像素阈值（约 1800 万像素），直接启用 q=0.7 + downsample=true */
+/** 预判整图压缩体积接近或超过 5MB 的像素阈值（约 1800 万像素），强制启用色度降采样 */
 export const ESTIMATED_5MB_PIXEL_THRESHOLD = 18_000_000;
 /** 绘制阶段像素上限，超出时在分配画布前按比例降分辨率绘制，兼顾体积与内存性能 */
 export const MAX_PRE_ENCODE_PIXELS = 42_000_000;
+const DEFAULT_JPEG_DOWNSAMPLE_PIXEL_THRESHOLD = 3_000_000;
 
 interface outputFinalOptions {
     startWithSpace?: boolean;
     imageList: Array<Image | Canvas>;
     useEasyBG?: boolean;
     text?: string;
-    BGimage?: Image | Canvas;
+    BGimage?: Image;
     compress?: boolean;
     highClarity?: boolean;
     maxPixels?: number;
@@ -27,15 +29,11 @@ export function resolveJpegEncodeOptions(
     pixels: number,
     highClarity = false,
 ): { quality: number; downsample: boolean } {
-    if (pixels >= ESTIMATED_5MB_PIXEL_THRESHOLD) {
-        return { quality: 0.7, downsample: true };
-    }
-    if (highClarity) {
-        if (pixels >= 6000000) return { quality: 0.85, downsample: false };
-        return { quality: 0.92, downsample: false };
-    }
-    if (pixels >= 6000000) return { quality: 0.7, downsample: true };
-    return { quality: 0.8, downsample: false };
+    const downsampleThreshold = highClarity ? ESTIMATED_5MB_PIXEL_THRESHOLD : DEFAULT_JPEG_DOWNSAMPLE_PIXEL_THRESHOLD;
+    return {
+        quality: getJpegQuality(pixels),
+        downsample: pixels >= downsampleThreshold,
+    };
 }
 
 //将图片列表从上到下叠在一起输出为一张图片
@@ -136,8 +134,10 @@ export var outputFinalCanv = async function ({ imageList,
         ctx.imageSmoothingQuality = 'high'
     }
     for (var i = 0; i < imageList.length; i++) {
-        drawDecoratedImage(ctx, imageList[i], 0, allH2)
-        allH2 = allH2 + getLogicalHeight(imageList[i])
+        const component = imageList[i]
+        // Replay vector drawing at the protected size without rasterizing the component first.
+        drawDecoratedImage(ctx, component, 0, allH2, preScale < 1)
+        allH2 = allH2 + getLogicalHeight(component)
         allH2 += componentGap
     }
     if (preScale < 1) {

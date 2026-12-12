@@ -545,13 +545,14 @@
 
 | 字段名 | 数据类型 | 默认值 | 说明 |
 |:------:|:-------:|:------:|:----|
-| `number` | number | - | 上传的房间号。 |
+| `number` | number / string | - | 上传的房间号。使用字符串可保留前导零。 |
 | `rawMessage` | string | - | 房间号的备注信息，用于对房间进行说明。 |
 | `platform` | string | - | 用户所在平台。 |
 | `userId` | string | - | 用户的 ID 。 |
 | `userName` | string | - | 用户的名称。 |
 | `time` | number | - | 房间上传的时间。 |
 | `bandoriStationToken` | string? | - | 使用的车站令牌，不传入则使用 Tsugu 的令牌。 |
+| `forwardToBandoriStation` | boolean? | `true` | 传入 `false` 时仅保存 Tsugu 房间记录。 |
 
 #### 响应结构
 
@@ -566,7 +567,7 @@
 
 终结点: `GET /station/queryAllRoom`
 
-> 该 API 没有请求结构。
+可传入查询参数 `includeBandoriStation=false`，仅返回 Tsugu 房间记录。默认包含后端已启用的 BandoriStation 来源。
 
 #### 响应结构
 
@@ -583,7 +584,7 @@
 
 | 字段名 | 数据类型 | 说明 |
 |:------:|:-------:|:-----|
-| `number` | number | 房间号。 |
+| `number` | number / string | 房间号。 |
 | `rawMessage` | string | 上传房间时的附加注释信息。 |
 | `source` | string | 上传房间号的来源。 |
 | `userId` | number | 上传房间号的用户 ID 。 |

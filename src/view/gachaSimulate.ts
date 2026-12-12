@@ -1,13 +1,12 @@
 import { Gacha } from "@/types/Gacha";
 import { Card } from "@/types/Card";
-import { drawCardIconCached } from "@/components/card";
+import { drawCardIcon } from "@/components/card";
 import { drawTitle } from "@/components/title";
 import { Canvas } from 'skia-canvas';
-import { drawTextWithImages, drawText, releaseCanvas } from "@/image/text";
+import { drawTextWithImages, drawTextMeasureText, drawTextToCtx } from "@/image/text";
 import { outputFinalBuffer } from '@/image/output'
-import { getServerByPriority, Server } from "@/types/Server";
+import { getServerByPriority } from "@/types/Server";
 import { drawDatablock } from "@/components/dataBlock";
-import { resizeImage } from "@/components/utils";
 import { drawGachaDatablock } from "@/components/dataBlock/gacha";
 import { logger } from "@/logger";
 import { drawTips } from "@/components/tips";
@@ -109,7 +108,7 @@ export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress
             const cardId = cardIdList[i];
             if (Object.prototype.hasOwnProperty.call(gachaList, cardId)) {
                 const card = new Card(parseInt(cardId));
-                cardPromises.push(drawGachaCard(card, gachaList[cardId]));
+                cardPromises.push(drawGachaCard(card, gachaList[cardId], 115));
             }
         }
 
@@ -133,7 +132,8 @@ export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress
         list: [gachaImage]
     }))
     //下方banner与ok按钮
-    all.push(await drawBannerPromise)
+    const banner = await drawBannerPromise;
+    if (banner) all.push(banner);
     if (heavyLoad) all.push(await drawTips({text:'[优先级降级] 模拟数量过多，CiRCLE工作人员喘不过气啦！'}))
     var buffer = await outputFinalBuffer({
         imageList: all,
@@ -145,41 +145,40 @@ export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress
 }
 
 //画抽卡模拟的卡牌
-async function drawGachaCard(card: Card, numberOfCard: number = 1) {
-
-    const cardIconWithId = await drawCardIconCached({
+async function drawGachaCard(card: Card, numberOfCard = 1, size = 230): Promise<Canvas> {
+    const scale = size / 230;
+    const cardWidth = Math.round(180 * scale);
+    const cardIconWithId = await drawCardIcon({
         card: card,
         trainingStatus: false,
         cardTypeVisible: false,
         cardIdVisible: true,
-    });
+    }, cardWidth);
+    const canvas = new Canvas(size, size);
+    const ctx = canvas.getContext('2d');
+    const cardX = Math.round(35 * scale);
+    const cardY = Math.round(20 * scale);
     if (numberOfCard > 1) {
-        const canvas = new Canvas(230, 230);
-        const ctx = canvas.getContext('2d');
-        const maxTimes = Math.min(6, numberOfCard - 1);
-        for (let i = 1; i <= maxTimes; i++) {
-            const dx = 35 - ((maxTimes - i + 1) * 4);
-            const dy = 20 - ((maxTimes - i + 1) * 4);
-            ctx.drawImage(cardIconWithId, 0, 0, 180, 180, dx, dy, 180, 180);
+        for (let layer = Math.min(6, numberOfCard - 1); layer > 0; layer--) {
+            const offset = Math.round(layer * 4 * scale);
+            ctx.drawImage(cardIconWithId, 0, 0, cardWidth, cardWidth,
+                cardX - offset, cardY - offset, cardWidth, cardWidth);
         }
-        ctx.drawImage(cardIconWithId, 35, 20, 180, 210);
-        const numberText = await drawText({
-            text: `x${numberOfCard}`,
-            textSize: 30,
-            maxWidth: 80,
+    }
+    ctx.drawImage(cardIconWithId, cardX, cardY);
+    if (numberOfCard > 1) {
+        const text = `x${numberOfCard}`;
+        const textSize = 30 * scale;
+        const maxWidth = 80 * scale;
+        const textWidth = Math.min(maxWidth, drawTextMeasureText(text, textSize));
+        drawTextToCtx(ctx, 215 * scale - textWidth, 195 * scale, {
+            text,
+            textSize,
+            maxWidth,
             color: '#A7A7A7',
-        })
-        ctx.drawImage(numberText, 215 - numberText.width, 195);
-
-        return canvas;
+        });
     }
-    else {
-        const canvas = new Canvas(230, 230);
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(cardIconWithId, 35, 20, 180, 210);
-        return canvas;
-    }
-
+    return canvas;
 }
 
 //从该卡池随机抽取一张卡牌,返回卡牌id,第10发保底
@@ -262,11 +261,7 @@ const okButton = drawRoundedRectWithText({
 
 //画下方的卡池Banner与抽卡按钮
 async function drawGachaBanner(gacha: Gacha) {
-
-    const gachaBannerImage = resizeImage({
-        image: await drawGachaDatablock(gacha),
-        widthMax: maxWidth / 2
-    })
+    const gachaBannerImage = await drawGachaDatablock(gacha, undefined, undefined, maxWidth / 2);
     const canvas = new Canvas(maxWidth + 200, gachaBannerImage.height);
     const ctx = canvas.getContext('2d');
     //ctx.drawImage(okButton, 1010, 0)

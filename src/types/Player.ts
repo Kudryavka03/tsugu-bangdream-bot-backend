@@ -1,5 +1,6 @@
-import { callAPIAndCacheResponse } from '@/api/getApi';
-import { Bestdoriurl } from '@/config';
+import { callAPIAndCacheResponse, existLocalCache } from '@/api/getApi';
+import { Bestdoriurl, HHWX_Url } from '@/config';
+import { logger } from '@/logger';
 import { Server } from '@/types/Server'
 import { Card, addStat, Stat } from '@/types/Card'
 import { AreaItem } from '@/types/AreaItem';
@@ -14,6 +15,32 @@ import { recordReferenceCharacterBonuses } from '@/types/CharacterBonusReference
 - mode=2 放入队列等待新鲜数据，如果耗时过长就返回缓存数据
 - mode=3 放入队列持续等待新鲜数据
 */
+
+export function buildHhwxPlayerUrl(server: Server, playerId: number): string {
+    return `${HHWX_Url}/api/bandori/player/${Server[server]}/${playerId}`;
+}
+
+export function normalizePlayerApiResponse(playerData: any): { cache: boolean; time: number; profile: any } | null {
+    if (playerData?.result && playerData?.data?.profile != null) {
+        return {
+            cache: Boolean(playerData.data.cache),
+            time: Number(playerData.data.time) || 0,
+            profile: playerData.data.profile,
+        };
+    }
+    if (playerData?.success === true && playerData?.data?.profile != null) {
+        const rawTime = playerData.data.fetchedAt;
+        const parsedTime = typeof rawTime === 'string'
+            ? Date.parse(rawTime)
+            : Number(playerData.data.time ?? rawTime);
+        return {
+            cache: false,
+            time: Number.isFinite(parsedTime) ? parsedTime : Date.now(),
+            profile: playerData.data.profile,
+        };
+    }
+    return null;
+}
 
 export class Player {
     playerId: number;
@@ -191,25 +218,51 @@ export class Player {
         }
         //var cacheTime = useCache ? 1 / 0 : 0;
         var cacheTime = useCache ? 3600 : 0;    //如果使用缓存的化，缓存一小时
-        var dataSrc = `${Bestdoriurl}/api/player/${Server[this.server]}/${this.playerId}?mode=${mode}`
-        try {
-            var playerData = await callAPIAndCacheResponse(dataSrc, cacheTime, 1,forceUseLocalCache,RtLevel);
+        const hhwxSrc = buildHhwxPlayerUrl(this.server, this.playerId);
+        const bestdoriSrc = `${Bestdoriurl}/api/player/${Server[this.server]}/${this.playerId}?mode=${mode}`;
+        const candidates: string[] = [];
+
+        if (forceUseLocalCache) {
+            if (await existLocalCache(hhwxSrc)) candidates.push(hhwxSrc);
+            if (await existLocalCache(bestdoriSrc)) candidates.push(bestdoriSrc);
+            if (candidates.length === 0) {
+                if (mode !== 0) candidates.push(hhwxSrc);
+                candidates.push(bestdoriSrc);
+            }
+        } else {
+            if (mode !== 0) candidates.push(hhwxSrc);
+            candidates.push(bestdoriSrc);
         }
-        catch {
-            this.isExist = false;
-            this.initError = true;
-            return
+
+        let normalized: { cache: boolean; time: number; profile: any } | null = null;
+        for (let i = 0; i < candidates.length; i++) {
+            const dataSrc = candidates[i];
+            const hasFallback = i < candidates.length - 1;
+            try {
+                const playerData = await callAPIAndCacheResponse(dataSrc, cacheTime, 1, forceUseLocalCache, RtLevel);
+                normalized = normalizePlayerApiResponse(playerData);
+                if (normalized) {
+                    break;
+                }
+                if (hasFallback) {
+                    logger('Player', `Player data source returned empty/invalid payload (${dataSrc}), falling back`);
+                }
+            } catch (err: any) {
+                if (hasFallback) {
+                    logger('Player', `Player data source failed (${dataSrc}): ${err?.message || err}, falling back`);
+                }
+            }
         }
-        if (!playerData["result"] || playerData['data']['profile'] == null) {
+        if (!normalized) {
             this.isExist = false;
             this.initError = true;
             return
         }
         this.isExist = true;
         this.initError = false;
-        this.cache = playerData['data']['cache'];
-        this.time = playerData['data']['time'];
-        this.profile = playerData['data']['profile'];
+        this.cache = normalized.cache;
+        this.time = normalized.time;
+        this.profile = normalized.profile;
         //卡牌列表
         this.profile.cardList = []
         for (let i = 0; i < this.profile.mainDeckUserSituations.entries.length; i++) {

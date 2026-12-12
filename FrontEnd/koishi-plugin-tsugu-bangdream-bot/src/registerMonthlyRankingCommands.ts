@@ -20,6 +20,7 @@ export function registerMonthlyRankingCommands(
     config,
     observeUserTsugu: (session: any) => Promise<any>,
     commandConfig,
+    registerCommand: Context['command'] = ctx.command.bind(ctx),
 ) {
     const cmdConfig = commandConfig;
     const monthlyTierHelp = '支持服务器: jp / en / tw / cn\n可用档线: 1, 10, 20, 30, 40, 50, 100, 200, 300, 500, 1000, 2000, 3000, 4000';
@@ -264,7 +265,7 @@ export function registerMonthlyRankingCommands(
         });
     */
 
-    ctx.command("mycx <tier:integer> [monthlyRankingId:string] [serverName:string]", "查询指定档位的月榜预测线", cmdConfig)
+    registerCommand("mycx <tier:integer> [monthlyRankingId:string] [serverName:string]", "查询指定档位的月榜预测线", cmdConfig)
         .usage(`查询指定档位的月榜预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有月榜ID或月份的话, 活动为当前月榜\n支持传入月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
         .example('mycx 1000 :返回默认服务器当前月榜1000档位的档线与预测线')
         .example('mycx 100 2026.9 jp :返回日服2026年9月月榜100档位的档线与预测线')
@@ -286,7 +287,7 @@ export function registerMonthlyRankingCommands(
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command("mycx10 [monthlyRankingId:string] [serverName:string]", "查询月榜T10", cmdConfig)
+    registerCommand("mycx10 [monthlyRankingId:string] [serverName:string]", "查询月榜T10", cmdConfig)
         .alias('月榜T10')
         .alias('月榜前十')
         .usage('查询月榜T10。支持传入月榜ID或月份（如 2026.9、2026.09、2609、202609），不填则查询当前月榜。')
@@ -304,7 +305,7 @@ export function registerMonthlyRankingCommands(
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command("mycxall [monthlyRankingId:string] [serverName:string]", "查询所有档位的月榜预测线", cmdConfig)
+    registerCommand("mycxall [monthlyRankingId:string] [serverName:string]", "查询所有档位的月榜预测线", cmdConfig)
         .usage(`查询所有月榜档位的预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有月榜ID或月份的话, 活动为当前月榜\n支持传入月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
         .example('mycxall 2026.9 :返回默认服务器2026年9月所有月榜档线')
         .example('mycxall 2026.9 jp :返回日服2026年9月所有月榜档线')
@@ -318,7 +319,7 @@ export function registerMonthlyRankingCommands(
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command("mlsycx <tier:integer> [monthlyRankingId:string] [serverName:string]", "查询月榜历史档线对比", cmdConfig)
+    registerCommand("mlsycx <tier:integer> [monthlyRankingId:string] [serverName:string]", "查询月榜历史档线对比", cmdConfig)
         .usage(`查询指定档位的预测线, 与最近的月榜档线数据对比\n支持传入月榜ID或月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
         .example('mlsycx 1000 2026.9 :返回2026年9月及近期1000档位月榜对比')
         .example('mlsycx 100 2026.9 jp :返回日服2026年9月及近期100档位月榜对比')

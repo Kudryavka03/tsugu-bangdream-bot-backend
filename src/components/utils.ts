@@ -46,11 +46,11 @@ export function stackImageHorizontal(list: Array<Image | Canvas>) {
 }
 
 interface resizeImageOptions {
-    image: Image | Canvas,
+    image: Image,
     heightMax?: number,
     widthMax?: number
 }
-//输入canvas或Image，高度，宽度，返回等比例缩放到限制高度的canvas
+// 按比例把原始素材绘制到指定尺寸。
 export function resizeImage({
     image,
     heightMax,
@@ -71,7 +71,6 @@ export function resizeImage({
     var canvas = new Canvas(targetW, targetH)
     var ctx = canvas.getContext('2d')
     drawCrispImage(ctx, image, 0, 0, targetW, targetH)
-    inheritSurfaceDecorations(canvas, image, 0, 0, targetW / image.width, targetH / image.height)
     return canvas
 }
 

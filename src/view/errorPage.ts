@@ -3,6 +3,7 @@ import * as path from 'path';
 import { Canvas, CanvasRenderingContext2D, FontLibrary, Image, Path2D, loadImage } from 'skia-canvas';
 import { assetsRootPath } from '@/config';
 import { wrapText } from '@/image/text';
+import { getJpegQuality } from '@/image/jpegQuality';
 
 export const ERROR_CHARACTERS = [
     'kasumi',
@@ -546,7 +547,8 @@ export async function drawErrorPage(options: ErrorPageOptions): Promise<Buffer> 
         if (options.compress === false) {
             return await canvas.toBuffer('png');
         }
-        return await canvas.toBuffer('jpeg', { quality: 0.85, downsample: false });
+        const quality = getJpegQuality(canvas.width * canvas.height);
+        return await canvas.toBuffer('jpeg', { quality, downsample: false });
     } finally {
         canvas.width = 1;
     }

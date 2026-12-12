@@ -63,7 +63,7 @@ export async function drawResult(data: buildResult, eventId: number, useEasyBG: 
                 text: '全部颜色',
                 maxWidth: width
             }) : resizeImage({
-                image: await (new Attribute(attribute)).getIcon(),
+                image: await (new Attribute(attribute)).getIcon(40),
                 heightMax: 40
             })],
             lineSpacing: 40,

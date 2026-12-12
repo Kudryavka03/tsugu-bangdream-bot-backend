@@ -1,9 +1,10 @@
 import { drawDatablock } from '@/components/dataBlock';
 import { drawEventDatablock } from '@/components/dataBlock/event';
-import { drawList, drawListMerge, line } from '@/components/list';
+import { drawList, drawListMerge } from '@/components/list';
 import { drawPlayerRankingInList } from '@/components/list/playerRanking';
 import { drawTitle } from '@/components/title';
-import { resizeImage } from '@/components/utils';
+import { drawDottedLine } from '@/image/dottedLine';
+import { GUIDE_THEME } from '@/image/theme';
 import type { EventSettlementRecord } from '@/eventSettlement/store';
 import { outputFinalBuffer } from '@/image/output';
 import { logger } from '@/logger';
@@ -12,7 +13,19 @@ import { Server } from '@/types/Server';
 
 const PAGE_SIZE = 24;
 const RANKING_WIDTH = 860;
-const rankingSeparator = resizeImage({ image: line, widthMax: RANKING_WIDTH });
+const rankingScale = RANKING_WIDTH / 800;
+const rankingSeparator = drawDottedLine({
+    width: RANKING_WIDTH,
+    height: Math.round(30 * rankingScale),
+    startX: 5 * rankingScale,
+    startY: 15 * rankingScale,
+    endX: RANKING_WIDTH - 5 * rankingScale,
+    endY: 15 * rankingScale,
+    radius: 2 * rankingScale,
+    gap: 10 * rankingScale,
+    lineWidth: 2 * rankingScale,
+    color: GUIDE_THEME.divider,
+});
 
 export async function drawEventSettlement(
     event: Event, records: readonly EventSettlementRecord[], groupTitle: string, compress?: boolean,
@@ -38,7 +51,7 @@ export async function drawEventSettlement(
             };
             return drawPlayerRankingInList(player, 'transparent', Server.cn, undefined, undefined, undefined, {
                 signature: record.signature,
-                scale: RANKING_WIDTH / 800,
+                scale: rankingScale,
                 hideUserId: record.profile?.publishUserId !== true,
             });
         }));

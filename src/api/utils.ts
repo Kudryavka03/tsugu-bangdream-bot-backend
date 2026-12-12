@@ -19,21 +19,24 @@ export function resolveCachePath(url: string): ResolvedCachePath {
 
     const urlObj = new URL(url);
     let pathname = urlObj.pathname;
-    let fileName = path.basename(pathname);
+    let fileName = path.win32.basename(pathname);
 
     if (fileName.indexOf('.') !== -1) {
-        pathname = path.dirname(pathname);
+        pathname = path.win32.dirname(pathname);
     }
 
     const queryStringIndex = fileName.indexOf('?');
     if (queryStringIndex !== -1) {
         fileName = fileName.slice(0, queryStringIndex);
     }
-    if (path.extname(fileName) === '') {
+    if (path.win32.extname(fileName) === '') {
         fileName += '.json';
     }
 
-    const cacheDir = path.join(urlObj.host, pathname, urlObj.search).replace(illegalCharsRegex, '_');
+    // Keep the Windows directory layout so existing caches work on every platform.
+    const cacheDir = path.win32.join(urlObj.host, pathname, urlObj.search)
+        .replace(illegalCharsRegex, '_')
+        .replace(/\\/g, path.sep);
     const dir = path.join(root, cacheDir);
     const resolved: ResolvedCachePath = {
         dir,

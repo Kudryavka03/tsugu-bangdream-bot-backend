@@ -1,9 +1,25 @@
 // @ts-nocheck
 import * as config_1 from "../config";
 import * as Player_1 from "./Player";
-import * as querystring_1 from "querystring";
 import * as Server_1 from "./Server";
 import axios from "axios";
+import type { BandoriStationRoom } from "../api/bandoriStation";
+import { requestWithTiming } from "../api/requestWithTiming";
+
+const roomLifetimeMs = 150_000;
+const stationEchoWindowMs = 10_000;
+const stationName = 'BandoriStation';
+
+interface RoomOptions {
+    number: number | string;
+    rawMessage: string;
+    source: string;
+    userId: string | number;
+    time: number;
+    avatarUrl?: string;
+    userName?: string;
+}
+
 //栈函数
 class Stack {
     constructor(maxLength) {
@@ -30,7 +46,16 @@ class Stack {
     }
 }
 export class Room {
-    constructor({ number, rawMessage, source, userId, time, avatarUrl, userName }) {
+    number: number | string;
+    rawMessage: string;
+    source: string;
+    userId: string | number;
+    time: number;
+    avatarUrl?: string;
+    userName?: string;
+    player?: BandoriStationRoom['player'];
+
+    constructor({ number, rawMessage, source, userId, time, avatarUrl, userName }: RoomOptions) {
         this.number = number;
         this.rawMessage = rawMessage;
         this.source = source;
@@ -39,117 +64,167 @@ export class Room {
         this.avatarUrl = avatarUrl;
         this.userName = userName;
     }
-    setPlayer(player) {
+    setPlayer(player: BandoriStationRoom['player']) {
         this.player = {
             playerId: player.playerId,
             server: player.server
         };
     }
 }
+
+function roomKey(number: Room['number']) {
+    return String(number);
+}
+
+function roomDescription(room: Room) {
+    const message = room.rawMessage.trim();
+    const number = roomKey(room.number);
+    const description = message.startsWith(number) && !/^[0-9]/.test(message.slice(number.length))
+        ? message.slice(number.length)
+        : message;
+    return description.trim().replace(/\s+/g, ' ');
+}
+
+export class StationRoomCache {
+    private readonly rooms = new Map<string, Room>();
+
+    add(rooms: readonly BandoriStationRoom[]) {
+        const now = Date.now();
+        this.removeExpired(now);
+        for (const entry of rooms) {
+            const time = entry.time ?? now;
+            if (!Number.isFinite(time) || now - time > roomLifetimeMs) continue;
+            const key = roomKey(entry.number);
+            const previous = this.rooms.get(key);
+            if (previous && previous.time > time) continue;
+            const userId = String(entry.userId ?? '').trim();
+            const sameAuthor = userId && previous?.userId === userId ? previous : undefined;
+
+            const description = entry.description.trim();
+            const rawMessage = description === entry.number || description.startsWith(`${entry.number} `)
+                ? description
+                : [entry.number, description].filter(Boolean).join(' ');
+            const room = new Room({
+                number: entry.number,
+                rawMessage,
+                time,
+                source: entry.source || sameAuthor?.source || stationName,
+                userId,
+                userName: entry.userName || sameAuthor?.userName || '',
+                avatarUrl: entry.avatarUrl || sameAuthor?.avatarUrl,
+            });
+            room.player = entry.player ?? sameAuthor?.player;
+            this.rooms.set(key, room);
+        }
+    }
+
+    list(): Room[] {
+        this.removeExpired(Date.now());
+        return [...this.rooms.values()].sort((a, b) => b.time - a.time);
+    }
+
+    private removeExpired(now: number) {
+        for (const [key, room] of this.rooms) {
+            if (now - room.time > roomLifetimeMs) this.rooms.delete(key);
+        }
+    }
+}
+
+export function mergeStationRooms(rooms: readonly Room[], stationRooms: readonly Room[]): Room[] {
+    const now = Date.now();
+    const localRooms = new Map<string, Room>();
+    for (const room of rooms) {
+        if (now - room.time > roomLifetimeMs) continue;
+        const key = roomKey(room.number);
+        const existing = localRooms.get(key);
+        if (!existing || existing.time < room.time) localRooms.set(key, room);
+    }
+    const merged = new Map(localRooms);
+    for (const stationRoom of stationRooms) {
+        if (now - stationRoom.time > roomLifetimeMs) continue;
+        const key = roomKey(stationRoom.number);
+        const existing = merged.get(key);
+        if (existing && existing.time >= stationRoom.time) continue;
+
+        const local = localRooms.get(key);
+        // BandoriStation can echo a local post under the shared forwarding account.
+        if (local && stationRoom.time - local.time <= stationEchoWindowMs
+            && roomDescription(local) === roomDescription(stationRoom)) continue;
+        merged.set(key, stationRoom);
+    }
+    return [...merged.values()].sort((a, b) => b.time - a.time);
+}
+
 //房间栈
 const roomStack = new Stack(100);
-//获取所有房间
-export async function queryAllRoom() {
-    //获取房间号列表
-    const roomList = roomStack.stack;
-    //如果本地已经有房间号列表，就不再从BandoriStation获取
-    const localNumberList = roomList.map((room) => {
-        return room.number;
-    });
-    try {
-        const roomListBandoriStation = await queryRoomNumberFromBandoriStation()
-        for (let i = 0; i < roomListBandoriStation.length; i++) {
-            const room = roomListBandoriStation[i];
-            if (!localNumberList.includes(room.number)) {   // 如果本地不存在房间列表
-                roomList.push(room)             // 如果待添加的车牌在栈中存在有车牌，并且两个车牌之间间隔大于150s，那么这辆车无法被显示在车牌列表中
-            }
-            else{   // 如果存在，则在栈中原有车牌的基础上，更新信息，确保为最新的车牌且source不变，这样不会被因为大于150s而清除掉
-                const time = roomListBandoriStation[i].time
-                const rawMsg = roomListBandoriStation[i].rawMessage
-                for(var index in roomList ){
-                    if(roomList[index].number == room.number && roomList[index].time < time){
-                        roomList[index].time = time
-                        roomList[index].rawMessage = rawMsg
-                        break
-                    }
-                }
-            }
-        }
-    }
-    catch (e) {
-        console.log(e)
-    }
-    //按时间排序
-    roomList.sort((a, b) => {
-        return b.time - a.time;
-    });
-    //清除所有150秒以前的车牌
-    const now = Date.now();
-    const numberSet = new Set();
-	const finalRoomList = [];	
-    for (let i = 0; i < roomList.length; i++) {
-        const room = roomList[i];
-        if (now - room.time > 1000 * 150) {
-            roomList.splice(i, 1);
-            i--;
-        }
-    }
-    //去重，每个房间号只保留最新的一条
-    const numberList = []; //用于去重
-    for (const room of roomList) {
-    // 超过 150 秒直接跳过
-		if (now - room.time > 150 * 1000) continue;
+const legacyStationRooms = new Map<string, Room>();
 
-		// 每个房间号只保留最新
-		if (!numberSet.has(room.number)) {
-			numberSet.add(room.number);
-			finalRoomList.push(room);
-		}
-	}
-    return finalRoomList;
+//获取所有房间
+export async function queryAllRoom(includeBandoriStation = true): Promise<Room[]> {
+    if (!includeBandoriStation) return mergeStationRooms(roomStack.stack, []);
+
+    try {
+        for (const room of await queryRoomNumberFromBandoriStation()) {
+            const key = roomKey(room.number);
+            const previous = legacyStationRooms.get(key);
+            if (!previous || previous.time < room.time) {
+                legacyStationRooms.set(key, room);
+            }
+        }
+    } catch (error) {
+        console.log(error);
+    }
+
+    const cutoff = Date.now() - roomLifetimeMs;
+    for (const [key, room] of legacyStationRooms) {
+        if (room.time < cutoff) legacyStationRooms.delete(key);
+    }
+    return mergeStationRooms(roomStack.stack, [...legacyStationRooms.values()]);
 }
 //从BandoriStation获取房间号
-export async function queryRoomNumberFromBandoriStation() {
-    console.log(`queryRoomNumberFromBandoriStation`);
-    const Data = await axios.post(config_1.BandoriStationurl, { function: 'query_room_number' });
-    const response = Data.data?.response;
-    const roomList = [];
-    for (let i = 0; i < response.length; i++) {
-        const roomData = response[i];
-        let source = decodeUrl(roomData['source_info']['name']);
+export async function queryRoomNumberFromBandoriStation(timeout?: number): Promise<Room[]> {
+    const url = config_1.BandoriStationurl;
+    const { data } = await requestWithTiming('POST', url, () => axios.post(url, { function: 'query_room_number' }, { timeout }));
+    if (data?.status === 'failure' || !Array.isArray(data?.response)) {
+        throw new Error('BandoriStation 返回的车牌列表无效');
+    }
+
+    const roomList: Room[] = [];
+    for (const roomData of data.response) {
+        const number = String(roomData?.number ?? '');
+        const time = Number(roomData?.time);
+        if (!/^\d{5,6}$/.test(number) || !Number.isFinite(time) || time <= 0) continue;
+
+        const user = roomData.user_info;
+        const avatar = typeof user?.avatar === 'string' ? user.avatar : '';
         const room = new Room({
-            number: Number(roomData['number']),
-            rawMessage: decodeUrl(roomData['raw_message']),
-            source: source,
-            userName: decodeUrl(roomData['user_info']['username']),
-            userId: roomData['user_info']['user_id'],
-            time: roomData['time'],
-            avatarUrl: roomData['user_info']['avatar'] == '' ? undefined : `https://asset.bandoristation.com/images/user-avatar/${roomData['user_info']['avatar']}`
+            number,
+            rawMessage: decodeUrl(roomData.raw_message),
+            source: decodeUrl(roomData.source_info?.name) || stationName,
+            userName: decodeUrl(user?.username),
+            userId: user?.user_id ?? '',
+            time,
+            avatarUrl: avatar ? `https://asset.bandoristation.com/images/user-avatar/${encodeURIComponent(avatar)}` : undefined,
         });
-        if (roomData['user_info']?.['bandori_player_brief_info']?.['user_id'] != undefined) {	// 不获取PlayerData
-            const player = new Player_1.Player(roomData['user_info']['bandori_player_brief_info']['user_id'], (0, Server_1.getServerByName)(roomData['user_info']['bandori_player_brief_info']['server']));
-            //await player.initFull();
+        const playerInfo = user?.bandori_player_brief_info;
+        if (playerInfo?.user_id != null) {
+            const player = new Player_1.Player(playerInfo.user_id, Server_1.getServerByName(playerInfo.server));
             room.setPlayer(player);
         }
         roomList.push(room);
     }
     return roomList;
 }
-function decodeUrl(text) {
-    if (text == undefined) {
-        return ''
+function decodeUrl(text: unknown): string {
+    if (typeof text !== 'string') return '';
+    try {
+        return decodeURIComponent(text);
+    } catch {
+        return text;
     }
-    let testStr = text.replace(/\%u/g, "%u")
-    try{
-        return decodeURIComponent(testStr)   // 当车包含诸如150%之类的字符是会导致decodeURIComponent失败。
-    }
-    catch{
-        return testStr                       // 回退
-    }
-    //return (0, querystring_1.unescape)(text.replace(/\%u/g, "%u"));   // 不用这个
 }
 //提交房间号
-export async function submitRoomNumber({ number, rawMessage, source, userId, time, userName, bandoriStationToken, avatarUrl }, userpPlayerInList) {
+export async function submitRoomNumber({ number, rawMessage, source, userId, time, userName, bandoriStationToken, avatarUrl }: RoomOptions & { bandoriStationToken?: string }, userpPlayerInList?: BandoriStationRoom['player'], forwardToBandoriStation = true) {
     if (source == 'onebot' || source == 'red' || source == 'chronocat') {
         source = 'qq';
     }
@@ -176,7 +251,7 @@ export async function submitRoomNumber({ number, rawMessage, source, userId, tim
         */
     }
     roomStack.push(room);
-    if (source == 'qq') {
+    if (forwardToBandoriStation && source == 'qq') {
         if (bandoriStationToken == '' || bandoriStationToken == undefined) {
             bandoriStationToken = 'ZtV4EX2K9Onb';
         }
@@ -191,7 +266,7 @@ export async function submitRoomNumber({ number, rawMessage, source, userId, tim
             token: bandoriStationToken
         };
         try {
-            await axios.post(url, data);
+            await requestWithTiming('POST', url, () => axios.post(url, data));
             
         }
         catch (e) {
