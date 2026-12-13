@@ -1,5 +1,6 @@
 import { Canvas, Image } from 'skia-canvas';
 import { drawRoundedRectWithText } from '@/image/drawRect';
+import { drawChild } from '@/image/resample';
 import { drawDailyIncrementText, drawText, drawTextWithImages, releaseCanvas, setFontStyleArgs } from '@/image/text';
 import { drawDottedLine } from '@/image/dottedLine'
 import { Server, getServerByPriority, getIcon } from '@/types/Server'
@@ -95,7 +96,7 @@ export function drawListTextWithImages({
                 x += ctx.measureText(element).width
             }
             else {
-                ctx.drawImage(element, x, y)
+                drawChild(ctx, element, x, y)
                 x += element.width
             }
             x += spacing
@@ -107,9 +108,9 @@ export function drawListTextWithImages({
     var ymax = textImage.height + keyImage.height + 10;
     const canvas = new Canvas(maxWidth, ymax);
     const ctx = canvas.getContext('2d');
-    ctx.drawImage(keyImage, 0, 0);
+    drawChild(ctx, keyImage, 0, 0);
     if(textImage.height != 0){
-        ctx.drawImage(textImage, 0, keyImage.height + 10);
+        drawChild(ctx, textImage, 0, keyImage.height + 10);
     }
     return canvas;
 }
@@ -144,9 +145,9 @@ function composeListRow({
     const ymax = textImage.height + keyImage.height + 10;
     const canvas = new Canvas(maxWidth, ymax);
     const ctx = canvas.getContext('2d');
-    ctx.drawImage(keyImage, 0, 0);
+    drawChild(ctx, keyImage, 0, 0);
     if (textImage.height != 0) {
-        ctx.drawImage(textImage, leftPadding, keyImage.height + 10);
+        drawChild(ctx, textImage, leftPadding, keyImage.height + 10);
     }
     return canvas;
 }
@@ -260,7 +261,7 @@ export async function drawTipsInList({
     ctx.fillStyle = GUIDE_THEME.primarySoft
     roundedRectPath(ctx, 0, 10, 4, textImage.height, 2)
     ctx.fill();
-    ctx.drawImage(textImage, 20, 10);
+    drawChild(ctx, textImage, 20, 10);
 
 
     return canvas;
@@ -369,12 +370,12 @@ export function drawListMergeMin(
         else if (align === "center")
             y = (maxHeight - element.height) / 2;
 
-        ctx.drawImage(element, x, y);
+        drawChild(ctx, element, x, y);
         inheritSurfaceDecorations(canvas, element, x, y)
 
         // 分隔线：在两项之间
         if (drawLine && vLine && i > 0) {
-            ctx.drawImage(vLine, x - 5, 0);
+            drawChild(ctx, vLine, x - 5, 0);
         }
 
         // 移动 x
@@ -422,10 +423,10 @@ export function drawListMerge(imageList: Array<Canvas | Image>, maxWidth: number
                 y = maxHeight - element.height
             else 
                 y = (maxHeight - element.height) / 2
-            ctx.drawImage(element, x, y)
+            drawChild(ctx, element, x, y)
             inheritSurfaceDecorations(canvas, element, x, y)
             if (drawLine && vLine && i > 0) {
-                ctx.drawImage(vLine, x - 5, 0)
+                drawChild(ctx, vLine, x - 5, 0)
             }
         }
 
@@ -467,10 +468,10 @@ export function drawListMergeWithoutWidth(imageList: Array<Canvas | Image>, maxW
                 y = maxHeight - element.height
             else 
                 y = (maxHeight - element.height) / 2
-            ctx.drawImage(element, x, y)
+            drawChild(ctx, element, x, y)
             inheritSurfaceDecorations(canvas, element, x, y)
             if (drawLine && vLine && i > 0) {
-                ctx.drawImage(vLine, x - 5, 0)
+                drawChild(ctx, vLine, x - 5, 0)
             }
         }
         //console.log(element.width)
@@ -541,7 +542,7 @@ export function drawImageListCenter(imageList: Array<Canvas | Image>, maxWidth =
         var x = middleWidth - element.width / 2
         for (let j = 0; j < element.imageList.length; j++) {
             const image = element.imageList[j];
-            ctx.drawImage(image, x, y)
+            drawChild(ctx, image, x, y)
             inheritSurfaceDecorations(canvas, image, x, y)
             x += image.width
         }
@@ -573,7 +574,7 @@ export function drawListWithLine(textImageList: Array<Canvas | Image>): Canvas {
     }
     for (let i = 0; i < textImageList.length; i++) {
         const element = textImageList[i];
-        ctx.drawImage(element, x, y)
+        drawChild(ctx, element, x, y)
         y += element.height
     }
     return canvas

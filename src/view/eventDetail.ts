@@ -461,13 +461,11 @@ async function drawEventDetailInner(eventId: number, displayedServerList: Server
     }
     if (eventTeamBlocks.topTeam) all.push(eventTeamBlocks.topTeam)
 
-    const estimatedTotalHeight = all.reduce((sum, img) => sum + getLogicalHeight(img) + 34, 80)
     var buffer = await outputFinalBuffer({
         imageList: all,
         usePureBG: true,
         text: 'Event',
         compress: compress,
-        highClarity: estimatedTotalHeight < 12000,
         releaseCanvasAfterEncode: true,
     })
 

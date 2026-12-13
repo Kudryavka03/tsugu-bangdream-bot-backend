@@ -605,9 +605,15 @@ export async function getTop10AvgScore(event:Event,mainServer:Server,record:Map<
     
     let scorePoint = []
     let scoreChange:number[]  = []
-    for(let d of t10Cutoff.points){
-        if (d.uid == playerId){
-            if ( scorePoint.length==0 ||  d.value != scorePoint[scorePoint.length-1][1]) scorePoint.push([d.time,d.value])
+    if (typeof t10Cutoff.getPlayerPoints === 'function') {
+        for (const d of t10Cutoff.getPlayerPoints(playerId)) {
+            if (scorePoint.length == 0 || d.value != scorePoint[scorePoint.length - 1][1]) scorePoint.push([d.time, d.value])
+        }
+    } else {
+        for(let d of t10Cutoff.points){
+            if (d.uid == playerId){
+                if ( scorePoint.length==0 ||  d.value != scorePoint[scorePoint.length-1][1]) scorePoint.push([d.time,d.value])
+            }
         }
     }
     let leftIndex =  Math.round(scorePoint.length * 0.3)

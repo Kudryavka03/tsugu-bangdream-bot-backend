@@ -1,6 +1,15 @@
 import { Server } from "@/types/Server";
 import { Event } from '@/types/Event';
 import { getCutoffEventTopData } from "@/api/cutoffDataSource";
+import { buildLttbSeriesFromTimeline, MAX_CHART_POINTS_PER_DATASET } from "@/components/chart_Timeline";
+import {
+    buildPlayerSnapshotTimeline,
+    buildTopPointsIndex,
+    getTopTierHistory,
+    PlayerTimePoint,
+    TopPointsIndex,
+    TopTierHistoryResult,
+} from "@/types/TrackerTop";
 
 
 export class CutoffEventTop{
@@ -28,6 +37,10 @@ export class CutoffEventTop{
         ranking:number,
         currentPt:number
     }[];
+    private pointsIndex?: TopPointsIndex;
+    private indexedPointsRef?: CutoffEventTop['points'];
+    private userByUid?: Map<number, CutoffEventTop['users'][number]>;
+    private indexedUsersRef?: CutoffEventTop['users'];
     constructor(eventId:number,server:Server){
         //console.log(server)
         const event = new Event(eventId)
@@ -93,48 +106,79 @@ export class CutoffEventTop{
             this.isExist = false
             return
         }
+        this.ensurePointsIndex();
+        const userMap = this.ensureUsersIndex();
         var latestRanking = this.getLatestRanking();
-        for(let i =0;i<this.users.length;i++){
-            for(let j =0;j<latestRanking.length;j++){
-                if(this.users[i].uid==latestRanking[j].uid){
-                    this.users[i].ranking = j+1;
-                    this.users[i].currentPt = latestRanking[j].point;
-                    break;
-                }
+        for(let j =0;j<latestRanking.length;j++){
+            const user = userMap?.get(latestRanking[j].uid);
+            if(user){
+                user.ranking = j+1;
+                user.currentPt = latestRanking[j].point;
             }
         }
         this.isInitfull = true
     }
-    getChartData(setStartToZero = false,playerId?:number):{[key:number]:{x:Date,y:number}[]}{
+
+    private ensurePointsIndex(): TopPointsIndex | undefined {
+        if (!this.points || this.points.length === 0) return undefined;
+        if (!this.pointsIndex || this.indexedPointsRef !== this.points) {
+            this.pointsIndex = buildTopPointsIndex(this.points, 10);
+            this.indexedPointsRef = this.points;
+        }
+        return this.pointsIndex;
+    }
+
+    private ensureUsersIndex(): Map<number, CutoffEventTop['users'][number]> | undefined {
+        if (!this.users) return undefined;
+        if (!this.userByUid || this.indexedUsersRef !== this.users) {
+            this.userByUid = new Map();
+            for (let i = 0; i < this.users.length; i++) {
+                this.userByUid.set(this.users[i].uid, this.users[i]);
+            }
+            this.indexedUsersRef = this.users;
+        }
+        return this.userByUid;
+    }
+
+    getTopTierHistory(tier = 10): TopTierHistoryResult {
+        if (tier === 10) {
+            return this.ensurePointsIndex()?.history ?? { cutoffs: [], latestRanking: [] };
+        }
+        return getTopTierHistory(this.points ?? [], tier);
+    }
+
+    getTrackedUids(): number[] {
+        const idx = this.ensurePointsIndex();
+        return idx ? Array.from(idx.pointsByUid.keys()) : [];
+    }
+
+    getPlayerPoints(uid: number): readonly PlayerTimePoint[] {
+        return this.ensurePointsIndex()?.pointsByUid.get(uid) ?? [];
+    }
+
+    getPlayerSnapshotTimeline(uid: number, order: 'asc' | 'desc' = 'asc', normalizeTime = true): PlayerTimePoint[] {
+        const idx = this.ensurePointsIndex();
+        return idx ? buildPlayerSnapshotTimeline(idx, uid, order, normalizeTime) : [];
+    }
+
+    getChartData(setStartToZero = false, playerId?: number, excludedPlayerIds?: ReadonlySet<number>): { [key: number]: { x: number, y: number }[] } {
         if (this.isExist == false) {
             return;
         }
-        var chartDate:{[key:number]:{x:Date,y:number}[]} = {};
-
-        for(let i =0;i<this.points.length;i++){
-            const element = this.points[i]
-            if(playerId!=undefined){
-                if (element.uid!=playerId) continue
+        const idx = this.ensurePointsIndex();
+        if (!idx) return {};
+        const chartDate: { [key: number]: { x: number, y: number }[] } = {};
+        if (playerId != undefined) {
+            if (excludedPlayerIds?.has(playerId)) return chartDate;
+            const pts = idx.pointsByUid.get(playerId);
+            if (pts && pts.length > 0) {
+                chartDate[playerId] = buildLttbSeriesFromTimeline(pts, this.startAt, setStartToZero, MAX_CHART_POINTS_PER_DATASET);
             }
-            if(!(element.uid in chartDate)){
-                chartDate[element.uid] = [];
-                if(setStartToZero){
-                    chartDate[element.uid].push({x:new Date(0),y:0});
-                    chartDate[element.uid].push({x:new Date(element.time-this.startAt),y:element.value});
-                }
-                else{
-                    chartDate[element.uid].push({x:new Date(this.startAt),y:0});
-                    chartDate[element.uid].push({x:new Date(element.time),y:element.value});
-                }
-            }
-            else{
-                if(setStartToZero){
-                    chartDate[element.uid].push({x:new Date(element.time-this.startAt),y:element.value});
-                }
-                else{
-                    chartDate[element.uid].push({x:new Date(element.time),y:element.value});
-                }
-            }
+            return chartDate;
+        }
+        for (const [uid, pts] of idx.pointsByUid) {
+            if (excludedPlayerIds?.has(uid) || pts.length === 0) continue;
+            chartDate[uid] = buildLttbSeriesFromTimeline(pts, this.startAt, setStartToZero, MAX_CHART_POINTS_PER_DATASET);
         }
         return chartDate;
     }
@@ -160,24 +204,14 @@ export class CutoffEventTop{
         ranking:number,
         currentPt:number
     }{
-        for(let i =0;i<this.users.length;i++){
-            if(this.users[i].uid==id){
-                return this.users[i];
-            }
-        }
-        return;
+        return this.ensureUsersIndex()?.get(id);
     }
     getUserNameById(id:number):string{
-        for(let i =0;i<this.users.length;i++){
-            if(this.users[i].uid==id){
-                return this.users[i].name;
-            }
-        }
-        return;
+        return this.ensureUsersIndex()?.get(id)?.name;
     }
     getUserAvgScoreById(id:number):number{
         if (!this.isInitfull) return 0
-        let userRankingTable = this.points.filter(x=>x.uid==id).sort((a, b) => a.time - b.time)
+        const userRankingTable = this.getPlayerPoints(id)
         //console.log(userRankingTable.length)
         // 取25%~65%之间的分数
         let x = Math.round(userRankingTable.length * 0.25)
@@ -185,6 +219,7 @@ export class CutoffEventTop{
         let z = 0;
         let totalPoint = 0;
         for(let i =x;i<y;i++){
+            if (i <= 0) continue;
             let value = (userRankingTable[i].value - userRankingTable[i-1].value)
             
             if (((userRankingTable[i].time - userRankingTable[i-1].time) <= 2*60*1000) && value!=0 ){   // 反炸

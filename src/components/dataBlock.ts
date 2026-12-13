@@ -1,5 +1,6 @@
 import { Canvas, Image, CanvasRenderingContext2D } from 'skia-canvas';
 import { setFontStyle } from '@/image/text';
+import { drawChild } from '@/image/resample';
 import { drawDecoratedImage, inheritSurfaceDecorations, registerSurfaceDecorations, titleMatchedRoundedRectPath } from '@/image/surfaceShadow';
 import { GUIDE_THEME, guideGradient, drawGuideHeadingDots, drawGuideSingleLineText } from '@/image/theme';
 
@@ -122,7 +123,7 @@ export async function drawDatablock({
     const ctx = canvas.getContext('2d');
     let y = 0;
     for (const image of list) {
-        ctx.drawImage(image, 0, y);
+        drawChild(ctx, image, 0, y);
         inheritSurfaceDecorations(canvas, image, 0, y);
         y += image.height;
     }
@@ -150,7 +151,7 @@ export async function drawDatablockHorizontal({
     for (const image of list) {
         if (BG) drawDecoratedImage(ctx, image, x, 50);
         else {
-            ctx.drawImage(image, x, 50);
+            drawChild(ctx, image, x, 50);
             inheritSurfaceDecorations(canvas, image, x, 50);
         }
         x += image.width;

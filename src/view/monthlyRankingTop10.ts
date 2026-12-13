@@ -113,7 +113,7 @@ export async function drawMonthlyRankingTop10(
         dataSourceName: 'HHWX',
     });
     await monthlyCutoff.initFull({
-        cutoffs: getTopTierCutoffs(trackerTop.points),
+        cutoffs: trackerTop.getTopTierCutoffs(10),
         dataSourceName: 'HHWX',
         dailyIncrementDivisor: 1,
     });

@@ -1,5 +1,6 @@
 import { getTrackerTopData, TrackerTopDataType } from '@/api/trackerTopData';
-import { getDateByServerTimezone, normalizeTimestamp } from '@/components/list/time';
+import { buildLttbSeriesFromTimeline, MAX_CHART_POINTS_PER_DATASET } from '@/components/chart_Timeline';
+import { normalizeTimestamp } from '@/components/list/time';
 import { Server } from '@/types/Server';
 
 export type TrackerTopPoint = {
@@ -29,6 +30,23 @@ export type TrackerTop10Options = {
     endAt?: number;
 };
 
+export interface PlayerTimePoint {
+    time: number;
+    value: number;
+}
+
+export interface TopTierHistoryResult {
+    cutoffs: { time: number, ep: number }[];
+    latestRanking: { uid: number, point: number }[];
+}
+
+export interface TopPointsIndex {
+    pointsByUid: Map<number, PlayerTimePoint[]>;
+    uniqueRawTimes: number[];
+    uniqueNormalizedTimes: number[];
+    history: TopTierHistoryResult;
+}
+
 /** Build a tier cutoff series from the complete ranking snapshots. */
 export function getTopTierCutoffs(
     points: readonly TrackerTopPoint[],
@@ -37,12 +55,7 @@ export function getTopTierCutoffs(
     return getTopTierHistory(points, tier).cutoffs;
 }
 
-export function getTopTierHistory(points: readonly TrackerTopPoint[], tier = 10): {
-    cutoffs: { time: number, ep: number }[];
-    latestRanking: { uid: number, point: number }[];
-} {
-    if (!Number.isSafeInteger(tier) || tier < 1) return { cutoffs: [], latestRanking: [] };
-
+function getTopTierHistoryFallback(points: readonly TrackerTopPoint[], tier: number): TopTierHistoryResult {
     const snapshots = new Map<number, Map<number, number>>();
     for (const point of points) {
         if (point?.time == null || point.uid == null || point.value == null) continue;
@@ -77,6 +90,259 @@ export function getTopTierHistory(points: readonly TrackerTopPoint[], tier = 10)
     return { cutoffs: cutoffs.sort((a, b) => a.time - b.time), latestRanking };
 }
 
+class ContiguousTierAccumulator {
+    private readonly tier: number;
+    private hasCurrent = false;
+    private curTime = -Infinity;
+    private ordered = true;
+    private groupUids: number[] = [];
+    private groupVals: number[] = [];
+    private sortScratch: number[] = [];
+    private latestUids: number[] = [];
+    private latestVals: number[] = [];
+    readonly cutoffs: { time: number, ep: number }[] = [];
+
+    constructor(tier: number) {
+        this.tier = tier;
+    }
+
+    get isOrdered(): boolean {
+        return this.ordered;
+    }
+
+    add(time: number, uid: number, value: number): boolean {
+        if (!this.ordered) return false;
+        if (this.hasCurrent && time !== this.curTime) {
+            if (time < this.curTime) {
+                this.ordered = false;
+                return false;
+            }
+            this.flushGroup();
+            this.curTime = time;
+        } else if (!this.hasCurrent) {
+            this.hasCurrent = true;
+            this.curTime = time;
+        }
+        let found = -1;
+        for (let i = 0; i < this.groupUids.length; i++) {
+            if (this.groupUids[i] === uid) {
+                found = i;
+                break;
+            }
+        }
+        if (found >= 0) {
+            this.groupVals[found] = value;
+        } else {
+            this.groupUids.push(uid);
+            this.groupVals.push(value);
+        }
+        return true;
+    }
+
+    private flushGroup(): void {
+        const count = this.groupVals.length;
+        if (count >= this.tier) {
+            this.sortScratch.length = count;
+            for (let i = 0; i < count; i++) {
+                this.sortScratch[i] = this.groupVals[i];
+            }
+            this.sortScratch.sort((a, b) => b - a);
+            this.cutoffs.push({ time: this.curTime, ep: this.sortScratch[this.tier - 1] });
+            this.latestUids = this.groupUids.slice();
+            this.latestVals = this.groupVals.slice();
+        }
+        this.groupUids.length = 0;
+        this.groupVals.length = 0;
+    }
+
+    finish(): TopTierHistoryResult | null {
+        if (!this.ordered) return null;
+        if (this.hasCurrent) {
+            this.flushGroup();
+        }
+        const pairs: { uid: number, point: number }[] = new Array(this.latestUids.length);
+        for (let i = 0; i < this.latestUids.length; i++) {
+            pairs[i] = { uid: this.latestUids[i], point: this.latestVals[i] };
+        }
+        pairs.sort((a, b) => b.point - a.point);
+        return {
+            cutoffs: this.cutoffs,
+            latestRanking: pairs.slice(0, this.tier),
+        };
+    }
+}
+
+export function getTopTierHistory(points: readonly TrackerTopPoint[], tier = 10): TopTierHistoryResult {
+    if (!Number.isSafeInteger(tier) || tier < 1) return { cutoffs: [], latestRanking: [] };
+
+    const acc = new ContiguousTierAccumulator(tier);
+    for (let i = 0; i < points.length; i++) {
+        const point = points[i];
+        if (point?.time == null || point.uid == null || point.value == null) continue;
+        const time = Number(point.time);
+        const uid = Number(point.uid);
+        const value = Number(point.value);
+        if (!Number.isFinite(time) || !Number.isSafeInteger(uid) || uid < 1 || !Number.isFinite(value) || value < 0) continue;
+        if (!acc.add(time, uid, value)) {
+            return getTopTierHistoryFallback(points, tier);
+        }
+    }
+    return acc.finish() ?? getTopTierHistoryFallback(points, tier);
+}
+
+/** Single-pass index over raw Top points: groups by uid, tracks unique timestamps, and extracts tier history. */
+export function buildTopPointsIndex(points: readonly TrackerTopPoint[], tier = 10): TopPointsIndex {
+    const pointsByUid = new Map<number, PlayerTimePoint[]>();
+    const lastTimeByUid = new Map<number, number>();
+    const unsortedUids = new Set<number>();
+    const uniqueRawTimes: number[] = [];
+    let lastRawTime = -Infinity;
+    let rawTimesOrdered = true;
+    let allMs = true;
+    const validHistoryTier = Number.isSafeInteger(tier) && tier >= 1;
+    const tierAcc = validHistoryTier ? new ContiguousTierAccumulator(tier) : null;
+
+    for (let i = 0; i < points.length; i++) {
+        const point = points[i];
+        if (!point || point.time == null || point.uid == null || point.value == null) continue;
+        const time = Number(point.time);
+        const uid = Number(point.uid);
+        const value = Number(point.value);
+        if (!Number.isFinite(time) || !Number.isFinite(uid) || !Number.isFinite(value)) continue;
+
+        if (time < 1e12) allMs = false;
+
+        if (rawTimesOrdered) {
+            if (time > lastRawTime) {
+                uniqueRawTimes.push(time);
+                lastRawTime = time;
+            } else if (time < lastRawTime) {
+                rawTimesOrdered = false;
+            }
+        }
+
+        let userArr = pointsByUid.get(uid);
+        if (!userArr) {
+            userArr = [];
+            pointsByUid.set(uid, userArr);
+            lastTimeByUid.set(uid, time);
+        } else {
+            const prevTime = lastTimeByUid.get(uid)!;
+            if (time < prevTime) {
+                unsortedUids.add(uid);
+            } else {
+                lastTimeByUid.set(uid, time);
+            }
+        }
+        userArr.push({ time, value });
+
+        if (tierAcc && tierAcc.isOrdered && Number.isSafeInteger(uid) && uid >= 1 && value >= 0) {
+            tierAcc.add(time, uid, value);
+        }
+    }
+
+    for (const uid of unsortedUids) {
+        pointsByUid.get(uid)!.sort((a, b) => a.time - b.time);
+    }
+
+    let finalRawTimes = uniqueRawTimes;
+    if (!rawTimesOrdered) {
+        const timeSet = new Set<number>();
+        for (let i = 0; i < points.length; i++) {
+            const point = points[i];
+            if (!point || point.time == null || point.uid == null || point.value == null) continue;
+            const time = Number(point.time);
+            const uid = Number(point.uid);
+            const value = Number(point.value);
+            if (!Number.isFinite(time) || !Number.isFinite(uid) || !Number.isFinite(value)) continue;
+            timeSet.add(time);
+        }
+        finalRawTimes = Array.from(timeSet).sort((a, b) => a - b);
+    }
+
+    let uniqueNormalizedTimes = finalRawTimes;
+    if (!allMs && finalRawTimes.length > 0) {
+        const mapped = new Array<number>(finalRawTimes.length);
+        for (let i = 0; i < finalRawTimes.length; i++) {
+            mapped[i] = normalizeTimestamp(finalRawTimes[i]);
+        }
+        mapped.sort((a, b) => a - b);
+        const deduped: number[] = [mapped[0]];
+        for (let i = 1; i < mapped.length; i++) {
+            if (mapped[i] !== mapped[i - 1]) deduped.push(mapped[i]);
+        }
+        uniqueNormalizedTimes = deduped;
+    }
+
+    const history = validHistoryTier
+        ? (tierAcc!.finish() ?? getTopTierHistoryFallback(points, tier))
+        : { cutoffs: [], latestRanking: [] };
+
+    return {
+        pointsByUid,
+        uniqueRawTimes: finalRawTimes,
+        uniqueNormalizedTimes,
+        history,
+    };
+}
+
+/** Build a player's full snapshot timeline (with -1 for absent ticks) without rescanning all points. */
+export function buildPlayerSnapshotTimeline(
+    index: TopPointsIndex,
+    uid: number,
+    order: 'asc' | 'desc' = 'asc',
+    normalizeTime = true,
+): PlayerTimePoint[] {
+    const times = normalizeTime ? index.uniqueNormalizedTimes : index.uniqueRawTimes;
+    const m = times.length;
+    if (m === 0) return [];
+
+    const rawUserPts = index.pointsByUid.get(uid);
+    const asc = order === 'asc';
+    const out = new Array<PlayerTimePoint>(m);
+
+    if (!rawUserPts || rawUserPts.length === 0) {
+        for (let i = 0; i < m; i++) {
+            out[asc ? i : (m - 1 - i)] = { time: times[i], value: -1 };
+        }
+        return out;
+    }
+
+    let pts = rawUserPts;
+    if (normalizeTime) {
+        let alreadyNormalizedOrdered = true;
+        let prev = -Infinity;
+        for (let k = 0; k < rawUserPts.length; k++) {
+            const rawT = rawUserPts[k].time;
+            if (rawT < 1e12 || rawT < prev) {
+                alreadyNormalizedOrdered = false;
+                break;
+            }
+            prev = rawT;
+        }
+        if (!alreadyNormalizedOrdered) {
+            pts = rawUserPts
+                .map(p => ({ time: normalizeTimestamp(p.time), value: p.value }))
+                .sort((a, b) => a.time - b.time);
+        }
+    }
+
+    const n = pts.length;
+    let j = 0;
+    for (let i = 0; i < m; i++) {
+        const t = times[i];
+        while (j < n && pts[j].time < t) j++;
+        let val = -1;
+        if (j < n && pts[j].time === t) {
+            while (j + 1 < n && pts[j + 1].time === t) j++;
+            val = pts[j].value;
+            j++;
+        }
+        out[asc ? i : (m - 1 - i)] = { time: t, value: val };
+    }
+    return out;
+}
+
 /** HHWX topdata representation used by the monthly and song T10 pages. */
 export class TrackerTop10 {
     eventId: number;
@@ -90,6 +356,10 @@ export class TrackerTop10 {
     isExist = true;
     points: TrackerTopPoint[] = [];
     users: TrackerTopUser[] = [];
+    private pointsIndex?: TopPointsIndex;
+    private indexedPointsRef?: TrackerTopPoint[];
+    private userByUid?: Map<number, TrackerTopUser>;
+    private indexedUsersRef?: TrackerTopUser[];
 
     constructor(options: TrackerTop10Options) {
         this.eventId = options.eventId;
@@ -122,15 +392,25 @@ export class TrackerTop10 {
             return;
         }
 
-        this.points = (result.points ?? [])
-            .filter(point => point && point.uid != undefined && point.value != undefined)
-            .map(point => ({
-                time: normalizeTimestamp(point.time),
-                uid: Number(point.uid),
-                value: Number(point.value),
-            }))
-            .filter(point => Number.isFinite(point.time) && Number.isFinite(point.uid) && Number.isFinite(point.value))
-            .sort((a, b) => a.time - b.time);
+        const rawPoints = result.points ?? [];
+        const pts: TrackerTopPoint[] = [];
+        let prevTime = -Infinity;
+        let needsSort = false;
+        for (let i = 0; i < rawPoints.length; i++) {
+            const point = rawPoints[i];
+            if (!point || point.uid == undefined || point.value == undefined) continue;
+            const time = normalizeTimestamp(point.time);
+            const uid = Number(point.uid);
+            const value = Number(point.value);
+            if (!Number.isFinite(time) || !Number.isFinite(uid) || !Number.isFinite(value)) continue;
+            if (time < prevTime) needsSort = true;
+            prevTime = time;
+            pts.push({ time, uid, value });
+        }
+        if (needsSort) {
+            pts.sort((a, b) => a.time - b.time);
+        }
+        this.points = pts;
         this.users = (result.users ?? [])
             .filter(user => user && user.uid != undefined)
             .map(user => ({
@@ -154,72 +434,80 @@ export class TrackerTop10 {
         if (!this.endAt) this.endAt = this.points[this.points.length - 1].time;
         this.status = this.getStatus();
 
-        const latestRanking = this.getLatestRanking();
+        const idx = this.ensurePointsIndex()!;
+        const userMap = this.ensureUsersIndex()!;
+        const latestRanking = idx.history.latestRanking;
         if (latestRanking.length < 10) {
             this.isExist = false;
             return;
         }
-        for (let i = 0; i < this.users.length; i++) {
-            for (let j = 0; j < latestRanking.length; j++) {
-                if (this.users[i].uid === latestRanking[j].uid) {
-                    this.users[i].ranking = j + 1;
-                    this.users[i].currentPt = latestRanking[j].point;
-                    break;
-                }
+        for (let j = 0; j < latestRanking.length; j++) {
+            const u = userMap.get(latestRanking[j].uid);
+            if (u) {
+                u.ranking = j + 1;
+                u.currentPt = latestRanking[j].point;
             }
         }
         this.isInitfull = true;
     }
 
-    getChartData(setStartToZero = false, playerId?: number): { [key: number]: { x: Date, y: number }[] } {
-        const chartDate: { [key: number]: { x: Date, y: number }[] } = {};
-        for (let i = 0; i < this.points.length; i++) {
-            const element = this.points[i];
-            if (playerId != undefined && element.uid !== playerId) continue;
-            if (!(element.uid in chartDate)) {
-                chartDate[element.uid] = [];
-                if (setStartToZero) {
-                    chartDate[element.uid].push({ x: new Date(0), y: 0 });
-                    chartDate[element.uid].push({ x: new Date(element.time - this.startAt), y: element.value });
-                }
-                else {
-                    chartDate[element.uid].push({ x: new Date(this.startAt), y: 0 });
-                    chartDate[element.uid].push({ x: new Date(element.time), y: element.value });
-                }
+    private ensurePointsIndex(): TopPointsIndex | undefined {
+        if (!this.points || this.points.length === 0) return undefined;
+        if (!this.pointsIndex || this.indexedPointsRef !== this.points) {
+            this.pointsIndex = buildTopPointsIndex(this.points, 10);
+            this.indexedPointsRef = this.points;
+        }
+        return this.pointsIndex;
+    }
+
+    private ensureUsersIndex(): Map<number, TrackerTopUser> | undefined {
+        if (!this.users) return undefined;
+        if (!this.userByUid || this.indexedUsersRef !== this.users) {
+            this.userByUid = new Map();
+            for (let i = 0; i < this.users.length; i++) {
+                this.userByUid.set(this.users[i].uid, this.users[i]);
             }
-            else if (setStartToZero) {
-                chartDate[element.uid].push({ x: new Date(element.time - this.startAt), y: element.value });
+            this.indexedUsersRef = this.users;
+        }
+        return this.userByUid;
+    }
+
+    getTopTierHistory(tier = 10): TopTierHistoryResult {
+        if (tier === 10) {
+            return this.ensurePointsIndex()?.history ?? { cutoffs: [], latestRanking: [] };
+        }
+        return getTopTierHistory(this.points, tier);
+    }
+
+    getTopTierCutoffs(tier = 10): { time: number, ep: number }[] {
+        return this.getTopTierHistory(tier).cutoffs;
+    }
+
+    getChartData(setStartToZero = false, playerId?: number, excludedPlayerIds?: ReadonlySet<number>): { [key: number]: { x: number, y: number }[] } {
+        const idx = this.ensurePointsIndex();
+        if (!idx) return {};
+        const chartDate: { [key: number]: { x: number, y: number }[] } = {};
+        if (playerId != undefined) {
+            if (excludedPlayerIds?.has(playerId)) return chartDate;
+            const pts = idx.pointsByUid.get(playerId);
+            if (pts && pts.length > 0) {
+                chartDate[playerId] = buildLttbSeriesFromTimeline(pts, this.startAt, setStartToZero, MAX_CHART_POINTS_PER_DATASET);
             }
-            else {
-                chartDate[element.uid].push({ x: new Date(element.time), y: element.value });
-            }
+            return chartDate;
+        }
+        for (const [uid, pts] of idx.pointsByUid) {
+            if (excludedPlayerIds?.has(uid) || pts.length === 0) continue;
+            chartDate[uid] = buildLttbSeriesFromTimeline(pts, this.startAt, setStartToZero, MAX_CHART_POINTS_PER_DATASET);
         }
         return chartDate;
     }
 
     getLatestRanking(): { uid: number, point: number }[] {
-        if (this.points.length === 0) return [];
-
-        const pointGroups = new Map<number, { uid: number, point: number }[]>();
-        for (const point of this.points) {
-            if (!pointGroups.has(point.time)) pointGroups.set(point.time, []);
-            pointGroups.get(point.time).push({ uid: point.uid, point: point.value });
-        }
-        const times = [...pointGroups.keys()].sort((a, b) => b - a);
-        for (const time of times) {
-            const result = pointGroups.get(time);
-            if (result.length < 10) continue;
-            result.sort((a, b) => b.point - a.point);
-            return result.slice(0, 10);
-        }
-        return [];
+        return this.ensurePointsIndex()?.history.latestRanking ?? [];
     }
 
     getUserByUid(id: number): TrackerTopUser {
-        for (let i = 0; i < this.users.length; i++) {
-            if (this.users[i].uid === id) return this.users[i];
-        }
-        return undefined;
+        return this.ensureUsersIndex()?.get(id);
     }
 
     getUserNameById(id: number): string {

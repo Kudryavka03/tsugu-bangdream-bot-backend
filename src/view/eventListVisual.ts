@@ -21,7 +21,7 @@ export function appendEventListRewardStamps(cards: Canvas, stamps: (Canvas | Ima
         Math.max(cards.height, lineHeight),
     );
     const ctx = canvas.getContext('2d');
-    ctx.drawImage(cards, 0, 0);
+    ctx.drawCanvas(cards, 0, 0);
     for (let index = 0; index < stamps.length; index++) {
         const stamp = stamps[index];
         const scale = thumbnailSize / Math.max(stamp.width, stamp.height);

@@ -3,9 +3,9 @@ import { setFontStyle } from '@/image/text'
 import { Band } from '@/types/Band'
 import { Attribute } from '@/types/Attribute'
 import { Card } from '@/types/Card'
-import { Image, Canvas, loadImage } from 'skia-canvas'
+import { Image, Canvas, CanvasRenderingContext2D, loadImage } from 'skia-canvas'
 import { downloadFileCache } from '@/api/downloadFileCache'
-import { drawCardIconSkill } from '@/components/skill'
+import { drawCardIconSkillImage } from '@/components/skill'
 import * as path from 'path'
 import { Skill } from '@/types/Skill'
 import { Bestdoriurl } from "@/config"
@@ -108,22 +108,28 @@ interface drawCardIconOptions {
     server?:Server
 }
 
-//画卡icon
-export async function drawCardIcon({
-    card,
-    trainingStatus,
-    illustTrainingStatus,
-    limitBreakRank = 0,
-    cardIdVisible = false,
-    skillTypeVisible = false,
-    cardTypeVisible = true,
-    skillLevel,
-    leader = false,
-    server
-}: drawCardIconOptions, targetWidth = 180): Promise<Canvas> {
-    trainingStatus = card.ableToTraining(trainingStatus)
-    illustTrainingStatus ??= trainingStatus
-    if (card.cardId === 947) illustTrainingStatus = false
+//画卡icon（直接绘制到目标ctx，避免每张卡牌分配子Canvas）
+export async function drawCardIconInto(
+    ctx: CanvasRenderingContext2D,
+    dx: number,
+    dy: number,
+    {
+        card,
+        trainingStatus,
+        illustTrainingStatus,
+        limitBreakRank = 0,
+        cardIdVisible = false,
+        skillTypeVisible = false,
+        cardTypeVisible = true,
+        skillLevel,
+        leader = false,
+        server
+    }: drawCardIconOptions,
+    targetWidth = 180,
+): Promise<{ width: number; height: number }> {
+    trainingStatus = card.ableToTraining(trainingStatus);
+    illustTrainingStatus ??= trainingStatus;
+    if (card.cardId === 947) illustTrainingStatus = false;
     const width = Math.max(1, Math.round(targetWidth));
     const scale = width / 180;
     const height = Math.round((cardIdVisible ? 210 : 180) * scale);
@@ -134,13 +140,15 @@ export async function drawCardIcon({
         getCardIconFrame(card.rarity, card.attribute),
         new Attribute(card.attribute).getIcon(attributeSize),
         new Band(card.bandId).getIcon(bandSize),
-        skillTypeVisible ? drawCardIconSkill(new Skill(card.skillId), scale) : undefined,
+        skillTypeVisible ? drawCardIconSkillImage(new Skill(card.skillId), scale) : undefined,
         loadImageOnce(),
     ]);
 
-    const canvas = new Canvas(width, height);
-    const ctx = canvas.getContext('2d');
+    ctx.save();
+    ctx.translate(dx, dy);
     ctx.imageSmoothingQuality = 'high';
+
+    ctx.save();
     ctx.scale(scale, scale);
     if (cardIcon.width === cardIcon.height) {
         drawCrispImage(ctx, cardIcon, 0, 0, 180, 180);
@@ -152,63 +160,77 @@ export async function drawCardIcon({
     }
 
     if (cardIdVisible) {
-        ctx.textAlign = 'start'
-        ctx.textBaseline = 'middle'
-        setFontStyle(ctx, 30, 'old')
-        ctx.fillStyle = '#a7a7a7'
-        ctx.fillText(`ID:${card.cardId}`, 4, 195)
+        ctx.textAlign = 'start';
+        ctx.textBaseline = 'middle';
+        setFontStyle(ctx, 30, 'old');
+        ctx.fillStyle = '#a7a7a7';
+        ctx.fillText(`ID:${card.cardId}`, 4, 195);
     }
 
     if (skillLevel != undefined) {
-        ctx.fillStyle = '#ff0000'
-        ctx.fillRect(138, 91, 35, 39)
-        ctx.fillStyle = '#ffffff'
-        ctx.textAlign = 'center'
-        setFontStyle(ctx, 35, 'old')
-        ctx.fillText(skillLevel.toString(), 155.5, 107.5)
+        ctx.fillStyle = '#ff0000';
+        ctx.fillRect(138, 91, 35, 39);
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        setFontStyle(ctx, 35, 'old');
+        ctx.fillText(skillLevel.toString(), 155.5, 107.5);
     } else if (cardTypeVisible) {
         if (cardTypeIconList[card.type] != undefined) {
-            drawCrispImage(ctx, cardTypeIconList[card.type], 138, 91)
+            drawCrispImage(ctx, cardTypeIconList[card.type], 138, 91);
         }
     }
-
-    if (skillTypeIcon) {
-        ctx.save();
-        ctx.resetTransform();
-        ctx.drawImage(skillTypeIcon, width - skillTypeIcon.width, Math.round(142 * scale));
-        ctx.restore();
-    }
-
-    drawCrispImage(ctx, frame, 0, 0);
-    ctx.save();
-    ctx.resetTransform();
-    drawCrispImage(ctx, attributeIcon, Math.round(132.5 * scale), Math.round(3 * scale), attributeSize, attributeSize);
-    drawCrispImage(ctx, bandIcon, 0, 0, bandSize, bandSize);
     ctx.restore();
 
+    if (skillTypeIcon) {
+        ctx.drawImage(skillTypeIcon, width - skillTypeIcon.width, Math.round(142 * scale));
+    }
+
+    ctx.save();
+    ctx.scale(scale, scale);
+    drawCrispImage(ctx, frame, 0, 0);
+    ctx.restore();
+
+    drawCrispImage(ctx, attributeIcon, Math.round(132.5 * scale), Math.round(3 * scale), attributeSize, attributeSize);
+    drawCrispImage(ctx, bandIcon, 0, 0, bandSize, bandSize);
+
+    ctx.save();
+    ctx.scale(scale, scale);
     if (limitBreakRank != 0) {
-        drawCrispImage(ctx, limitBreakIcon, 137, 51, 39, 39)
-        setFontStyle(ctx, 25, 'old')
-        ctx.fillStyle = '#ffffff'
-        ctx.textAlign = 'center'
-        ctx.textBaseline = 'middle'
-        ctx.fillText(limitBreakRank.toString(), 155, 70)
+        drawCrispImage(ctx, limitBreakIcon, 137, 51, 39, 39);
+        setFontStyle(ctx, 25, 'old');
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(limitBreakRank.toString(), 155, 70);
     }
 
     const star = trainingStatus ? starList.trained : starList.normal;
     for (let i = 0; i < card.rarity; i++) {
         drawCrispImage(ctx, star, 4, 150 - 26 * i, 29, 29);
     }
+    ctx.restore();
 
-    ctx.resetTransform();
     if (leader) {
         const textSize = 20 * scale;
-        const height = Math.max(1, Math.round(textSize * 4 / 3));
+        const badgeHeight = Math.max(1, Math.round(textSize * 4 / 3));
         const badge = drawRoundedRectWithText({
-            text: '队长', textSize, height, width: Math.ceil(getTextWidth('队长', textSize, 'old')) + height,
+            text: '队长', textSize, height: badgeHeight, width: Math.ceil(getTextWidth('队长', textSize, 'old')) + badgeHeight,
         });
-        ctx.drawImage(badge, Math.round((width - badge.width) / 2), Math.round(5 * scale));
+        ctx.drawCanvas(badge, Math.round((width - badge.width) / 2), Math.round(5 * scale));
     }
+    ctx.restore();
+    return { width, height };
+}
+
+//画卡icon
+export async function drawCardIcon(options: drawCardIconOptions, targetWidth = 180): Promise<Canvas> {
+    const trainingStatus = options.card.ableToTraining(options.trainingStatus);
+    const cardIdVisible = options.cardIdVisible ?? false;
+    const width = Math.max(1, Math.round(targetWidth));
+    const scale = width / 180;
+    const height = Math.round((cardIdVisible ? 210 : 180) * scale);
+    const canvas = new Canvas(width, height);
+    await drawCardIconInto(canvas.getContext('2d'), 0, 0, { ...options, trainingStatus }, targetWidth);
     return canvas;
 }
 

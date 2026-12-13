@@ -1,13 +1,13 @@
-
-const Canvas = require('skia-canvas')
-require('ts-node/register');
+const Canvas = require('skia-canvas');
+const fs = require('fs');
+const path = require('path');
+if (!fs.existsSync(path.join(__dirname, '../image/resample.js'))) {
+    require('ts-node/register/transpile-only');
+}
 const { getJpegQuality } = require('../image/jpegQuality');
 const { drawCrispImage } = require('../image/resample');
-const fs = require('fs')
-var assetsRootPath = process.env.ASROOT
-var useGpu = false
-
-const path = require('path');
+var assetsRootPath = process.env.ASROOT || path.resolve(__dirname, '../../assets');
+var useGpu = false;
 
 const DISPLAY_NOTE_TYPES = new Set(['Single', 'SingleOff', 'Skill', 'Flick', 'Directional', 'Long']);
 const NOTE_LINE_TYPES = new Set(['Single', 'SingleOff', 'Flick', 'Long', 'Skill', 'Tick', 'Directional']);
@@ -72,7 +72,7 @@ function loadNoteAssets() {
  * @returns Promise<Buffer>
  */
 async function DrawPreview ({ meta, chartData }) {
-    const { id, title, artist, author, diff, level, cover, mirror } = meta;
+    const { id, title, artist, author, diff, level, cover, mirror, compress } = meta;
     var chart = chartData
     // 根据BPM和beat计算出真实时间
     /*
@@ -556,8 +556,15 @@ async function DrawPreview ({ meta, chartData }) {
             //
         }
     })
-    const quality = getJpegQuality(canvas.width * canvas.height);
-    var buffer = await canvas.toBuffer('jpeg', { quality, downsample: true });
+    var buffer;
+    if (compress === false) {
+        buffer = await canvas.toBuffer('png');
+    } else {
+        const quality = getJpegQuality(canvas.width * canvas.height);
+        buffer = await canvas.toBuffer('jpeg', { quality, downsample: true });
+    }
+    canvas.width = 0;
+    canvas.height = 0;
     return {buffer,transferList: [buffer.buffer]}
 }
 module.exports.DrawPreview = DrawPreview
@@ -565,7 +572,7 @@ module.exports.DrawPreview = DrawPreview
 async function loadImageFromPath(path) {
     //判断文件是否存在
     if (!fs.existsSync(path)) {
-        return loadImage(fs.readFileSync(`${assetsRootPath}/err.png`));
+        return Canvas.loadImage(fs.readFileSync(`${assetsRootPath}/err.png`));
     }
     //const stats =  fs.statSync(path);
     //const buf: Buffer = await pool.run(path, { name: 'readFiles'});

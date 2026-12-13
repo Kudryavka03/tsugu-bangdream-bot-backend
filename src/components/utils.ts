@@ -1,7 +1,7 @@
 import { logger } from '@/logger';
 import { Chart } from 'chart.js';
 import { Canvas, Image } from 'skia-canvas';
-import { drawCrispImage } from '@/image/resample';
+import { drawChild, drawCrispImage } from '@/image/resample';
 import { inheritSurfaceDecorations } from '@/image/surfaceShadow';
 
 export function stackImage(list: Array<Image | Canvas>,AutoDispose:boolean = false) {
@@ -17,7 +17,7 @@ export function stackImage(list: Array<Image | Canvas>,AutoDispose:boolean = fal
     var ctx = tempcanv.getContext("2d")
     var allH2 = 0
     for (var i = 0; i < list.length; i++) {
-        ctx.drawImage(list[i], 0, allH2)
+        drawChild(ctx, list[i], 0, allH2)
         inheritSurfaceDecorations(tempcanv, list[i], 0, allH2)
         allH2 = allH2 + list[i].height
     }
@@ -38,7 +38,7 @@ export function stackImageHorizontal(list: Array<Image | Canvas>) {
     var ctx = tempcanv.getContext("2d")
     var allW2 = 0
     for (var i = 0; i < list.length; i++) {
-        ctx.drawImage(list[i], allW2, 0)
+        drawChild(ctx, list[i], allW2, 0)
         inheritSurfaceDecorations(tempcanv, list[i], allW2, 0)
         allW2 = allW2 + list[i].width
     }

@@ -1,6 +1,7 @@
 import { Canvas, Image } from 'skia-canvas'
 import { drawText, releaseCanvas } from "@/image/text"
 import { resizeImage } from "@/components/utils"
+import { drawChild } from "@/image/resample"
 import { GUIDE_THEME } from '@/image/theme'
 
 interface drawTipsConfig {
@@ -41,10 +42,10 @@ export async function drawTips({
     ctx.fillRect(50, 0, maxWidth, 2)
     ctx.fillStyle = GUIDE_THEME.primary
     ctx.fillRect(50, 0, Math.min(86, maxWidth), 3)
-    ctx.drawImage(textImage, 50, 20)
+    drawChild(ctx, textImage, 50, 20)
 
     if (image) {
-        ctx.drawImage(imageCanvas, maxWidth - 200, 20)
+        drawChild(ctx, imageCanvas, maxWidth - 200, 20)
     }
     return canvas
 }

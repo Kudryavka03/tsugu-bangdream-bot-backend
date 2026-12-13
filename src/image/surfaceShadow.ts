@@ -1,4 +1,4 @@
-import { Canvas, CanvasRenderingContext2D, Image } from 'skia-canvas';
+import { Canvas, CanvasRenderingContext2D, Image, Path2D } from 'skia-canvas';
 import { drawCrispImage } from './resample';
 import { GUIDE_THEME } from './theme';
 
@@ -31,13 +31,26 @@ const logicalHeights = new WeakMap<object, number>();
 export const SURFACE_SHADOW_PADDING = 48;
 const SHADOW_PADDING = SURFACE_SHADOW_PADDING;
 const surfaceShadowAtlases = new Map<string, ShadowAtlas>();
+const MAX_ROUNDED_CACHE_ENTRIES = 64;
+const roundedClipPathCache = new Map<string, Path2D>();
+const roundedFrameSpriteCache = new Map<string, { under: Image | null; over: Image | null }>();
 
 interface ShadowAtlas {
     canvas: Canvas;
+    image: Image;
     radius: number;
     size: number;
     sliceStart: number;
     sliceEnd: number;
+}
+
+function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T): T {
+    if (cache.size >= MAX_ROUNDED_CACHE_ENTRIES && !cache.has(key)) {
+        const firstKey = cache.keys().next().value;
+        if (firstKey !== undefined) cache.delete(firstKey);
+    }
+    cache.set(key, value);
+    return value;
 }
 
 function normalizeRadius(radius: CornerRadius, width: number, height: number): [number, number, number, number] {
@@ -68,6 +81,44 @@ export function roundedRectPath(
     ctx.closePath();
 }
 
+function appendTitleMatchedRoundedRect(
+    target: CanvasRenderingContext2D | Path2D,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    radius: CornerRadius,
+): void {
+    const [topLeft, topRight, bottomRight, bottomLeft] = normalizeRadius(radius, width, height);
+    const kappa = 0.5522847498307936;
+    target.moveTo(x + topLeft, y);
+    target.lineTo(x + width - topRight, y);
+    target.bezierCurveTo(
+        x + width - topRight + topRight * kappa, y,
+        x + width, y + topRight - topRight * kappa,
+        x + width, y + topRight,
+    );
+    target.lineTo(x + width, y + height - bottomRight);
+    target.bezierCurveTo(
+        x + width, y + height - bottomRight + bottomRight * kappa,
+        x + width - bottomRight + bottomRight * kappa, y + height,
+        x + width - bottomRight, y + height,
+    );
+    target.lineTo(x + bottomLeft, y + height);
+    target.bezierCurveTo(
+        x + bottomLeft - bottomLeft * kappa, y + height,
+        x, y + height - bottomLeft + bottomLeft * kappa,
+        x, y + height - bottomLeft,
+    );
+    target.lineTo(x, y + topLeft);
+    target.bezierCurveTo(
+        x, y + topLeft - topLeft * kappa,
+        x + topLeft - topLeft * kappa, y,
+        x + topLeft, y,
+    );
+    target.closePath();
+}
+
 // Cubic approximation of a true circular quarter arc. This matches the
 // original title.png silhouette much more closely than the legacy quadratic.
 export function titleMatchedRoundedRectPath(
@@ -78,35 +129,8 @@ export function titleMatchedRoundedRectPath(
     height: number,
     radius: CornerRadius,
 ): void {
-    const [topLeft, topRight, bottomRight, bottomLeft] = normalizeRadius(radius, width, height);
-    const kappa = 0.5522847498307936;
     ctx.beginPath();
-    ctx.moveTo(x + topLeft, y);
-    ctx.lineTo(x + width - topRight, y);
-    ctx.bezierCurveTo(
-        x + width - topRight + topRight * kappa, y,
-        x + width, y + topRight - topRight * kappa,
-        x + width, y + topRight,
-    );
-    ctx.lineTo(x + width, y + height - bottomRight);
-    ctx.bezierCurveTo(
-        x + width, y + height - bottomRight + bottomRight * kappa,
-        x + width - bottomRight + bottomRight * kappa, y + height,
-        x + width - bottomRight, y + height,
-    );
-    ctx.lineTo(x + bottomLeft, y + height);
-    ctx.bezierCurveTo(
-        x + bottomLeft - bottomLeft * kappa, y + height,
-        x, y + height - bottomLeft + bottomLeft * kappa,
-        x, y + height - bottomLeft,
-    );
-    ctx.lineTo(x, y + topLeft);
-    ctx.bezierCurveTo(
-        x, y + topLeft - topLeft * kappa,
-        x + topLeft - topLeft * kappa, y,
-        x + topLeft, y,
-    );
-    ctx.closePath();
+    appendTitleMatchedRoundedRect(ctx, x, y, width, height, radius);
 }
 
 function createSurfaceShadowAtlas(cornerStyle: CornerStyle, radius: number): ShadowAtlas {
@@ -118,6 +142,7 @@ function createSurfaceShadowAtlas(cornerStyle: CornerStyle, radius: number): Sha
     const sliceStart = SHADOW_PADDING + radius;
     const sliceEnd = SHADOW_PADDING + core - radius;
     const atlas = new Canvas(size, size);
+    atlas.gpu = false;
     const ctx = atlas.getContext('2d');
     const path = cornerStyle === 'title-matched' ? titleMatchedRoundedRectPath : roundedRectPath;
 
@@ -144,7 +169,8 @@ function createSurfaceShadowAtlas(cornerStyle: CornerStyle, radius: number): Sha
     ctx.fill();
     ctx.restore();
 
-    return { canvas: atlas, radius, size, sliceStart, sliceEnd };
+    const image = new Image(atlas.toBufferSync('png'));
+    return { canvas: atlas, image, radius, size, sliceStart, sliceEnd };
 }
 
 function getSurfaceShadowAtlas(cornerStyle: CornerStyle, radius: number): ShadowAtlas {
@@ -188,7 +214,7 @@ function drawNineSliceShadow(
             if (destinationWidth <= 0 || destinationHeight <= 0) continue;
 
             ctx.drawImage(
-                atlas.canvas,
+                atlas.image,
                 sourceX[column],
                 sourceY[row],
                 sourceWidth,
@@ -312,8 +338,9 @@ export function drawDecoratedImage(
     source: Canvas | Image,
     x: number,
     y: number,
-    replayCanvas = false,
+    replayCanvas = true,
 ): void {
+    if (!source || source.width <= 0 || source.height <= 0) return;
     drawSurfaceShadows(ctx, source, x, y);
     if (replayCanvas && source instanceof Canvas) {
         ctx.drawCanvas(source, x, y);
@@ -321,6 +348,58 @@ export function drawDecoratedImage(
         ctx.drawImage(source, x, y);
     }
     drawSurfaceBorders(ctx, source, x, y);
+}
+
+function getRoundedClipPath(width: number, height: number, safeRadius: number): Path2D {
+    const key = `${width}x${height}:${safeRadius}`;
+    let clipPath = roundedClipPathCache.get(key);
+    if (!clipPath) {
+        clipPath = new Path2D();
+        appendTitleMatchedRoundedRect(clipPath, 0, 0, width, height, safeRadius);
+        setBoundedCache(roundedClipPathCache, key, clipPath);
+    }
+    return clipPath;
+}
+
+function getRoundedFrameSprites(
+    width: number,
+    height: number,
+    safeRadius: number,
+    shadow: boolean,
+    border: boolean,
+    borderColor: string,
+): { under: Image | null; over: Image | null } {
+    const key = `${width}x${height}:${safeRadius}:${shadow ? 1 : 0}:${border ? borderColor : ''}`;
+    const cached = roundedFrameSpriteCache.get(key);
+    if (cached) return cached;
+
+    let under: Image | null = null;
+    if (shadow) {
+        const underCanvas = new Canvas(width + 4, height + 6);
+        underCanvas.gpu = false;
+        const uctx = underCanvas.getContext('2d');
+        uctx.fillStyle = 'rgba(150, 0, 51, 0.09)';
+        titleMatchedRoundedRectPath(uctx, 1, 2, width, height, safeRadius);
+        uctx.fill();
+        uctx.fillStyle = 'rgba(150, 0, 51, 0.045)';
+        titleMatchedRoundedRectPath(uctx, 2, 4, width, height, safeRadius);
+        uctx.fill();
+        under = new Image(underCanvas.toBufferSync('png'));
+    }
+
+    let over: Image | null = null;
+    if (border) {
+        const overCanvas = new Canvas(width + 2, height + 2);
+        overCanvas.gpu = false;
+        const octx = overCanvas.getContext('2d');
+        octx.strokeStyle = borderColor;
+        octx.lineWidth = 1;
+        titleMatchedRoundedRectPath(octx, 1.5, 1.5, width - 1, height - 1, Math.max(0, safeRadius - 0.5));
+        octx.stroke();
+        over = new Image(overCanvas.toBufferSync('png'));
+    }
+
+    return setBoundedCache(roundedFrameSpriteCache, key, { under, over });
 }
 
 export function drawRoundedImage(
@@ -338,6 +417,37 @@ export function drawRoundedImage(
     }: RoundedImageOptions = {},
 ): void {
     const safeRadius = Math.max(0, Math.min(radius, width / 2, height / 2));
+    const m = ctx.currentTransform;
+    const isUnscaledAxisAligned =
+        width > 0 &&
+        height > 0 &&
+        width <= 512 &&
+        height <= 512 &&
+        Number.isInteger(width) &&
+        Number.isInteger(height) &&
+        Math.abs(m.a - 1) < 1e-6 &&
+        Math.abs(m.d - 1) < 1e-6 &&
+        Math.abs(m.b) < 1e-6 &&
+        Math.abs(m.c) < 1e-6;
+
+    if (isUnscaledAxisAligned) {
+        const clipPath = getRoundedClipPath(width, height, safeRadius);
+        const sprites = (shadow || border)
+            ? getRoundedFrameSprites(width, height, safeRadius, shadow, border, borderColor)
+            : null;
+        if (sprites?.under) {
+            ctx.drawImage(sprites.under, x, y);
+        }
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.clip(clipPath);
+        drawCrispImage(ctx, image, 0, 0, width, height);
+        ctx.restore();
+        if (sprites?.over) {
+            ctx.drawImage(sprites.over, x - 1, y - 1);
+        }
+        return;
+    }
 
     if (shadow) {
         ctx.save();

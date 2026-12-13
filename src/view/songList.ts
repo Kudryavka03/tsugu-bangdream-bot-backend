@@ -1,12 +1,12 @@
 import { Song, SongMetaSkill, difficultyNameList, getAllSongsCached } from "@/types/Song";
 import mainAPI, { preCacheIcon } from "@/types/_Main"
 import { match, checkRelationList, createFullNameMatcher, FuzzySearchResult } from "@/fuzzySearch"
-import { Canvas } from 'skia-canvas'
+import { Canvas, Image } from 'skia-canvas'
 import { drawTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
 import { drawDatablockHorizontal } from "@/components/dataBlock";
 import { drawSongInListForQuerySongInto } from '@/components/list/song';
-import { drawDottedLine } from '@/image/dottedLine';
+import { drawDottedLineImage } from '@/image/dottedLine';
 import { getOptDrawCount } from '@/components/utils';
 import { Server } from '@/types/Server';
 import { globalDefaultServer } from '@/config';
@@ -37,8 +37,8 @@ if (!isMainThread && parentPort) {
   }
 
 
-// 紧凑化虚线分割
-const line = drawDottedLine({
+// 紧凑化虚线分割（预栅格化复用位图）
+const line = drawDottedLineImage({
     width: 800,
     height: 10,
     // Cover the ID and jacket columns as well as the title/meta column.
@@ -104,11 +104,11 @@ async function renderSongList(tempSongList: Song[], displayedServerList: Server[
         noFever: getSongMetaReference(false)
     }
 
-    var songImageListHorizontal: Canvas[] = [];
+    var songImageListHorizontal: Array<Canvas | Image> = [];
     const maxCount = getOptDrawCount(tempSongList.length, 1000, 85, 10, 30)
     const columnSeparatorHeight = ((maxCount - 0.2) * 85)
     //表格用默认竖向虚线
-    const line2: Canvas = drawDottedLine({
+    const line2: Image = drawDottedLineImage({
         width: 30,
         height: columnSeparatorHeight,
         startX: 10,
@@ -156,7 +156,7 @@ async function renderSongList(tempSongList: Song[], displayedServerList: Server[
         imageList: all,
         useEasyBG: true,
         compress: compress,
-        highClarity: true,
+        releaseCanvasAfterEncode: true,
     })
     //return {{buffer},transferList: [buffer.buffer]}
     //console.log(Date.now())

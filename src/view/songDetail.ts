@@ -158,7 +158,6 @@ export async function drawSongDetail(song: Song, displayedServerList: Server[] =
         imageList: all,
         usePureBG: true,
         compress: compress,
-        highClarity: true,
     })
     return [buffer]
 }

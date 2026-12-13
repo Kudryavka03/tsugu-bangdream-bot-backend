@@ -6,15 +6,17 @@ import { getSongMetaReference } from "@/types/SongQueryMeta"
 import { drawText, drawTextToCtx } from "@/image/text"
 import {
     drawDifficulity,
+    drawDifficulityImage,
     drawDifficulityListInListWithNotesInto,
     drawDifficulityListWithDiff,
 } from "@/components/list/difficulty"
 import { globalDefaultServer, serverNameFullList } from "@/config"
 import { drawList } from '../list'
-import { drawDottedLine } from '@/image/dottedLine'
+import { drawDottedLineImage } from '@/image/dottedLine'
 import { formatSeconds } from './time'
 import mainAPI from '@/types/_Main'
 import { drawRoundedImage } from '@/image/surfaceShadow'
+import { drawChild } from '@/image/resample'
 
 type SongListMetaSkill = ReturnType<typeof getSongMetaReference>
 const difficultyShortNames = ['EZ', 'NM', 'HD', 'EX', 'SP']
@@ -155,7 +157,7 @@ export async function drawSongInListForQuerySongInto(
     if (difficulty == null) {
         await drawDifficulityListInListWithNotesInto(ctx, x + rowWidth, y + 75 / 2, song, 50, 10)
     } else {
-        const difficultyImage = await drawDifficulity(difficulty, song.difficulty[difficulty].playLevel, 45, true, song.notes?.[difficulty])
+        const difficultyImage = await drawDifficulityImage(difficulty, song.difficulty[difficulty].playLevel, 45, true, song.notes?.[difficulty])
         ctx.drawImage(difficultyImage, x + rowWidth - difficultyImage.width, y + 75 / 2 - difficultyImage.height / 2)
     }
 }
@@ -203,7 +205,7 @@ export async function drawSongInListInto(
     if (difficulty == undefined) {
         await drawDifficulityListInListWithNotesInto(ctx, x + rowWidth, y + 75 / 2, song, 50, 10)
     } else {
-        const difficultyImage = await drawDifficulity(difficulty, song.difficulty[difficulty].playLevel, 45, true, song.notes?.[difficulty])
+        const difficultyImage = await drawDifficulityImage(difficulty, song.difficulty[difficulty].playLevel, 45, true, song.notes?.[difficulty])
         ctx.drawImage(difficultyImage, x + rowWidth - difficultyImage.width, y + 75 / 2 - difficultyImage.height / 2)
     }
 }
@@ -214,7 +216,7 @@ export async function drawSongInList(song: Song, difficulty?: number, text?: str
     return canvas
 }
 
-const embeddedSongLine = drawDottedLine({
+const embeddedSongLine = drawDottedLineImage({
     width: 760,
     height: 10,
     startX: 5,
@@ -311,8 +313,8 @@ export async function drawSongInListBig(song: Song, difficulty?: number, display
     var topHeight = titleImage.height + bandImage.height
     var canvas = new Canvas(width, jacketSize + 150 + topHeight)
     var ctx = canvas.getContext("2d")
-    ctx.drawImage(titleImage, 20, 0)
-    ctx.drawImage(bandImage, 20, titleImage.height)
+    drawChild(ctx, titleImage, 20, 0)
+    drawChild(ctx, bandImage, 20, titleImage.height)
     drawRoundedImage(
         ctx,
         await song.getSongJacketImage(),
@@ -329,7 +331,7 @@ export async function drawSongInListBig(song: Song, difficulty?: number, display
         maxWidth: jacketSize,
         color: '#a7a7a7'
     })
-    ctx.drawImage(IDImage, (width - jacketSize) / 2, topHeight + spacing + jacketSize)
+    drawChild(ctx, IDImage, (width - jacketSize) / 2, topHeight + spacing + jacketSize)
     var difficultyImage = await drawDifficulityListWithDiff(song, difficulty, 60, 10)
     // if (difficulty == undefined) {
     //     var difficultyImage = drawDifficulityList(song, 60, 10)
@@ -337,7 +339,7 @@ export async function drawSongInListBig(song: Song, difficulty?: number, display
     // else {
     //     var difficultyImage = drawDifficulity(difficulty, song.difficulty[difficulty].playLevel, 45)
     // }
-    ctx.drawImage(difficultyImage, (width - difficultyImage.width) / 2, jacketSize + IDImage.height + spacing + spacing + topHeight)
+    drawChild(ctx, difficultyImage, (width - difficultyImage.width) / 2, jacketSize + IDImage.height + spacing + spacing + topHeight)
     return canvas
 }
 export async function drawSongInListMid(song: Song, difficulty?: number, displayedServerList: Server[] = globalDefaultServer): Promise<Canvas> {
@@ -353,7 +355,7 @@ export async function drawSongInListMid(song: Song, difficulty?: number, display
         maxWidth: jacketSize,
         color: '#a7a7a7'
     })
-    ctx.drawImage(IDImage, 0, jacketSize)
+    drawChild(ctx, IDImage, 0, jacketSize)
     var difficultyImage = await drawDifficulity(difficulty, song.difficulty[difficulty].playLevel, 60)
     // if (difficulty == undefined) {
     //     var difficultyImage = drawDifficulityList(song, 60, 10)
@@ -361,6 +363,6 @@ export async function drawSongInListMid(song: Song, difficulty?: number, display
     // else {
     //     var difficultyImage = drawDifficulity(difficulty, song.difficulty[difficulty].playLevel, 45)
     // }
-    ctx.drawImage(difficultyImage, jacketSize + spacing, (jacketSize - difficultyImage.height) / 2)
+    drawChild(ctx, difficultyImage, jacketSize + spacing, (jacketSize - difficultyImage.height) / 2)
     return canvas
 }

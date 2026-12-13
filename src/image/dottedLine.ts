@@ -1,4 +1,4 @@
-import { Canvas } from 'skia-canvas';
+import { Canvas, Image } from 'skia-canvas';
 import { GUIDE_THEME } from '@/image/theme';
 
 interface DrawDottedLineOptions {
@@ -29,6 +29,7 @@ export function drawDottedLine(options: DrawDottedLineOptions): Canvas {
   } = options;
 
   const canvas = new Canvas(width, height);
+  canvas.gpu = false;
   const ctx = canvas.getContext('2d');
   if (width <= 0 || height <= 0) return canvas;
 
@@ -84,4 +85,9 @@ export function drawDottedLine(options: DrawDottedLineOptions): Canvas {
   ctx.restore();
 
   return canvas;
+}
+
+/** Pre-rasterized dotted separator Image so long lists reuse one bitmap instead of replaying dash paths. */
+export function drawDottedLineImage(options: DrawDottedLineOptions): Image {
+  return new Image(drawDottedLine(options).toBufferSync('png'));
 }

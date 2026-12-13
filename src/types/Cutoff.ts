@@ -10,6 +10,8 @@ import { getDateByServerTimezone, GetProbablyTimeDifference, getServerUtcOffset,
 import { hasSubscriptCache, readSubscriptCache } from './CutoffCacheSystem';
 import { computeCutoffSpeedByTime, HourlySpeedPoint, sampleCutoffHourlySpeed } from './cutoffCompareHelper';
 
+const LOCAL_TZ_OFFSET_MINUTES = new Date().getTimezoneOffset();
+
 export type ManualCutoffOptions = {
     startAt: number;
     endAt: number;
@@ -272,11 +274,8 @@ export class Cutoff {
         }
     }
     checkCanBeReduce(timestamp:number){   // 只允许15/45分的数据被用于预测。
-        let tempDateMin = new Date(timestamp).getMinutes()
-        if (tempDateMin == 15 || tempDateMin == 45){
-            return true
-        }
-        return false
+        const tempDateMin = ((Math.floor(timestamp / 60000) - LOCAL_TZ_OFFSET_MINUTES) % 60 + 60) % 60;
+        return tempDateMin === 15 || tempDateMin === 45;
     }
     reduceAcc(useMillSecond:boolean = false,addLastestRecord:boolean=true,changeOrigin:boolean = false){
         var rate = 1000
@@ -751,16 +750,16 @@ export class Cutoff {
         // 莲之空是什么不认识。
         // 眩耀夜行我说真好听吧。
     }
-    getChartData(setStartToZero = false): { x: Date, y: number }[] {
+    getChartData(setStartToZero = false): { x: number, y: number }[] {
         if (this.isExist == false) {
             return [];
         }
-        let chartData: { x: Date, y: number }[] = [];
+        let chartData: { x: number, y: number }[] = [];
         if (setStartToZero) {
             let startTime = getDateByServerTimezone(this.server,this.startAt).getUTCHours()
-            chartData.push({ x: new Date(3600*1000*startTime), y: 0 });    // 从第一天具体的小时开始
+            chartData.push({ x: 3600*1000*startTime, y: 0 });    // 从第一天具体的小时开始
         } else {
-            chartData.push({ x: new Date(this.startAt), y: 0 });
+            chartData.push({ x: this.startAt, y: 0 });
         }
 
         // 在访问 this.cutoffs[0].time 之前检查 this.cutoffs 是否存在且长度大于0
@@ -779,25 +778,25 @@ export class Cutoff {
             }
             if (setStartToZero) { 
                 // 确保 tempTime 不为 null 才执行减法操作
-                chartData.push({ x: tempTime ? new Date(element.time - this.startAt) : new Date(0), y: element.ep });
+                chartData.push({ x: tempTime ? (element.time - this.startAt) : 0, y: element.ep });
             } else {
-                chartData.push({ x: new Date(element.time), y: element.ep });
+                chartData.push({ x: element.time, y: element.ep });
             }
             tempTime = element.time;
         }
         return chartData;
     }
-    getPredictChartData(setStartToZero = false): { x: Date, y: number }[] {
+    getPredictChartData(setStartToZero = false): { x: number, y: number }[] {
         if (this.isExist == false) {
             return [];
         }
         if (!this.pCutoffs) return []
-        let chartData: { x: Date, y: number }[] = [];
+        let chartData: { x: number, y: number }[] = [];
         if (setStartToZero) {
             let startTime = getDateByServerTimezone(this.server,this.startAt).getUTCHours()
-            chartData.push({ x: new Date(3600*1000*startTime), y: 0 });    // 从第一天具体的小时开始
+            chartData.push({ x: 3600*1000*startTime, y: 0 });    // 从第一天具体的小时开始
         } else {
-            chartData.push({ x: new Date(this.startAt), y: 0 });
+            chartData.push({ x: this.startAt, y: 0 });
         }
 
         // 在访问 this.cutoffs[0].time 之前检查 this.cutoffs 是否存在且长度大于0
@@ -808,9 +807,9 @@ export class Cutoff {
             const element = this.pCutoffs[i];
             if (setStartToZero) {
                 // 确保 tempTime 不为 null 才执行减法操作
-                chartData.push({ x: tempTime ? new Date(element.time - this.startAt) : new Date(0), y: element.ep });
+                chartData.push({ x: tempTime ? (element.time - this.startAt) : 0, y: element.ep });
             } else {
-                chartData.push({ x: new Date(element.time), y: element.ep });
+                chartData.push({ x: element.time, y: element.ep });
             }
             tempTime = element.time;
         }

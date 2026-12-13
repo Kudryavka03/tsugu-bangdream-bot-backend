@@ -5,7 +5,7 @@ FontLibrary.use("old", [`${assetsRootPath}/Fonts/old.ttf`])
 FontLibrary.use("FangZhengHeiTi", [`${assetsRootPath}/Fonts/FangZhengHeiTi_GBK.ttf`])
 FontLibrary.use("Montserrat", [`${assetsRootPath}/Fonts/Montserrat-ExtraBoldItalic.ttf`])
 import * as path from 'path';
-import { drawCrispImage } from './resample';
+import { drawChild, drawCrispImage } from './resample';
 import { getFontCanvasCtxFromPool } from './utils';
 import { logger } from '@/logger';
 import { LRUCache, LRUCacheAny, LRUCacheNumber } from '@/LRUCache';
@@ -443,7 +443,7 @@ export function drawTextWithImages({
                 const itemWidth = getInlineImageWidth(item, textSize);
                 const left = Math.round(x);
                 if (item instanceof Canvas) {
-                    ctx.drawImage(item, left, Math.round(centerY - item.height / 2));
+                    drawChild(ctx, item, left, Math.round(centerY - item.height / 2));
                 } else {
                     drawCrispImage(ctx, item, left, Math.round(centerY - textSize / 2), Math.max(1, Math.round(itemWidth)), Math.max(1, Math.round(textSize)));
                 }

@@ -549,7 +549,7 @@ export async function drawErrorPage(options: ErrorPageOptions): Promise<Buffer> 
             return await canvas.toBuffer('png');
         }
         const quality = getJpegQuality(canvas.width * canvas.height);
-        return await canvas.toBuffer('jpeg', { quality, downsample: false });
+        return await canvas.toBuffer('jpeg', { quality, downsample: true });
     } finally {
         canvas.width = 1;
     }

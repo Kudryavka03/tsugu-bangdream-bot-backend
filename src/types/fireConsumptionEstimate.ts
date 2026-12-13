@@ -92,16 +92,32 @@ export function estimateFireFromPlayerRating(
     if (!hasRange && (!Number.isFinite(totalPt) || totalPt <= 0)) return undefined;
     if (!rating || rating.length < 2) return undefined;
 
-    const byTime = new Map<number, number>();
-    for (const snap of rating) {
-        if (!Number.isFinite(snap.time) || !Number.isFinite(snap.value)) continue;
-        byTime.set(normalizeTs(snap.time), snap.value);
+    let isPreNormalizedSorted = true;
+    let prevTime = -Infinity;
+    for (let i = 0; i < rating.length; i++) {
+        const snap = rating[i];
+        if (!Number.isFinite(snap.time) || snap.time < 1e12 || !Number.isFinite(snap.value) || snap.time <= prevTime) {
+            isPreNormalizedSorted = false;
+            break;
+        }
+        prevTime = snap.time;
     }
-    if (byTime.size < 2) return undefined;
 
-    const timeline = [...byTime.entries()]
-        .sort((a, b) => a[0] - b[0])
-        .map(([time, value]) => ({ time, value }));
+    let timeline: PlayerRatingSnapshot[];
+    if (isPreNormalizedSorted) {
+        timeline = rating as PlayerRatingSnapshot[];
+    } else {
+        const byTime = new Map<number, number>();
+        for (const snap of rating) {
+            if (!Number.isFinite(snap.time) || !Number.isFinite(snap.value)) continue;
+            byTime.set(normalizeTs(snap.time), snap.value);
+        }
+        if (byTime.size < 2) return undefined;
+
+        timeline = [...byTime.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([time, value]) => ({ time, value }));
+    }
 
     const gaps: number[] = [];
     for (let i = 1; i < timeline.length; i++) {

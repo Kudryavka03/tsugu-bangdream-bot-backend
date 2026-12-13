@@ -1,4 +1,4 @@
-import { Chart, ChartOptions, registerables } from 'chart.js';
+import { BasicPlatform, Chart, ChartOptions, registerables } from 'chart.js';
 import { Chart as ChartJSNode } from 'chart.js/auto';
 import { Canvas, FontLibrary, loadImage } from 'skia-canvas';
 import 'chartjs-adapter-moment';
@@ -29,8 +29,8 @@ export interface RightYAxisOptions {
 }
 
 interface drawTimeLineChartOptions {
-  start: Date;
-  end: Date;
+  start: number | Date;
+  end: number | Date;
   setStartToZero?: boolean;
   data: {
     datasets: any[];
@@ -39,7 +39,73 @@ interface drawTimeLineChartOptions {
   rightYAxis?: RightYAxisOptions;
 }
 
-const MAX_CHART_POINTS_PER_DATASET = 1000
+export const MAX_CHART_POINTS_PER_DATASET = 1000
+
+export function buildLttbSeriesFromTimeline(
+  points: readonly { time: number; value: number }[],
+  startAt: number,
+  setStartToZero = false,
+  threshold = MAX_CHART_POINTS_PER_DATASET,
+): { x: number; y: number }[] {
+  if (!points || points.length === 0) return []
+  const n = points.length
+  const totalLen = n + 1
+  const x0 = setStartToZero ? 0 : startAt
+  const timeSub = setStartToZero ? startAt : 0
+
+  if (threshold >= totalLen || threshold < 3) {
+    const out = new Array<{ x: number; y: number }>(totalLen)
+    out[0] = { x: x0, y: 0 }
+    for (let i = 0; i < n; i++) {
+      out[i + 1] = { x: points[i].time - timeSub, y: points[i].value }
+    }
+    return out
+  }
+
+  const sampled = new Array<{ x: number; y: number }>(threshold)
+  sampled[0] = { x: x0, y: 0 }
+  const bucketSize = (totalLen - 2) / (threshold - 2)
+  let anchorIndex = 0
+
+  for (let i = 0; i < threshold - 2; i++) {
+    const avgRangeStart = Math.floor((i + 1) * bucketSize) + 1
+    const avgRangeEnd = Math.min(Math.floor((i + 2) * bucketSize) + 1, totalLen)
+    let avgX = 0
+    let avgY = 0
+    const avgCount = Math.max(1, avgRangeEnd - avgRangeStart)
+    for (let j = avgRangeStart; j < avgRangeEnd; j++) {
+      const p = points[j - 1]
+      avgX += p.time - timeSub
+      avgY += p.value
+    }
+    avgX /= avgCount
+    avgY /= avgCount
+
+    const rangeStart = Math.floor(i * bucketSize) + 1
+    const rangeEnd = Math.min(Math.floor((i + 1) * bucketSize) + 1, totalLen - 1)
+    const anchorX = anchorIndex === 0 ? x0 : points[anchorIndex - 1].time - timeSub
+    const anchorY = anchorIndex === 0 ? 0 : points[anchorIndex - 1].value
+    let maxArea = -1
+    let selectedIndex = rangeStart
+    for (let j = rangeStart; j < rangeEnd; j++) {
+      const p = points[j - 1]
+      const px = p.time - timeSub
+      const py = p.value
+      const area = Math.abs((anchorX - avgX) * (py - anchorY) - (anchorX - px) * (avgY - anchorY))
+      if (area > maxArea) {
+        maxArea = area
+        selectedIndex = j
+      }
+    }
+    const chosen = points[selectedIndex - 1]
+    sampled[i + 1] = { x: chosen.time - timeSub, y: chosen.value }
+    anchorIndex = selectedIndex
+  }
+
+  const last = points[n - 1]
+  sampled[threshold - 1] = { x: last.time - timeSub, y: last.value }
+  return sampled
+}
 
 function getChartPointX(point: any): number {
   return point.x instanceof Date ? point.x.getTime() : Number(point.x)
@@ -86,6 +152,40 @@ function downsampleLTTB<T extends { x: any; y: number }>(data: T[], threshold: n
   return sampled
 }
 
+function normalizeNumericChartPoints(data: any[]): { points: { x: number; y: number }[]; monotonic: boolean } {
+  const sampled = downsampleLTTB(data, MAX_CHART_POINTS_PER_DATASET)
+  let allNumeric = true
+  let monotonic = true
+  let prevX = -Infinity
+  for (let i = 0; i < sampled.length; i++) {
+    const pt = sampled[i]
+    if (typeof pt?.x !== 'number') {
+      allNumeric = false
+      break
+    }
+    if (i > 0 && pt.x < prevX) {
+      monotonic = false
+    }
+    prevX = pt.x
+  }
+  if (allNumeric) {
+    return { points: sampled, monotonic }
+  }
+  const normalized = new Array<{ x: number; y: number }>(sampled.length)
+  monotonic = true
+  prevX = -Infinity
+  for (let i = 0; i < sampled.length; i++) {
+    const pt = sampled[i]
+    const x = getChartPointX(pt)
+    if (i > 0 && x < prevX) {
+      monotonic = false
+    }
+    prevX = x
+    normalized[i] = { x, y: pt.y }
+  }
+  return { points: normalized, monotonic }
+}
+
 // 6. 主函数：生成时间轴图表
 export async function drawTimeLineChart(
   { start, end, setStartToZero = false, data, server, rightYAxis }: drawTimeLineChartOptions,
@@ -93,13 +193,16 @@ export async function drawTimeLineChart(
 ) {
   const width = widthNum;
   const height = heightNum;
-  const chartDatasets = data.datasets.map((dataset: any) => ({
-    ...dataset,
-    data: Array.isArray(dataset.data)
-      ? downsampleLTTB(dataset.data, MAX_CHART_POINTS_PER_DATASET)
-      : dataset.data,
-  }))
+  let isAllMonotonic = true
+  const chartDatasets = data.datasets.map((dataset: any) => {
+    if (!Array.isArray(dataset.data)) return dataset
+    const { points, monotonic } = normalizeNumericChartPoints(dataset.data)
+    if (!monotonic) isAllMonotonic = false
+    return { ...dataset, data: points }
+  })
   const chartData = { ...data, datasets: chartDatasets }
+  const minTs = start instanceof Date ? start.getTime() : Number(start)
+  const maxTs = end instanceof Date ? end.getTime() : Number(end)
   const weekMap = server== Server.jp?['日', '月', '火', '水', '木', '金', '土']:['日', '一', '二', '三', '四', '五', '六'];
   // 7. 创建 skia-canvas 实例
   const canvas = new Canvas(width, height);
@@ -114,8 +217,8 @@ export async function drawTimeLineChart(
           time: {
             unit: 'day',
           },
-          min: start,
-          max: end,
+          min: minTs,
+          max: maxTs,
           display: !setStartToZero,
           border: { color: GUIDE_THEME.border },
           grid: { color: GUIDE_THEME.border, drawTicks: false },
@@ -138,8 +241,8 @@ export async function drawTimeLineChart(
           time: {
             unit: 'day',
           },
-          min: start,
-          max: end,
+          min: minTs,
+          max: maxTs,
           display: true,
           border: { color: GUIDE_THEME.border },
           grid: { color: GUIDE_THEME.border, drawTicks: false },
@@ -272,12 +375,15 @@ export async function drawTimeLineChart(
   // 10. Chart.js 配置
   const config = {
     type: 'line' as const,
+    platform: BasicPlatform,
     data: chartData,
     ...(plugins.length > 0 ? { plugins } : {}),
     options: {
       ...options,
       responsive: false, // 重要：关闭 Chart.js 自适应模式
       animation: false,
+      parsing: false,
+      normalized: isAllMonotonic,
     },
   };
 
@@ -542,12 +648,15 @@ export async function drawTierChart(
   // 10. Chart.js 配置
   const config = {
     type: 'line' as const,
+    platform: BasicPlatform,
     data: chartData,
     plugins: [realTierTickPlugin],
     options: {
       ...options,
       responsive: false, // 重要：关闭 Chart.js 自适应模式
       animation: false,
+      parsing: false,
+      normalized: true,
     },
   };
 

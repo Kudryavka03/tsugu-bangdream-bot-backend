@@ -92,10 +92,10 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                 const timeOffset = setStartToZero ? cutoff.startAt : 0;
                 const history = prediction === 'current' ? [cutoff.latestCutoff] : cutoff.getPredictionHistory();
                 const data = history.length > 0
-                    ? history.map(point => ({ x: new Date(point.time - timeOffset), y: point.ep }))
-                    : [{ x: new Date(cutoff.startAt - timeOffset), y: cutoff.predictEP }];
+                    ? history.map(point => ({ x: point.time - timeOffset, y: point.ep }))
+                    : [{ x: cutoff.startAt - timeOffset, y: cutoff.predictEP }];
                 const finalPrediction = prediction === 'current' ? cutoff.predictEP : history.at(-1)?.ep ?? cutoff.predictEP;
-                data.push({ x: new Date(cutoff.endAt - timeOffset), y: finalPrediction });
+                data.push({ x: cutoff.endAt - timeOffset, y: finalPrediction });
                 datasets.push({
                     label: `T${cutoff.tier} 预测线`,
                     borderColor: [tempColor.getRGBA(1)],
@@ -127,7 +127,7 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                 textSize: 20,
             }));
             const speedData = speedPoints.map((point) => ({
-                x: new Date(point.time - timeOffset),
+                x: point.time - timeOffset,
                 y: point.speed,
             }));
             datasets.push({
@@ -160,7 +160,7 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                 label: "当前时间",
                 borderColor: [tempColor.getRGBA(1)],
                 backgroundColor: [tempColor.getRGBA(1)],
-                data: [{ x: new Date(time), y: 0 }],
+                data: [{ x: time, y: 0 }],
                 fill: false,
                 pointRadius: 10,
                 pointHoverRadius: 15,
@@ -182,11 +182,11 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                 longestTime = cutoff.endAt - cutoff.startAt
             }
         }
-        all.push(await drawTimeLineChart({ data, start: new Date(0), end: new Date(longestTime), setStartToZero, server: cutoffServer, rightYAxis }))
+        all.push(await drawTimeLineChart({ data, start: 0, end: longestTime, setStartToZero, server: cutoffServer, rightYAxis }))
         return (stackImage(all))
     }
     else {
-        all.push(await drawTimeLineChart({ data, start: new Date(cutoffList[0].startAt), end: new Date(cutoffList[0].endAt), setStartToZero, server: cutoffServer, rightYAxis }))
+        all.push(await drawTimeLineChart({ data, start: cutoffList[0].startAt, end: cutoffList[0].endAt, setStartToZero, server: cutoffServer, rightYAxis }))
         return (stackImage(all))
     }
 
@@ -204,7 +204,7 @@ export async function drawCutoffEventTopChart(
     if (CutoffEventTop == undefined) {
         return (new Canvas(1, 1))
     }
-    var allData = CutoffEventTop.getChartData(undefined,playerId);
+    var allData = CutoffEventTop.getChartData(setStartToZero, playerId, excludedPlayerIds);
     function removeBraces(text: string): string {
         var newText = text.replace(/\[[^\]]*\]/g, "");
         return newText;
@@ -227,7 +227,7 @@ export async function drawCutoffEventTopChart(
         colorNumber++
     }
     var data = { datasets: datasets }
-    return await drawTimeLineChart({ data, start: new Date(CutoffEventTop.startAt), end: new Date(CutoffEventTop.endAt), setStartToZero }, true,w,h)
+    return await drawTimeLineChart({ data, start: CutoffEventTop.startAt, end: CutoffEventTop.endAt, setStartToZero }, true,w,h)
 }
 // 给歌榜all 单独一个cutoff draw。歌榜使用一个全新的图标方式，他不反映个歌榜的趋势，而是反映歌榜每个Tier之间的下降趋势
 export async function drawCutoffChartSongAll(cutoffList: Cutoff[], setStartToZero = false, server: Server = Server['jp'], drawPredict = false, prediction: boolean | 'current' = true) {
@@ -267,7 +267,7 @@ export async function drawCutoffChartSongAll(cutoffList: Cutoff[], setStartToZer
                 label: "当前时间",
                 borderColor: [tempColor.getRGBA(1)],
                 backgroundColor: [tempColor.getRGBA(1)],
-                data: [{ x: new Date(time), y: 0 }],
+                data: [{ x: time, y: 0 }],
                 fill: false,
                 pointRadius: 10,
                 pointHoverRadius: 15,

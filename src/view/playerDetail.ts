@@ -170,6 +170,9 @@ export async function drawPlayerDetail(playerId: number, mainServer: Server, use
             text: ' ',
             BGimage: BGDefaultImage,
             compress: compress,
+            jpegQuality: 0.95,
+            force444: true,
+            releaseCanvasAfterEncode: true,
         })
         result.push(buffer)
         return result

@@ -218,7 +218,7 @@ async function encodeEventPage(rows: Canvas[], page: EventListPage, title: Canva
         }
         body = await drawDatablockHorizontal({ list: images });
         if (checkpoint) await checkpoint();
-        return await outputFinalBuffer({ imageList: tips ? [title, body, tips] : [title, body], useEasyBG: true, compress, highClarity: true, releaseCanvasAfterEncode: releaseAfterEncode });
+        return await outputFinalBuffer({ imageList: tips ? [title, body, tips] : [title, body], useEasyBG: true, compress, releaseCanvasAfterEncode: releaseAfterEncode });
     } finally {
         if (releaseAfterEncode) {
             if (body) body.width = 1;
@@ -242,7 +242,7 @@ function drawEventColumn(rows: Canvas[], column: EventListColumn): Canvas {
     // A single short activity can be narrower than the shared row separators.
     if (content.width === column.width) return content;
     const canvas = new Canvas(column.width, content.height);
-    canvas.getContext('2d').drawImage(content, 0, 0);
+    canvas.getContext('2d').drawCanvas(content, 0, 0);
     return canvas;
 }
 
@@ -336,8 +336,8 @@ async function drawEventInList(event: Event, displayedServerList: Server[], main
     const rowCanvas = new Canvas(Math.max(topW, cardsWithStamps.width), topH + cardsWithStamps.height);
     const rctx = rowCanvas.getContext('2d');
     drawCrispImage(rctx, banner, 0, 0, bannerW, eventBannerHeight);
-    rctx.drawImage(title, textX, 0);
-    rctx.drawImage(text, textX, title.height);
-    rctx.drawImage(cardsWithStamps, 0, topH);
+    rctx.drawCanvas(title, textX, 0);
+    rctx.drawCanvas(text, textX, title.height);
+    rctx.drawCanvas(cardsWithStamps, 0, topH);
     return rowCanvas;
 }

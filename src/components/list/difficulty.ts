@@ -1,16 +1,17 @@
-import { Canvas, CanvasRenderingContext2D } from 'skia-canvas'
+import { Canvas, CanvasRenderingContext2D, Image } from 'skia-canvas'
 import { Song } from "@/types/Song"
 import { drawText, drawTextMeasureText, drawTextToCtx, releaseCanvas } from "@/image/text"
 import { difficultyColorList } from "@/types/Song"
 
 const difficultyCanvasCache = new Map<string, Canvas>()
+const difficultyImageCache = new Map<string, Image>()
 const notesLineCanvasHeightCache = new Map<number, number>()
 
 function getNotesCanvasHeight(imageHeight: number): number {
     let cached = notesLineCanvasHeightCache.get(imageHeight)
     if (cached === undefined) {
         const textSize = imageHeight / 3.5
-        cached = new Canvas(1, textSize * 4 / 3).height
+        cached = Math.fround(textSize * 4 / 3)
         notesLineCanvasHeightCache.set(imageHeight, cached)
     }
     return cached
@@ -38,14 +39,14 @@ export async function drawDifficulityListInListWithNotesInto(
 
     for (let idx = 0; idx < difficultyKeys.length; idx++) {
         const i = parseInt(difficultyKeys[idx])
-        const diffCanvas = await drawDifficulity(i, song.difficulty[i].playLevel, imageHeight - 10)
-        const diffW = diffCanvas.width
+        const diffImage = await drawDifficulityImage(i, song.difficulty[i].playLevel, imageHeight - 10)
+        const diffW = diffImage.width
         const blockX = baseX + i * (imageHeight + spacing)
 
-        ctx.drawImage(diffCanvas, blockX, baseY + 2)
+        ctx.drawImage(diffImage, blockX, baseY + 2)
 
         const noteStr = !hasNotes ? "?" : song.notes[i].toString()
-        const noteW = Math.max(1, new Canvas(Math.max(1, drawTextMeasureText(noteStr, notesTextSize, 'old')), 1).width)
+        const noteW = Math.max(1, Math.fround(drawTextMeasureText(noteStr, notesTextSize, 'old')))
         const notesTextX = blockX + diffW / 2 - noteW / 2 + 0.55
         const notesTextY = baseY + imageHeight - notesCanvasHeight + 11
 
@@ -74,7 +75,7 @@ export async function drawDifficulityList(song: Song, imageHeight: number = 60, 
     var ctx = canvas.getContext("2d")
     for (var d in song.difficulty) {
         let i = parseInt(d)
-        ctx.drawImage(await drawDifficulity(i, song.difficulty[i].playLevel, imageHeight), i * (imageHeight + spacing), 0)
+        ctx.drawCanvas(await drawDifficulity(i, song.difficulty[i].playLevel, imageHeight), i * (imageHeight + spacing), 0)
     }
     return canvas
 }
@@ -82,10 +83,10 @@ export async function drawDifficulityList2(song: Song, imageHeight: number = 60,
     var difficultyCount = Object.keys(song.difficulty).length
     var canvas = new Canvas(imageHeight * difficultyCount + (difficultyCount - 1) * spacing, imageHeight)
     var ctx = canvas.getContext("2d")
-    ctx.drawImage(new Canvas(imageHeight, imageHeight),10,10)
+    ctx.drawCanvas(new Canvas(imageHeight, imageHeight),10,10)
     for (var d in song.difficulty) {
         let i = parseInt(d)
-        ctx.drawImage(await drawDifficulity(i, song.difficulty[i].playLevel, imageHeight), i * (imageHeight + spacing), 0)
+        ctx.drawCanvas(await drawDifficulity(i, song.difficulty[i].playLevel, imageHeight), i * (imageHeight + spacing), 0)
     }
     
     return canvas
@@ -93,13 +94,13 @@ export async function drawDifficulityList2(song: Song, imageHeight: number = 60,
 export async function drawDifficulityWithNotes(difficultyType: number, playLevel: number, imageHeight: number,choose: boolean = true,notes?:number) {
     var tempcanv = new Canvas(imageHeight, imageHeight + 30)
     var ctx = tempcanv.getContext("2d")
-    ctx.drawImage(await drawDifficulity(difficultyType,playLevel,imageHeight,choose),0,8)
+    ctx.drawCanvas(await drawDifficulity(difficultyType,playLevel,imageHeight,choose),0,8)
     const notesText = await drawText({
         textSize: imageHeight / 3.5,
         text: notes.toString(),
         maxWidth: imageHeight * 3.5
     });
-    ctx.drawImage(notesText,(tempcanv.width -  notesText.width)/2,imageHeight+8)
+    ctx.drawCanvas(notesText,(tempcanv.width -  notesText.width)/2,imageHeight+8)
     return tempcanv
 }
 
@@ -109,6 +110,7 @@ export async function drawDifficulity(difficultyType: number, playLevel: number,
     const cachedCanvas = difficultyCanvasCache.get(cacheKey)
     if (cachedCanvas) return cachedCanvas
     var tempcanv = new Canvas(imageHeight, notes?imageHeight+30:imageHeight)
+    tempcanv.gpu = false
     var ctx = tempcanv.getContext("2d")
     let offset = notes?8:0
     //if (notes) ctx.drawImage(null,0,8)
@@ -132,17 +134,28 @@ export async function drawDifficulity(difficultyType: number, playLevel: number,
         text: playLevel.toString(),
         maxWidth: imageHeight * 3
     })
-    ctx.drawImage(levelText, imageHeight / 2 - levelText.width / 2, (imageHeight / 2) + offset - levelText.height / 2)
+    ctx.drawCanvas(levelText, imageHeight / 2 - levelText.width / 2, (imageHeight / 2) + offset - levelText.height / 2)
     if(notes){
         const notesText = await drawText({
             textSize: imageHeight / 3.5,
             text: notes.toString(),
             maxWidth: imageHeight * 3.5
         });
-        ctx.drawImage(notesText,(tempcanv.width -  notesText.width)/2,imageHeight+offset)
+        ctx.drawCanvas(notesText,(tempcanv.width -  notesText.width)/2,imageHeight+offset)
     }
     difficultyCanvasCache.set(cacheKey, tempcanv)
     return (tempcanv)
+}
+
+/** Pre-rasterized cached difficulty badge Image for dense song lists. */
+export async function drawDifficulityImage(difficultyType: number, playLevel: number, imageHeight: number, choose: boolean = true, notes?: number): Promise<Image> {
+    const cacheKey = `${difficultyType}:${playLevel}:${imageHeight}:${choose ? 1 : 0}:${notes ?? ''}`
+    const cachedImage = difficultyImageCache.get(cacheKey)
+    if (cachedImage) return cachedImage
+    const canvas = await drawDifficulity(difficultyType, playLevel, imageHeight, choose, notes)
+    const image = new Image(canvas.toBufferSync('png'))
+    difficultyImageCache.set(cacheKey, image)
+    return image
 }
 
 export async function drawDifficulity2(difficultyType: number, playLevel: number, imageHeight: number,notes:number) {
@@ -180,13 +193,13 @@ export async function drawDifficulityListWithNotes(song: Song, imageHeight: numb
     var ctx = canvas.getContext("2d")
     for (const difficultyId of difficultyIds) {
         const x = difficulty == null ? difficultyId * (imageHeight + spacing) : 0
-        ctx.drawImage(await drawDifficulity(difficultyId, song.difficulty[difficultyId].playLevel, imageHeight), x + imageHeight / 2, 0)
+        ctx.drawCanvas(await drawDifficulity(difficultyId, song.difficulty[difficultyId].playLevel, imageHeight), x + imageHeight / 2, 0)
         let notesText = await drawText({
             textSize: imageHeight / 3 * 2,
             text: song.notes?.[difficultyId]?.toString() ?? '?',
             maxWidth: imageHeight * 3
         })
-        ctx.drawImage(notesText, x + imageHeight - notesText.width / 2, imageHeight * 7 / 6)
+        ctx.drawCanvas(notesText, x + imageHeight - notesText.width / 2, imageHeight * 7 / 6)
 
     }
     return canvas
@@ -198,7 +211,7 @@ export async function drawDifficulityListWithDiff(song: Song, difficulty: number
     var ctx = canvas.getContext("2d")
     for (var d in song.difficulty) {
         let i = parseInt(d)
-        ctx.drawImage(await drawDifficulity(i, song.difficulty[i].playLevel, imageHeight, i == difficulty), i * (imageHeight + spacing), 0)
+        ctx.drawCanvas(await drawDifficulity(i, song.difficulty[i].playLevel, imageHeight, i == difficulty), i * (imageHeight + spacing), 0)
     }
     return canvas
 }

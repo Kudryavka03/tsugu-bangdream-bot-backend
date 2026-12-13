@@ -1,8 +1,6 @@
 import { Song, difficultyName } from '@/types/Song'
 import { Band } from '@/types/Band'
-import * as BestdoriPreview from '@/components/BestdoriPreview.cjs'
-import { getServerByPriority } from '@/types/Server'
-import { Server } from '@/types/Server'
+import { getServerByPriority, Server } from '@/types/Server'
 import { Bestdoriurl, assetsRootPath, globalDefaultServer, projectRoot, serverNameFullList } from '@/config';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -17,9 +15,9 @@ function getBestdoriPreviewPool(): Piscina {
         const workerPath = fs.existsSync(localWorker) ? localWorker : fallbackWorker;
         BestdoriPreviewPool = new Piscina({
             filename: workerPath,
-            minThreads: 0,
+            minThreads: 1,
             maxThreads: 1,
-            idleTimeout: 60000,
+            idleTimeout: Infinity,
             execArgv: [],
             env: { ...process.env, PROJECT_ROOT: __dirname, ASROOT: assetsRootPath },
         });
@@ -71,7 +69,8 @@ export async function drawSongChart(songId: number, difficultyId: number, displa
     level: song.difficulty[difficultyId].playLevel,
     diff: difficultyName[difficultyId],
     cover: await coverBuffer,
-    mirror: isMirrored
+    mirror: isMirrored,
+    compress: compress !== false,
     },chartData},{name:'DrawPreview'})
     //console.log(buffer.buffer, buffer.byteOffset, buffer.length)
     const chartBuffer = Buffer.from(buffer.buffer);

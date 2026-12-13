@@ -3,7 +3,7 @@ import { Character } from "@/types/Character";
 import mainAPI, { setMainAPI } from "@/types/_Main"
 import { match, checkRelationList, FuzzySearchResult } from "@/fuzzySearch"
 import { Canvas, CanvasRenderingContext2D } from 'skia-canvas'
-import { drawCardIcon, loadImageOnce } from "@/components/card"
+import { drawCardIconInto } from "@/components/card"
 import { drawDatablockHorizontal } from '@/components/dataBlock';
 import { drawTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
@@ -293,9 +293,9 @@ async function drawCardListLineInto(
     const batchSize = checkpoint ? 4 : sorted.length;
     for (let start = 0; start < sorted.length; start += batchSize) {
         if (checkpoint) await checkpoint();
-        const icons = await collectCardDraws(
-            sorted.slice(start, start + batchSize).map(card =>
-                drawCardIcon({
+        await collectCardDraws(
+            sorted.slice(start, start + batchSize).map((card, offset) =>
+                drawCardIconInto(ctx, (start + offset) * cardColumnWidth, yOffset, {
                     card,
                     trainingStatus: afterTraining,
                     cardIdVisible: true,
@@ -304,10 +304,6 @@ async function drawCardListLineInto(
             ),
             checkpoint,
         );
-        for (const [offset, icon] of icons.entries()) {
-            const x = (start + offset) * cardColumnWidth;
-            ctx.drawImage(icon, x, yOffset);
-        }
     }
 }
 

@@ -4,11 +4,11 @@ import { logger } from '@/logger';
 import { drawDecoratedImage, getLogicalHeight } from '@/image/surfaceShadow';
 import { getJpegQuality } from '@/image/jpegQuality';
 var useGpu = false  // 控制是否使用GPU
-/** 预判整图压缩体积接近或超过 5MB 的像素阈值（约 1800 万像素），强制启用色度降采样 */
-export const ESTIMATED_5MB_PIXEL_THRESHOLD = 18_000_000;
+/** JPEG 色度降采样像素阈值（超过 5.0 MPx 才启用 4:2:0 降采样，不超过的不降采样） */
+export const JPEG_DOWNSAMPLE_PIXEL_THRESHOLD = 5_000_000;
+export const ESTIMATED_5MB_PIXEL_THRESHOLD = JPEG_DOWNSAMPLE_PIXEL_THRESHOLD;
 /** 绘制阶段像素上限，超出时在分配画布前按比例降分辨率绘制，兼顾体积与内存性能 */
 export const MAX_PRE_ENCODE_PIXELS = 42_000_000;
-const DEFAULT_JPEG_DOWNSAMPLE_PIXEL_THRESHOLD = 3_000_000;
 
 interface outputFinalOptions {
     startWithSpace?: boolean;
@@ -18,6 +18,8 @@ interface outputFinalOptions {
     BGimage?: Image;
     compress?: boolean;
     highClarity?: boolean;
+    jpegQuality?: number;
+    force444?: boolean;
     maxPixels?: number;
     releaseCanvasAfterEncode?: boolean;
     usePureBG?: boolean;
@@ -29,10 +31,9 @@ export function resolveJpegEncodeOptions(
     pixels: number,
     highClarity = false,
 ): { quality: number; downsample: boolean } {
-    const downsampleThreshold = highClarity ? ESTIMATED_5MB_PIXEL_THRESHOLD : DEFAULT_JPEG_DOWNSAMPLE_PIXEL_THRESHOLD;
     return {
         quality: getJpegQuality(pixels),
-        downsample: pixels >= downsampleThreshold,
+        downsample: highClarity ? pixels > JPEG_DOWNSAMPLE_PIXEL_THRESHOLD : true,
     };
 }
 
@@ -113,7 +114,7 @@ export var outputFinalCanv = async function ({ imageList,
             
     }
     else  {
-        ctx.drawImage(await CreateBG({
+        ctx.drawCanvas(await CreateBG({
             text,
             image: BGimage,
             width: canvasW,
@@ -136,7 +137,7 @@ export var outputFinalCanv = async function ({ imageList,
     for (var i = 0; i < imageList.length; i++) {
         const component = imageList[i]
         // Replay vector drawing at the protected size without rasterizing the component first.
-        drawDecoratedImage(ctx, component, 0, allH2, preScale < 1)
+        drawDecoratedImage(ctx, component, 0, allH2, true)
         allH2 = allH2 + getLogicalHeight(component)
         allH2 += componentGap
     }
@@ -158,6 +159,8 @@ export var outputFinalBuffer = async function ({
     BGimage,
     compress = true,
     highClarity = false,
+    jpegQuality,
+    force444 = false,
     maxPixels,
     releaseCanvasAfterEncode = false,
     usePureBG = false,
@@ -180,8 +183,12 @@ export var outputFinalBuffer = async function ({
     try {
         if (compress != undefined && compress) {
             const pixels = tempcanv.height * tempcanv.width
-            const jpegOptions = resolveJpegEncodeOptions(pixels, highClarity)
-            if (jpegOptions.downsample) {
+            const baseJpegOptions = resolveJpegEncodeOptions(pixels, highClarity)
+            const jpegOptions = {
+                quality: jpegQuality ?? baseJpegOptions.quality,
+                downsample: force444 ? false : baseJpegOptions.downsample,
+            }
+            if (jpegOptions.downsample && pixels > JPEG_DOWNSAMPLE_PIXEL_THRESHOLD) {
                 logger(
                     'imageOutput',
                     `触发降采样编码: ${tempcanv.width}x${tempcanv.height} (${(pixels / 1e6).toFixed(2)}M px), quality=${jpegOptions.quality}, downsample=true`,

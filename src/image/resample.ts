@@ -94,7 +94,11 @@ export function drawCrispImage(
             Number.isInteger(dx) &&
             Number.isInteger(dy)
         ) {
-            ctx.drawImage(source, dx, dy);
+            if (source instanceof Canvas) {
+                ctx.drawCanvas(source, dx, dy);
+            } else {
+                ctx.drawImage(source, dx, dy);
+            }
             return;
         }
         const needEnableSmoothing = !ctx.imageSmoothingEnabled;
@@ -141,4 +145,19 @@ export function drawCrispImage(
     ctx.fillStyle = pattern;
     ctx.fillRect(dx, dy, dw, dh);
     ctx.restore();
+}
+
+/** Draw an unscaled child Canvas or Image at (dx, dy), avoiding offscreen rasterization for Canvas children. */
+export function drawChild(
+    ctx: CanvasRenderingContext2D,
+    source: Canvas | Image,
+    dx: number,
+    dy: number,
+): void {
+    if (!source || source.width <= 0 || source.height <= 0) return;
+    if (source instanceof Canvas) {
+        ctx.drawCanvas(source, dx, dy);
+    } else if (source.complete) {
+        ctx.drawImage(source, dx, dy);
+    }
 }

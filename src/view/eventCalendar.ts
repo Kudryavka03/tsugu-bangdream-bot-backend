@@ -160,7 +160,7 @@ function drawAlignedRoundedCalendarThumb(
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     if (source instanceof Canvas) {
         // Card icons are already rendered at the exact physical size.
-        ctx.drawImage(source, physX, physY);
+        ctx.drawCanvas(source, physX, physY);
     } else {
         drawCrispImage(ctx, source, physX, physY, physSize, physSize);
     }

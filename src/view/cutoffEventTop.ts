@@ -64,8 +64,7 @@ export async function drawTopRateScatter(eventId: number, playerId: number, tier
         return [`${serverName} 活动 ${eventId} 的最新前十榜单中没有该排名`];
     }
 
-    const rating = getRatingByPlayer(cutoff.points, selectedId)
-        .map(({ time, value }) => ({ time: normalizeTimestamp(time), value }))
+    const rating = cutoff.getPlayerSnapshotTimeline(selectedId, 'desc', true)
         .filter(({ time }) => Number.isFinite(time));
     if (!rating.some(({ value }) => Number.isFinite(value) && value >= 0)) {
         return [`玩家 ${selectedId} 在${serverName}活动 ${eventId} 中没有前十记录`];
@@ -176,7 +175,7 @@ export async function drawCutoffEventTop(
             return [`错误: ${serverNameFullList[mainServer]} 活动不存在或数据不足`];
         }
 
-        const { cutoffs, latestRanking } = getTopTierHistory(cutoffEventTop.points);
+        const { cutoffs, latestRanking } = cutoffEventTop.getTopTierHistory(10);
         const latestCutoff = cutoffs.at(-1);
         if (!latestCutoff) {
             return [`错误: ${serverNameFullList[mainServer]} ${eventId} 前十数据不足`];
@@ -232,8 +231,7 @@ async function drawCutoffEventTopPlayers(
     let excludedPlayerIds: Set<number> | undefined;
     if (memorial) {
         excludedPlayerIds = new Set();
-        for (const point of cutoff.points) {
-            const uid = Number(point.uid);
+        for (const uid of cutoff.getTrackedUids()) {
             if (!finalists.has(uid)) excludedPlayerIds.add(uid);
         }
     }
@@ -269,8 +267,8 @@ async function drawCutoffEventTopTips(event: Event, cutoff: CutoffEventTop, rank
     const avgScore = await getTop10AvgScore(event, cutoff.server, null, cutoff);
     const t1 = ranking[0];
     const t10 = ranking[9];
-    const t1Fire = estimateFireFromEventTopPoints(cutoff.points, t1.uid, t1.point, event.eventType);
-    const t10Fire = estimateFireFromEventTopPoints(cutoff.points, t10.uid, t10.point, event.eventType);
+    const t1Fire = estimateFireFromPlayerRating(cutoff.getPlayerSnapshotTimeline(t1.uid, 'asc', true), t1.point, event.eventType);
+    const t10Fire = estimateFireFromPlayerRating(cutoff.getPlayerSnapshotTimeline(t10.uid, 'asc', true), t10.point, event.eventType);
     return drawTips({ text: formatTop10FireTips(avgScore, t1Fire, t10Fire) });
 }
 
@@ -345,7 +343,7 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
     }
     const event = new Event(eventId)
     const eventType = event.eventType ?? mainAPI['events']?.[eventId]?.eventType
-    const playerRating = getRatingByPlayer(cutoffEventTop.points, playerId)
+    const playerRating = cutoffEventTop.getPlayerSnapshotTimeline(playerId, 'desc', false)
     const hasLimit = limit != undefined && (limit.min != undefined || limit.max != undefined)
     const changeRange = day && day > 0 ? getEventDayRange(cutoffEventTop.startAt, mainServer, day) : undefined
     const changeBegin = changeRange?.begin
@@ -688,7 +686,7 @@ export async function drawTopRateSleep(eventId: number, playerId: number, tier: 
     var all = [];
     const timeColumnWidth = 560
     var breakTime = 1490000 // 如果间隔相差25min则认定为休息
-    const playerRating = getRatingByPlayer(cutoffEventTop.points, playerId) // 按照最近到最远排名
+    const playerRating = cutoffEventTop.getPlayerSnapshotTimeline(playerId, 'desc', false) // 按照最近到最远排名
     // console.log(playerId)
    // console.log(playerRating)
     var breakTimeSt = [];
@@ -842,7 +840,7 @@ export async function drawTopRateChanged(eventId: number, playerId: number, tier
     //console.log(playerId)
     var all = [];
     var breakTime = 1500000 // 如果间隔相差15min则认定为休息
-    const playerRating = getRatingByPlayer(cutoffEventTop.points, playerId) // 按照最近到最远排名
+    const playerRating = cutoffEventTop.getPlayerSnapshotTimeline(playerId, 'desc', false) // 按照最近到最远排名
     var changeTimeSt = [];
     var changeTimeEd = [];
     var changeTimeTotalPts = [];    // 总Pts
@@ -1060,20 +1058,20 @@ export function getRatingByPlayer(points: Array<{
     uid:number,
     value:number
 }>, playerId: number) {
-    const map = {}
+    const map = new Map<number, number>();
     for (const info of points) {
-        if (map[info.time] == undefined)
-            map[info.time] = -1
-        if (info.uid == playerId)
-            map[info.time] = info.value
-    }
-    const timestamp = Object.keys(map)
-    return timestamp.sort((a, b) => parseInt(b) - parseInt(a)).map((t) => {
-        return {
-            time: parseInt(t),
-            value: map[t]
+        if (!map.has(info.time)) {
+            map.set(info.time, -1);
         }
-    })
+        if (info.uid == playerId) {
+            map.set(info.time, info.value);
+        }
+    }
+    const timestamps = Array.from(map.keys()).sort((a, b) => b - a);
+    return timestamps.map((t) => ({
+        time: t,
+        value: map.get(t)!,
+    }));
 }
 
 export function getAverageTime(timestamps: Array<number>) {

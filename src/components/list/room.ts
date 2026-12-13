@@ -27,7 +27,7 @@ export async function drawRoomListTitle() {
         textSize: 70,
         maxWidth: 1000
     })
-    ctx.drawImage(roomListTips, 40, 40)
+    ctx.drawCanvas(roomListTips, 40, 40)
 
     
     const timeText = await drawText({
@@ -37,7 +37,7 @@ export async function drawRoomListTitle() {
         textSize: 30,
         maxWidth: 1000
     })
-    ctx.drawImage(timeText, 960 - timeText.width, 80)
+    ctx.drawCanvas(timeText, 960 - timeText.width, 80)
 
     return canvas
 }
@@ -116,7 +116,7 @@ export async function drawRoonInList(room: Room) {
     const textImage = stackImage(textList)
     const canvas = new Canvas(600, textImage.height)
     const ctx = canvas.getContext('2d')
-    ctx.drawImage(textImage, 20, 0)
+    ctx.drawCanvas(textImage, 20, 0)
     //画icon（等比居中裁剪 + 高质量防锯齿缩放，避免非正方头像拉伸与大头像锯齿）
     const canvasLeft = new Canvas(200, 200)
     const ctxLeft = canvasLeft.getContext('2d')
@@ -202,7 +202,7 @@ async function drawPlayerDetailInRoomList(player: Player) {
     for (let i = 0; i < cards.length; i++) {
         const cardCanvas = cards[i]
         if (!cardCanvas) continue
-        ctx.drawImage(cardCanvas, i * (ROOM_CARD_WIDTH + ROOM_CARD_GAP), 8)
+        ctx.drawCanvas(cardCanvas, i * (ROOM_CARD_WIDTH + ROOM_CARD_GAP), 8)
         cardCanvas.width = 1
     }
 
@@ -216,14 +216,14 @@ async function drawPlayerDetailInRoomList(player: Player) {
         lineHeight: 50,
         maxWidth: 400
     })
-    ctx.drawImage(statTextImage, 800 - statTextImage.width, 0)
+    ctx.drawCanvas(statTextImage, 800 - statTextImage.width, 0)
 
     if (degreeImages.length > 0) {
         const degGap = 10
         const totalDegWidth = degreeImages.reduce((sum, t) => sum + t.width, 0) + degGap * (degreeImages.length - 1)
         let dx = 800 - totalDegWidth
         for (const t of degreeImages) {
-            ctx.drawImage(t, dx, 56)
+            ctx.drawCanvas(t, dx, 56)
             dx += t.width + degGap
             t.width = 1
         }

@@ -9,6 +9,7 @@ import { LRUCacheAny } from '@/LRUCache';
 
 
 const skillIconCanvasCache = new LRUCacheAny(256);
+const skillIconImageCache = new LRUCacheAny(256);
 let skillAssets: Promise<{ life: Image; judge: Image; damage: Image; base: Image }> | undefined;
 function getSkillAssets() {
     if (!skillAssets) {
@@ -74,11 +75,25 @@ export async function drawCardIconSkill(skill: Skill, scale = 1): Promise<Canvas
         font: 'old'
     })
     const canvas = new Canvas(stringWithImage.width + Math.round(15 * scale), Math.max(1, Math.round(45 * scale)));
+    canvas.gpu = false;
     const ctx = canvas.getContext('2d');
     const baseWidth = Math.max(1, Math.round(assets.base.width * scale));
     const baseHeight = Math.max(1, Math.round(assets.base.height * scale));
     drawCrispImage(ctx, assets.base, canvas.width - baseWidth, 0, baseWidth, baseHeight);
-    ctx.drawImage(stringWithImage, Math.round(5 * scale), 0);
+    ctx.drawCanvas(stringWithImage, Math.round(5 * scale), 0);
     skillIconCanvasCache.set(cacheKey, canvas);
     return canvas;
+}
+
+/** Pre-rasterized cached skill badge Image for fast direct-to-ctx compositing. */
+export async function drawCardIconSkillImage(skill: Skill, scale = 1): Promise<Image> {
+    const EffectTypes = skill.getEffectTypes();
+    const ScoreUpMaxValue = skill.getScoreUpMaxValue();
+    const cacheKey = `${scale}:${ScoreUpMaxValue}:${EffectTypes.join(',')}`;
+    const cachedImage = skillIconImageCache.get(cacheKey) as Image | null;
+    if (cachedImage) return cachedImage;
+    const canvas = await drawCardIconSkill(skill, scale);
+    const image = new Image(canvas.toBufferSync('png'));
+    skillIconImageCache.set(cacheKey, image);
+    return image;
 }

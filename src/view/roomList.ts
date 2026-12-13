@@ -18,7 +18,6 @@ export async function drawRoomList(roomList: Room[], compress: boolean): Promise
             useEasyBG: true,
             startWithSpace: false,
             compress: compress ?? true,
-            highClarity: true,
         });
         return [buffer];
     });
