@@ -25,6 +25,7 @@ import { cutoffListOfRecentEventRouter } from '@/routers/cutoffListOfEvent';
 import { cutoffAllRouter } from '@/routers/cutoffAll';
 import { cutoffSongRouter } from '@/routers/cutoffSong';
 import { cutoffCacheRouter } from '@/routers/cutoffCache';
+import { currentEventsRouter } from '@/routers/currentEvents';
 import { songChartRouter } from '@/routers/songChart'; 1
 import { userRouter } from '@/routers/user'
 import { stationRouter } from '@/routers/station'
@@ -60,6 +61,7 @@ import { Canvas } from 'skia-canvas';
 import { isMainThread } from 'worker_threads';
 import { startRemoteConfigSync } from '@/api/configSync';
 import { reloadLocalConfigFiles } from '@/types/_Main';
+import { createLegacyTsuguApp } from '@/routers/legacyTsugu';
 
 
 
@@ -72,73 +74,70 @@ const app = express();
 app.use(botErrorPageMiddleware);
 app.use(express.json());
 
-app.use('/gachaSimulate', gachaSimulateRouter);
-app.use('/getCardIllustration', cardIllustrationRouter);
-app.use('/roomList', roomListRouter);
-app.use('/searchCard', searchCardRouter);
-app.use('/searchCharacter', searchCharacterRouter);
-app.use('/searchEvent', searchEventRouter);
-app.use('/eventCalendar', eventCalendarRouter);
-app.use('/searchEventVoice', searchEventVoiceRouter);
-app.use('/searchGacha', searchGachaRouter);
-app.use('/searchPlayer', searchPlayerRouter);
-app.use('/searchSong', searchSongRouter);
-app.use('/songDiff', songDiffRouter);
-app.use('/songMeta', songMetaRouter);
-app.use('/songChart', songChartRouter);
-app.use('/cutoffDetail', cutoffDetailRouter);
-app.use('/cutoffListOfRecentEvent', cutoffListOfRecentEventRouter);
-app.use('/cutoffAll', cutoffAllRouter);
-app.use('/cutoffSong', cutoffSongRouter)
-app.use('/cutoffCache', cutoffCacheRouter)
-app.use('/eventStage', eventStageRouter)
-app.use('/eventSettlement', createEventSettlementRouter());
-app.use('/songRandom', songRandomRouter);
-app.use('/fuzzySearch', fuzzySearchRouter);
-app.use('/calcLoseFire', calcLoseFireRouter);
-app.use('/calcFireBonus', calcFireBonusRouter);
-app.use('/controlScore', controlScoreRouter);
-app.use('/topRateDetail', topRateDetailRouter);
-app.use('/searchComposition', searchCompositionRouter)
-app.use('/searchMonthlyRanking', searchMonthlyRankingRouter);
-app.use('/monthlyRankingCutoffDetail', monthlyRankingCutoffDetailRouter);
-app.use('/monthlyRankingCutoffListOfRecent', monthlyRankingCutoffListOfRecentRouter);
-app.use('/monthlyRankingCutoffAll', monthlyRankingCutoffAllRouter);
-app.use('/monthlyRankingTopRateDetail', monthlyRankingTopRateDetailRouter);
-app.use('/monthlyRankingTopRateRanking', monthlyRankingTopRateRankingRouter);
-app.use('/monthlyRankingTopTenMinuteSpeed', monthlyRankingTopTenMinuteSpeedRouter);
-app.use('/monthlyRankingTopSleepStat', monthlyRankingTopSleepStatRouter);
-app.use('/monthlyRankingTopRunningStatus', monthlyRankingTopRunningStatusRouter);
-app.use('/monthlyRankingTop10', monthlyRankingTop10Router);
-app.use('/songTop10', songTop10Router);
-app.use('/teamBuildDetail', teamBuildDetailRouter);
-app.use('/calcResult', calcResultRouter);
+const databaseDisabled: express.RequestHandler = (_req, res) => {
+    res.status(404).json({ status: 'fail', data: '错误: 服务器未启用数据库' });
+};
+const localDbEnabled = process.env.LOCAL_DB === 'true';
 
+const originalRoutes = {
+    '/gachaSimulate': gachaSimulateRouter,
+    '/getCardIllustration': cardIllustrationRouter,
+    '/roomList': roomListRouter,
+    '/searchCard': searchCardRouter,
+    '/searchCharacter': searchCharacterRouter,
+    '/searchEvent': searchEventRouter,
+    '/searchGacha': searchGachaRouter,
+    '/searchPlayer': searchPlayerRouter,
+    '/searchSong': searchSongRouter,
+    '/songMeta': songMetaRouter,
+    '/songChart': songChartRouter,
+    '/cutoffDetail': cutoffDetailRouter,
+    '/cutoffListOfRecentEvent': cutoffListOfRecentEventRouter,
+    '/cutoffAll': cutoffAllRouter,
+    '/eventStage': eventStageRouter,
+    '/songRandom': songRandomRouter,
+    '/fuzzySearch': fuzzySearchRouter,
+    '/user': localDbEnabled ? userRouter : databaseDisabled,
+    '/station': localDbEnabled ? stationRouter : databaseDisabled,
+    ...(process.env.ARTICLE === 'true' && {
+        '/eventPreview': eventPreviewRouter,
+        '/eventReport': eventReportRouter,
+    }),
+};
 
-if (process.env.LOCAL_DB == 'true') {
-    app.use('/user', userRouter);
-    app.use('/station', stationRouter);
-}
-else {
-    app.use('/user', (req, res) => {
-        res.status(404).send({
-            status: 'fail',
-            data: '错误: 服务器未启用数据库'
-        });
-    });
-    app.use('/station', (req, res) => {
-        res.status(404).send({
-            status: 'fail',
-            data: '错误: 服务器未启用数据库'
-        });
-    });
-}
-if (process.env.ARTICLE == 'true') {
-    app.use('/eventPreview', eventPreviewRouter);
-    app.use('/eventReport', eventReportRouter);
-}
+const extensionRoutes = {
+    '/eventCalendar': eventCalendarRouter,
+    '/searchEventVoice': searchEventVoiceRouter,
+    '/songDiff': songDiffRouter,
+    '/cutoffSong': cutoffSongRouter,
+    '/cutoffCache': cutoffCacheRouter,
+    '/currentEvents': currentEventsRouter,
+    '/eventSettlement': createEventSettlementRouter(),
+    '/calcLoseFire': calcLoseFireRouter,
+    '/calcFireBonus': calcFireBonusRouter,
+    '/controlScore': controlScoreRouter,
+    '/topRateDetail': topRateDetailRouter,
+    '/searchComposition': searchCompositionRouter,
+    '/searchMonthlyRanking': searchMonthlyRankingRouter,
+    '/monthlyRankingCutoffDetail': monthlyRankingCutoffDetailRouter,
+    '/monthlyRankingCutoffListOfRecent': monthlyRankingCutoffListOfRecentRouter,
+    '/monthlyRankingCutoffAll': monthlyRankingCutoffAllRouter,
+    '/monthlyRankingTopRateDetail': monthlyRankingTopRateDetailRouter,
+    '/monthlyRankingTopRateRanking': monthlyRankingTopRateRankingRouter,
+    '/monthlyRankingTopTenMinuteSpeed': monthlyRankingTopTenMinuteSpeedRouter,
+    '/monthlyRankingTopSleepStat': monthlyRankingTopSleepStatRouter,
+    '/monthlyRankingTopRunningStatus': monthlyRankingTopRunningStatusRouter,
+    '/monthlyRankingTop10': monthlyRankingTop10Router,
+    '/songTop10': songTop10Router,
+    '/teamBuildDetail': teamBuildDetailRouter,
+    '/calcResult': calcResultRouter,
+};
+
+for (const [path, router] of Object.entries({ ...originalRoutes, ...extensionRoutes })) app.use(path, router);
 
 const port: number = parseInt(process.env.BACKEND_PORT || '30000');
+const legacyPort = Number(process.env.TSUGU_LEGACY_PORT?.trim() || '3001');
+const legacyHost = process.env.TSUGU_LEGACY_HOST?.trim() || '0.0.0.0';
 const keepAliveTimeout = Number(process.env.TSUGU_HTTP_KEEP_ALIVE_TIMEOUT_MS?.trim() || 60_000);
 
 if (isNaN(port)) {
@@ -153,22 +152,34 @@ if (!Number.isInteger(keepAliveTimeout) || keepAliveTimeout < 0 || keepAliveTime
     process.exit(1);
 }
 
-//404
-app.use((req, res) => {
-    res.status(404).send('404 Not Found');
-});
+if (!Number.isInteger(legacyPort) || legacyPort < 1 || legacyPort > 65_535 || legacyPort === port) {
+    logger('expressMainThread', 'TSUGU_LEGACY_PORT must be an integer between 1 and 65535 and differ from BACKEND_PORT');
+    process.exit(1);
+}
 
-app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+const handleHttpError: express.ErrorRequestHandler = (err, _req, res, _next) => {
     logger('expressMainThread', err);
     if (res.headersSent) return;
     const status = typeof err?.status === 'number' && err.status >= 400 ? err.status : 500;
     const message = status >= 500 ? '内部错误' : (err?.message || '参数错误');
     res.status(status).json({ status: 'failed', data: message });
-});
+};
 
+function finishRoutes(target: express.Express) {
+    target.use((_req, res) => res.status(404).send('404 Not Found'));
+    target.use(handleHttpError);
+}
+
+finishRoutes(app);
 createServer({ keepAliveTimeout }, app).listen(port, () => {
     logger(`expressMainThread`, `listening on port ${port}`);
 });
+
+const legacyApp = createLegacyTsuguApp(originalRoutes, extensionRoutes);
+finishRoutes(legacyApp);
+createServer({ keepAliveTimeout }, legacyApp)
+    .on('error', error => logger('legacyTsugu', `Failed to listen on ${legacyHost}:${legacyPort}: ${error.message}`))
+    .listen(legacyPort, legacyHost, () => logger('legacyTsugu', `listening on ${legacyHost}:${legacyPort}`));
 function measureLag(interval = 350) {
     
     let last = Date.now();

@@ -10,6 +10,9 @@ export const DEFAULT_EXCLUDED_PREFIXES = [
     '/station',
     '/teamBuildDetail',
     '/calcResult',
+    '/currentEvents',
+    '/cutoffCache/append',
+    '/cutoffCache/latest',
 ];
 
 const MAX_INSPECT_MSGPACK_BYTES = 4096;

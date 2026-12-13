@@ -1,6 +1,6 @@
 import { Server } from "@/types/Server";
 import { tsuguUser } from "@/database/userDB";
-import { pack } from 'msgpackr'
+import { pack, unpack } from 'msgpackr'
 
 export function generateVerifyCode(): number {
     let verifyCode: number;
@@ -15,7 +15,7 @@ export function isInteger(char: string): boolean {
     return regex.test(char);
 }
 
-function imageBufferToBase64(buffer: Buffer): string {
+function bufferToBase64(buffer: Buffer): string {
     return buffer.toString('base64');
 }
 
@@ -38,7 +38,7 @@ export function listToBase64Old(list: Array<Buffer | string>): Array<{ type: 'st
         else if (message instanceof Buffer) {
             result.push({
                 type: 'base64',
-                string: imageBufferToBase64(message)
+                string: bufferToBase64(message)
             })
         }
     }
@@ -71,6 +71,18 @@ type BackendReplyItem =
       mime: string
       data: Buffer
     }
+
+export function legacyReplyFromPacket(packet: Buffer): ReturnType<typeof listToBase64Old> {
+  const items: BackendReplyItem[] = unpack(packet);
+  if (!Array.isArray(items)) throw new TypeError('Invalid backend reply packet');
+  return listToBase64Old(items.map(item => {
+    if (item?.type === 'text' && typeof item.text === 'string') return item.text;
+    if ((item?.type === 'image' || item?.type === 'audio') && item.data instanceof Uint8Array) {
+      return Buffer.isBuffer(item.data) ? item.data : Buffer.from(item.data);
+    }
+    throw new TypeError('Unsupported legacy reply item');
+  }));
+}
 
 function isAudioReply(item: ReplyItem): item is AudioReply {
   return item != null && typeof item === 'object' && !Buffer.isBuffer(item) && item.type === 'audio' && Buffer.isBuffer(item.data)

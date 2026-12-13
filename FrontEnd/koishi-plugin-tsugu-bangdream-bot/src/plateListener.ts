@@ -1,5 +1,6 @@
 import type { Context, Session } from 'koishi'
-import { h, Logger, Schema } from 'koishi'
+import { Logger, Schema, Universal } from 'koishi'
+import { isDirectSession, reminderKey, reminderTarget, sendReminder, type ReminderTarget } from './reminder'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { performance } from 'node:perf_hooks'
 
@@ -15,14 +16,8 @@ interface StationDeduplication {
   descriptionSeconds: number
 }
 
-interface PlateListenerRule {
+interface PlateListenerRule extends ReminderTarget {
   id: number
-  platform: string
-  channelId: string
-  guildId: string
-  botSelfId: string
-  userId: string
-  mentionId: string
   keywords: string[][]
   expireAt: number
   remaining: number
@@ -219,45 +214,6 @@ function stripPlate(text: string, plate: string) {
   return removed.replace(/\s+/g, ' ').trim()
 }
 
-function escapeMarkdownBody(text: string) {
-  return text.replace(/[\\`*_{}\[\]()#+\-.!|>]/g, (char) => `\\${char}`)
-}
-
-function mentionUserId(session: { userId?: string, qq?: { d?: { author?: { member_openid?: string } } } }) {
-  return session.qq?.d?.author?.member_openid || session.userId || ''
-}
-
-function buildOnebotLine(userIds: string[], body: string) {
-  const mentions = userIds.flatMap((userId, index) => index === 0 ? [h.at(userId)] : [' ', h.at(userId)])
-  return body ? [...mentions, mentions.length ? ` ${body}` : body] : mentions
-}
-
-function buildQQLine(userIds: string[], body: string) {
-  return [...userIds.map((userId) => `<qqbot-at-user id="${userId.replace(/"/g, '')}" />`), escapeMarkdownBody(body)].filter(Boolean).join(' ')
-}
-
-async function deliverNotify(bot: { platform?: string, internal?: { sendMessage?: (channelId: string, data: unknown) => Promise<unknown> }, sendMessage: (channelId: string, content: any) => Promise<unknown> }, channelId: string, userIds: string[], body: string, lastUserIds: string[]) {
-  const footer = lastUserIds.length ? LAST_REMINDER_HINT : ''
-  const footerMentions = lastUserIds.length === userIds.length ? [] : lastUserIds
-  if (bot.platform === 'qq' && typeof bot.internal?.sendMessage === 'function') {
-    const content = [buildQQLine(userIds, body), buildQQLine(footerMentions, footer)].filter(Boolean).join('\n\n')
-    await bot.internal.sendMessage(channelId, {
-      msg_type: 2,
-      msg_seq: Math.floor(Math.random() * 65535) + 1,
-      markdown: { content },
-    })
-    return
-  }
-  if (bot.platform === 'qq') {
-    logger.warn('qq bot cannot send markdown mention, fallback to plain text')
-    await bot.sendMessage(channelId, [body, footer].filter(Boolean).join('\n'))
-    return
-  }
-  const content = buildOnebotLine(userIds, body)
-  if (footer) content.push('\n', ...buildOnebotLine(footerMentions, footer))
-  await bot.sendMessage(channelId, content)
-}
-
 async function readJsonBody(req: IncomingMessage) {
   let raw = ''
   await new Promise<void>((resolve, reject) => {
@@ -308,6 +264,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     channelId: 'string',
     guildId: 'string',
     botSelfId: 'string',
+    direct: { type: 'boolean', initial: false },
     userId: 'string',
     mentionId: 'string',
     keywords: 'json',
@@ -336,18 +293,27 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     }, undefined)
   }
 
-  function isReminderGroup(rule: PlateListenerRule, session: { channelId?: string, guildId?: string }) {
+  function isReminderSession(rule: PlateListenerRule, session: Session) {
+    if (!!rule.direct !== isDirectSession(session)) return false
+    if (rule.direct) return rule.botSelfId === (session.selfId || session.bot?.selfId) && rule.userId === session.userId
     return rule.channelId === session.channelId && (rule.guildId || '') === (session.guildId || '')
   }
 
-  function formatActiveRules(rows: PlateListenerRule[], session: { channelId?: string, guildId?: string }, now: number) {
+  function switchHint(direct: boolean) {
+    const from = direct ? '群聊' : '好友私聊'
+    return `你已在${from}开启车牌监听，请先发送「取消监听」，再在当前会话重新设置或发送「继续监听」。`
+  }
+
+  function formatActiveRules(rows: PlateListenerRule[], session: Session, now: number) {
     const target = latestRule(rows)
-    const targetText = target && isReminderGroup(target, session) ? '本群' : `群 ${target?.channelId}`
+    if (target?.direct && !isDirectSession(session)) return switchHint(false)
+    const destination = target?.direct ? '提醒位置: 好友私聊'
+      : '提醒群: ' + (target && isReminderSession(target, session) ? '本群' : `群 ${target?.channelId}`)
     const lines = [...rows].sort((a, b) => a.id - b.id).map((row) => {
       const leftMinutes = Math.max(1, Math.ceil((row.expireAt - now) / 60000))
       return `#${row.id} 条件=${formatKeywords(row.keywords)} 剩余提醒=${row.remaining} 剩余时长≈${leftMinutes}分钟`
     })
-    return `你的车牌监听规则:\n提醒群: ${targetText}\n${lines.join('\n')}`
+    return `你的车牌监听规则:\n${destination}\n${lines.join('\n')}`
   }
 
   async function listUserRules(session: { platform: string, userId?: string }) {
@@ -387,17 +353,17 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
   }
 
   async function configureListener(session: Session, settings?: { keywords: string[], time?: number, count?: number }) {
-    if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) {
-      return '该指令仅支持群聊场景。'
-    }
-    const { platform, userId, channelId, guildId, selfId } = session
+    const recipient = reminderTarget(session)
+    if (!recipient) return '未能识别车牌提醒的发送对象。'
+    const { platform, userId, channelId, direct } = recipient
     return queueListenerUpdate(async () => {
       const rows = await listUserRules(session)
       const now = Date.now()
       const active = rows.filter((row) => isActiveRule(row, now))
+      if (active.some(row => !!row.direct !== direct)) return switchHint(direct)
       const target = latestRule(active)
       if (target) {
-        const guidance = isReminderGroup(target, session)
+        const guidance = direct || isReminderSession(target, session)
           ? '请先发送「取消监听」，再重新设置。'
           : '如需在本群监听车牌，可以发送「转移监听」。如需修改规则，请发送「取消监听」再重新设置规则。'
         return `你已有有效的车牌监听。\n${formatActiveRules(active, session, now)}\n${guidance}`
@@ -416,12 +382,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
       const timeHours = clampInt(time, 1, MAX_HOURS, DEFAULT_HOURS)
       const reminderCount = clampInt(settings ? settings.count : saved.initialCount, 1, MAX_COUNT, DEFAULT_COUNT)
       const nextRule = {
-        platform,
-        channelId,
-        guildId: guildId || '',
-        botSelfId: selfId || '',
-        userId,
-        mentionId: mentionUserId(session),
+        ...recipient,
         keywords: parsed.groups,
         expireAt: now + timeHours * HOUR_MS,
         remaining: reminderCount,
@@ -437,12 +398,12 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
       }
       const conditions = formatKeywords(parsed.groups)
       logger.info(`${settings ? 'create' : 'resume'} rule platform=${platform} channel=${channelId} user=${userId} keywords=${conditions} hours=${timeHours} count=${reminderCount}`)
-      return `已${settings ? '开启' : '继续'}车牌监听\n条件: ${conditions}\n时效: ${timeHours} 小时\n提醒次数: ${reminderCount} 次\n当前关键词: ${requestedKeywords.size}/${MAX_KEYWORDS_PER_RULE}\n提醒群: 本群`
+      return `已${settings ? '开启' : '继续'}车牌监听\n条件: ${conditions}\n时效: ${timeHours} 小时\n提醒次数: ${reminderCount} 次\n当前关键词: ${requestedKeywords.size}/${MAX_KEYWORDS_PER_RULE}\n${direct ? '提醒位置: 好友私聊' : '提醒群: 本群'}`
     })
   }
 
-  ctx.middleware(async (session, next) => {
-    if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) return next()
+  if (config.plateListenerPath || stationDeduplication) ctx.middleware(async (session, next) => {
+    if (!session.userId || (!session.channelId && !isDirectSession(session))) return next()
     const content = session.quote ? session.stripped?.content ?? session.content : session.content
     if (!/^1{1,5}$/.test(content?.trim() ?? '')) return next()
 
@@ -450,11 +411,11 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
       const now = Date.now()
       const active = (await listUserRules(session)).filter((row) => isActiveRule(row, now))
       const target = latestRule(active)
-      if (!target || !isReminderGroup(target, session)) return false
+      if (!target || !isReminderSession(target, session)) return false
 
-      const group = { channelId: session.channelId, guildId: session.guildId || '' }
+      const group = { channelId: target.channelId, guildId: target.guildId || '' }
       if (!(await rememberRule(target, group))) return false
-      const otherIds = active.filter((row) => row.id !== target.id && isReminderGroup(row, session)).map((row) => row.id)
+      const otherIds = active.filter((row) => row.id !== target.id && isReminderSession(row, session)).map((row) => row.id)
       if (otherIds.length) {
         await ctx.database.remove('plate_listener_rule', {
           id: { $in: otherIds },
@@ -469,15 +430,15 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     return cancelled ? '好的' : next()
   })
 
-  ctx.command('监听车牌 <...keywords:string>', '在当前群开启车牌关键词监听', commandConfig)
+  ctx.command('监听车牌 <...keywords:string>', '在群聊或好友私聊开启车牌关键词监听', commandConfig)
     .alias('车牌监听')
     .option('time', '-t, --time <time:number> 监听时长，单位小时，默认 1，最高 5')
     .option('count', '-c, --count <count:number> 提醒条数，默认 5，最高 30')
     .usage([
-      '在当前群注册车牌关键词监听。目前仅群聊可用。',
-      '每人同时只能设置一条有效规则。要换提醒群，请在目标群发送「转移监听」。要修改规则，请先发送「取消监听」再重新设置。',
+      '在当前会话设置监听。好友私聊会单独收到消息，群聊会合并提醒并提及命中的成员。',
+      '每人同时只能设置一条有效规则。切换群聊和私聊时请先发送「取消监听」，再设置或发送「继续监听」。群之间可用「转移监听」。',
       `关键词除了${[...SINGLE_CHARACTER_KEYWORDS].join('/')}以外，必须两个字以上才可以添加`,
-      '关键词不区分大小写。空格隔开多个关键词，使用空格隔开的关键词需要所有关键词满足才会艾特你',
+      '关键词不区分大小写。空格隔开多个关键词，使用空格隔开的关键词需要所有关键词满足才会提醒你',
       '如果需要添加多个条件，则使用/关键词将多个条件接在一起',
       '例如：监听车牌 37/38w 跳/e  他会首先检查车牌是否有包含关键词37或者38w，然后检查是否包含跳或者e。当二者均满足时才会推送车牌',
       '例如：监听车牌 37/38w e 他会首先检查车牌是否有包含关键词37或者38w，然后检查是否包含e。当二者均满足时才会推送车牌',
@@ -491,24 +452,22 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     .example('监听车牌 37w -t 5 -c 30')
     .action(({ session, options }, ...keywords) => configureListener(session, { keywords, time: options.time, count: options.count }))
 
-  ctx.command('继续监听', '在本群继续上一次车牌监听', commandConfig)
-    .usage('取消个人监听或用完提醒次数后，发送「继续监听」即可按原条件、时长和提醒次数开启新一轮，提醒发到发送指令的群。')
+  ctx.command('继续监听', '在当前会话继续上一次车牌监听', commandConfig)
+    .usage('取消个人监听或用完提醒次数后，发送「继续监听」即可按原条件、时长和提醒次数开启新一轮，提醒发到发送指令的会话。')
     .example('继续监听')
     .action(({ session }) => configureListener(session))
 
   ctx.command('查看车牌监听', '查看你的有效车牌监听规则', commandConfig)
     .alias('车牌监听列表')
     .usage([
-      '查看你自己仍然有效的车牌监听，以及当前会提醒到哪个群。仅群聊可用。',
+      '查看你自己仍然有效的车牌监听，以及当前接收提醒的会话。',
       '结果包含规则编号、关键词、剩余提醒次数和大约剩余时间。',
-      '查看不会改变提醒群。取消单条规则时，使用这里显示的编号。',
+      '查看不会改变提醒位置。取消单条规则时，使用这里显示的编号。',
     ].join('\n'))
     .example('查看车牌监听')
     .example('车牌监听列表')
     .action(async ({ session }) => {
-      if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) {
-        return '该指令仅支持群聊场景。'
-      }
+      if (!session.userId) return '未能识别当前用户。'
       const now = Date.now()
       const rows = await listUserRules(session)
       const active = rows.filter((row) => isActiveRule(row, now))
@@ -520,19 +479,18 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     .usage('在想接收提醒的群发送「转移监听」，即可按原有关键词、剩余次数和时效在该群接收提醒。仅群聊可用。')
     .example('转移监听')
     .action(async ({ session }) => {
-      if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) {
-        return '该指令仅支持群聊场景。'
-      }
+      const recipient = reminderTarget(session)
+      if (!recipient) return '未能识别车牌提醒的发送对象。'
       return queueListenerUpdate(async () => {
         const rows = await listUserRules(session)
         const now = Date.now()
         const active = rows.filter((row) => isActiveRule(row, now))
         if (!active.length) return '你目前没有有效的车牌监听。'
 
-        const { platform, userId, channelId } = session
-        const botSelfId = session.selfId || ''
-        const mentionId = mentionUserId(session)
-        if (active.every((row) => isReminderGroup(row, session) && (row.botSelfId || '') === botSelfId && (row.mentionId || '') === mentionId)) {
+        if (active.some(row => !!row.direct !== recipient.direct)) return switchHint(recipient.direct)
+        if (recipient.direct) return '你的车牌监听已在好友私聊。'
+        const { platform, userId, channelId, botSelfId, mentionId } = recipient
+        if (active.every((row) => isReminderSession(row, session) && (row.botSelfId || '') === botSelfId && (row.mentionId || '') === mentionId)) {
           return '你的车牌监听已在本群。'
         }
         const result = await ctx.database.set('plate_listener_rule', {
@@ -557,10 +515,10 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
   ctx.command('取消监听 [id:number]', '取消你自己的车牌监听', commandConfig)
     .alias('找到车了', '找到了', '上车了', '上了', '已上车', '已上', '删除车牌监听', '取消车牌监听')
     .usage([
-      '在群聊中取消你自己的车牌监听，也可以从其他群取消。',
+      '在群聊或好友私聊中取消你自己的车牌监听。',
       '也可以直接发送：找到车了、找到了、上车了、上了、已上车、已上。',
-      '在当前提醒群发送或回复 1、11、111、1111 或 11111，可取消你在该群的有效监听。',
-      '不填写编号时，取消你的全部规则，不论它们原先登记在哪个群。',
+      '在接收提醒的会话中发送或回复 1、11、111、1111 或 11111，可取消当前监听。',
+      '不填写编号时，取消你的全部规则，不论它们原先登记在哪个会话。',
       '填写编号时，只取消对应规则。编号可通过「查看车牌监听」查询。',
       '取消后可发送「继续监听」，按上一次的设置开启新一轮提醒。',
     ].join('\n'))
@@ -573,9 +531,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     .example('取消监听')
     .example('取消监听 3')
     .action(async ({ session }, id) => {
-      if (!session.channelId || !session.userId || session.subtype === 'private' || session.isDirect) {
-        return '该指令仅支持群聊场景。'
-      }
+      if (!session.userId) return '未能识别当前用户。'
       const owner = { platform: session.platform, userId: session.userId }
       return queueListenerUpdate(async () => {
         const rows = await listUserRules(session)
@@ -609,7 +565,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     ].join('\n'))
     .example('取消全群车牌监听')
     .action(async ({ session }) => {
-      if (!session.channelId || session.subtype === 'private' || session.isDirect) {
+      if (!session.channelId || isDirectSession(session)) {
         return '该指令仅支持群聊场景。'
       }
       const eventMemberRoles = session.event.member?.roles || []
@@ -622,6 +578,7 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
       await queueListenerUpdate(() => ctx.database.remove('plate_listener_rule', {
         platform: session.platform,
         channelId: session.channelId,
+        direct: { $ne: true },
       }))
       logger.info(`remove group rules platform=${session.platform} channel=${session.channelId}`)
       return '已取消本群全部车牌监听。'
@@ -660,61 +617,36 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
       .filter(([key]) => !usersWithRemaining.has(key))
       .map(([, row]) => row.id))
 
-    const grouped = new Map<string, { platform: string, channelId: string, guildId: string, botSelfIds: Set<string>, rows: PlateListenerRule[] }>()
+    const grouped = new Map<string, { target: PlateListenerRule, rows: PlateListenerRule[] }>()
     for (const row of matchedRows) {
       const target = latestByUser.get(`${row.platform}\0${row.userId}`)
       if (!target) continue
-      const key = `${target.platform}\0${target.guildId || ''}\0${target.channelId}`
-      if (!grouped.has(key)) {
-        grouped.set(key, {
-          platform: target.platform,
-          channelId: target.channelId,
-          guildId: target.guildId || '',
-          botSelfIds: new Set<string>(),
-          rows: [],
-        })
-      }
-      const group = grouped.get(key)!
-      if (target.botSelfId) group.botSelfIds.add(target.botSelfId)
-      group.rows.push(row)
+      const key = reminderKey(target)
+      if (!grouped.has(key)) grouped.set(key, { target, rows: [] })
+      grouped.get(key)!.rows.push(row)
     }
 
     const body = [number, stripPlate(description, number)].filter(Boolean).join(' ')
     const notifiedIds = new Set<number>()
-    for (const group of grouped.values()) {
-      const mentionIds = [...new Set(group.rows.map((row) => {
-        const target = latestByUser.get(`${row.platform}\0${row.userId}`)
-        return target?.mentionId || row.userId
-      }))]
-      const lastMentionIds = [...new Set(group.rows
-        .filter((row) => lastRuleIds.has(row.id))
-        .map((row) => row.mentionId || row.userId))]
-      const bots = ctx.bots.filter((bot) => bot.platform === group.platform)
-      const selfIds = group.botSelfIds
+    for (const { target, rows } of grouped.values()) {
+      const mentions = rows.map(row => latestByUser.get(`${row.platform}\0${row.userId}`)?.mentionId || row.userId)
+      const last = mentions.filter((_, i) => lastRuleIds.has(rows[i].id))
+      const bots = ctx.bots.filter(bot => bot.platform === target.platform
+        && (bot.status == null || bot.status === Universal.Status.ONLINE))
+      // 好友会话只由原机器人私发。群聊保留原有的同平台机器人回退。
       const orderedBots = [
-        ...bots.filter((bot) => selfIds.has(bot.selfId)),
-        ...bots.filter((bot) => !selfIds.has(bot.selfId)),
+        ...bots.filter(bot => bot.selfId === target.botSelfId),
+        ...bots.filter(bot => !target.direct && bot.selfId !== target.botSelfId),
       ]
-      if (!orderedBots.length) {
-        logger.warn(`no bot for platform=${group.platform}, skip channel=${group.channelId}`)
-        continue
-      }
-      let sent = false
       for (const bot of orderedBots) {
         try {
-          await deliverNotify(bot, group.channelId, mentionIds, body, lastMentionIds)
-          sent = true
+          await sendReminder(bot, target, mentions, body, last.length ? LAST_REMINDER_HINT : '', last)
+          for (const row of rows) notifiedIds.add(row.id)
           break
-        } catch (error) {
-          logger.warn(error)
+        } catch {
+          logger.warn('车牌提醒发送失败，未扣除本次提醒次数')
         }
       }
-      if (!sent) {
-        logger.warn(`send failed platform=${group.platform} channel=${group.channelId}`)
-        continue
-      }
-      for (const row of group.rows) notifiedIds.add(row.id)
-      logger.info(`notify platform=${group.platform} channel=${group.channelId} users=${mentionIds.join(',')} number=${number || '-'}`)
     }
 
     for (const row of matchedRows) {
@@ -800,6 +732,8 @@ export function registerPlateListener(ctx: Context, config: PlateListenerConfig,
     })
   }
 
+  // 直接注册命令而未配置 HTTP 监听时，不创建监听器和后台定时器。
+  if (!config.plateListenerPath) return { receivePlate, watchUpload }
   const cleanupTimer = setInterval(async () => {
     try {
       const result = await queueListenerUpdate(() => ctx.database.remove('plate_listener_rule', {

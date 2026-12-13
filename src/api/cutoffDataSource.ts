@@ -57,6 +57,7 @@ interface FetchFromCutoffDataSourcesOptions<T> {
     cacheTime?: number;
     retryCount?: number;
     isForceUseCache?: boolean;
+    localOnly?: boolean;
     rtLevel?: number;
     validate?: (data: T, source: CutoffDataSourceDefinition) => boolean;
     shouldReportProblem?: (data: T, source: CutoffDataSourceDefinition) => boolean;
@@ -141,6 +142,15 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
 
     for (const source of sources) {
         try {
+            // 写入实时点只校验本机已有的各源缓存。普通 forceReadCache 在缺失时仍会联网。
+            if (options.localOnly) {
+                if (!await existLocalCache(options.buildUrl(source))) continue;
+                const data = await requestData(source, options, true, Infinity, 1);
+                if (!options.validate || options.validate(data, source)) {
+                    updateBestResult({ data, sourceName: source.name });
+                }
+                continue;
+            }
             if (isEventEnded) {
                 const hasCache = await existLocalCache(options.buildUrl(source));
                 if (hasCache) {
@@ -253,7 +263,7 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
             reportDataSourceProblem(source.name, sourceNames);
             logger('cutoffDataSource', `${options.kind} data from ${source.name} failed validation, try next source`);
         } catch (e) {
-            if (isReportableDataSourceError(e)) {
+            if (!options.localOnly && isReportableDataSourceError(e)) {
                 reportDataSourceProblem(source.name, sourceNames);
             }
             logger('cutoffDataSource', `${options.kind} data source ${source.name} failed: ${e?.message || e}`);
@@ -272,6 +282,7 @@ export async function getCutoffTrackerData(params: {
     eventId: number;
     tier: number;
     forceReadCache?: boolean;
+    localOnly?: boolean;
     validateFreshness?: boolean;
     maxStaleMs?: number;
     endAt?: number;
@@ -288,6 +299,7 @@ export async function getCutoffTrackerData(params: {
         cacheTime: forceReadCache ? 1 / 0 : 0,
         retryCount: 3,
         isForceUseCache: forceReadCache,
+        localOnly: params.localOnly,
         rtLevel: 1,
         validate: data => data != null && data.result !== false,
         shouldReportProblem: data => {

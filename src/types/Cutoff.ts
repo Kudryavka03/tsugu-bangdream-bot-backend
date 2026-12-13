@@ -1,4 +1,4 @@
-import { getCutoffTrackerData } from '@/api/cutoffDataSource';
+import { mergeCutoffPoints, readCutoffData } from './CutoffPoints';
 import mainAPI from '@/types/_Main';
 import { USE_HHWX_SOURCE_PREFER, tierListOfServer } from '@/config';
 import { Server } from '@/types/Server';
@@ -109,14 +109,12 @@ export class Cutoff {
         }
     }
     async getFinalCutoffsData (forceReadCache:boolean = false ){
-        const result = await getCutoffTrackerData({
+        const result = await readCutoffData({
             server: this.server,
             eventId: this.eventId,
             tier: this.tier,
-            forceReadCache,
-            validateFreshness: !forceReadCache,
             endAt: this.endAt,
-        })
+        }, forceReadCache)
         if (!result) return null
         this.dataSourceName = result.sourceName
         //this.useHHWX = result.sourceName == 'HHWX'
@@ -187,9 +185,23 @@ export class Cutoff {
             this.isExist = false;
             return
         }
-        this.isExist = true;
-        this.cutoffs = cutoffData['cutoffs'] as { time: number, ep: number }[]
         this.pCutoffs = pCutoffData['cutoffs'] as { time: number, ep: number }[]
+        this.applyCutoffs(cutoffData.cutoffs ?? [])
+    }
+    applyCachedPoints() {
+        const previous = this.cutoffs ?? []
+        const merged = mergeCutoffPoints(this, previous)
+        if (merged === previous || merged.at(-1)?.time === previous.at(-1)?.time) return
+        if (!this.dataSourceName.includes('实时')) {
+            this.dataSourceName = previous.length ? `${this.dataSourceName} + 实时` : '实时'
+        }
+        this.currentGetDataTime = Date.now()
+        this.status = this.currentGetDataTime > this.endAt ? 'ended' : 'in_progress'
+        this.applyCutoffs(merged)
+    }
+    private applyCutoffs(points: { time: number, ep: number }[]) {
+        this.isExist = true;
+        this.cutoffs = points
         if (this.cutoffs.length == 0) {
             const event = new Event(this.eventId)
             this.latestCutoff = { time: event.startAt[this.server], ep: 0 }
@@ -199,7 +211,7 @@ export class Cutoff {
             this.latestCutoff = this.cutoffs[this.cutoffs.length - 1]
         }
         //rate
-        let rateDataList = mainAPI['rates'] as [{ server: number, type: string, tier: number, rate: number }]
+        let rateDataList = (mainAPI['rates'] ?? []) as [{ server: number, type: string, tier: number, rate: number }]
         let rateData = rateDataList.find((element) => {
             return element.server == this.server && element.type == this.eventType && element.tier == this.tier
         }
@@ -533,8 +545,8 @@ export class Cutoff {
         let UTCHour = getDateByServerTimezone(lastCutoffTime,this.server).getUTCHours()
        // console.log(UTCHour,UTCMin)
         let lengthLimit =2
-        if (UTCMin < 3 || (UTCMin >= 25 && UTCMin <= 35)){
-            lastCutoffTime = this.cutoffs[this.cutoffs.length-2].time,this.server
+        if (this.cutoffs.length >= 2 && (UTCMin < 3 || (UTCMin >= 25 && UTCMin <= 35))){
+            lastCutoffTime = this.cutoffs[this.cutoffs.length-2].time
             usePrevPoint = true
         }
         if (UTCMin == 45 && UTCHour == 3) lengthLimit++

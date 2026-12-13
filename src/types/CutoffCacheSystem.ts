@@ -1,15 +1,17 @@
 // 档线缓存系统。
 
-import { enableAutoTrackerDataSourceSwitch, preferredCutoffDataSourceName, setAutoTrackerDataSourceSwitch } from "@/config";
+import { enableAutoTrackerDataSourceSwitch, setAutoTrackerDataSourceSwitch } from "@/config";
 import { Cutoff } from "./Cutoff";
+import { cutoffRefreshSeconds, pruneCutoffPoints } from "./CutoffPoints";
 import { checkEventEndOrNot, Event } from "./Event";
 import { Server } from "./Server";
 import { promises as fs } from "fs";
+import { isMainThread } from "node:worker_threads";
 import path from "path";
 
 const cacheListFile = path.resolve(process.cwd(), "subscript-cache-list.txt");
 const cacheKeyPattern = /^S(\d+)E(\d+)T(\d+)D(\d+)$/;
-export const subscriptCacheTtlSeconds = 60
+export const subscriptCacheTtlSeconds = cutoffRefreshSeconds
 export class CacheStatus {
     server: Server;
     eventId: number;
@@ -44,21 +46,18 @@ export class CacheOptions {
         this.prevUpdate = new Date().getTime()
         this.cutoffObj = new Cutoff(this.eventId,this.server,this.tier)
     }
-    async fetchNewData(force:boolean = false){
-        const now = Date.now()
-        const shouldUpdate = force
-            || preferredCutoffDataSourceName == 'StarFX'
-            || now - this.prevUpdate > 15 * 60 * 1000
-        if (!shouldUpdate) return
-
+    async fetchNewData(){
         const cutoff = new Cutoff(this.eventId,this.server,this.tier)
         await cutoff.initFull()
-        if (!this.cutoffObj.isInitfull||(cutoff.isInitfull && ((this.cutoffObj.isInitfull) && (cutoff.cutoffs.at(-1).time > this.cutoffObj.cutoffs.at(-1).time)))){
-
+        // 在相同的实时点基础上比较两个快照，避免刷新失败时丢掉已预热的历史。
+        if (this.cutoffObj.isInitfull) this.cutoffObj.applyCachedPoints()
+        if (cutoff.isInitfull && (!this.cutoffObj.isInitfull ||
+            cutoff.latestCutoff.time > this.cutoffObj.latestCutoff.time ||
+            (cutoff.latestCutoff.time === this.cutoffObj.latestCutoff.time &&
+                cutoff.cutoffs.length >= this.cutoffObj.cutoffs.length))) {
             this.cutoffObj = cutoff
             this.prevUpdate = Date.now()
         }
-
     }
     getData(): Cutoff {
         // 复制一个
@@ -67,6 +66,7 @@ export class CacheOptions {
         if (copy.event) {
             Object.setPrototypeOf(copy.event, Event.prototype);
         }
+        copy.applyCachedPoints();
         return copy;
     }
 };
@@ -79,7 +79,7 @@ export async function addSubscriptCache(server:Server,eventId:number,tier:number
     const cache = new CacheOptions(server, eventId, tier, ttl);
     subscriptCacheMap.set(key, cache);
     try {
-        await cache.fetchNewData(true);
+        await cache.fetchNewData();
     } catch (error) {
         console.error(`加载档线缓存失败：${key}`, error);
     }
@@ -95,9 +95,16 @@ export async function delSubscriptCacheByKeyName(k){
     if (subscriptCacheMap.has(k)) subscriptCacheMap.delete(k)
     await saveSubscriptCacheList()
 }
-export async function saveSubscriptCacheList(): Promise<void> {
-    const content = [...subscriptCacheMap.keys()].join("\n");
-    await fs.writeFile(cacheListFile, content, "utf8");
+let saving = Promise.resolve();
+export function saveSubscriptCacheList(): Promise<void> {
+    // 并发增删时串行替换完整列表，避免多次 writeFile 把订阅 ID 拼在同一行。
+    const task = saving.then(async () => {
+        const temporary = `${cacheListFile}.${process.pid}.tmp`;
+        await fs.writeFile(temporary, [...subscriptCacheMap.keys()].join("\n"), "utf8");
+        await fs.rename(temporary, cacheListFile);
+    });
+    saving = task.catch(() => {});
+    return task;
 }
 
 export async function loadSubscriptCacheList(){
@@ -111,7 +118,8 @@ export async function loadSubscriptCacheList(){
     }
 
     // 先检查完整个文件，避免格式错误时只恢复一部分。
-    const entries = content.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    // 兼容旧版并发写入造成的相邻 ID。其它无效格式仍需报错。
+    const entries = [...new Set(content.split(/\r?\n|(?<=\d)(?=S\d+E\d+T\d+D\d+)/).map(line => line.trim()).filter(Boolean))];
     const configs = entries.map((key) => {
         const match = cacheKeyPattern.exec(key);
         if (!match) throw new Error(`无效的档线缓存 key：${key}`);
@@ -120,44 +128,40 @@ export async function loadSubscriptCacheList(){
             server: Number(match[1]) as Server,
             eventId: Number(match[2]),
             tier: Number(match[3]),
-            cacheTtl: Number(match[4]),
         };
     });
 
     subscriptCacheMap.clear();
     for (const config of configs) {
+        if (checkEventEndOrNot(config.server, config.eventId)) continue;
         addSubscriptCache(
             config.server,
             config.eventId,
             config.tier,
-            //config.cacheTtl,
             true    // 加载阶段
         );
     }
+    if (content.trim() !== [...subscriptCacheMap.keys()].join("\n")) await saveSubscriptCacheList();
 }
 
 
 async function updateSubscriptCache(): Promise<void> {
+    pruneCutoffPoints()
     let autoSwFlg = enableAutoTrackerDataSourceSwitch
     try{
         if (!autoSwFlg)setAutoTrackerDataSourceSwitch(false)
         const tasks: Promise<void>[] = [];
+        let changed = false;
         subscriptCacheMap.forEach((item, key) => {
-            if (item.removeFlags) {
-                delSubscriptCacheByKeyName(key);
-                return;
-            }
-            if (checkEventEndOrNot(item.server,item.eventId)){    // 该活动不一定举办过
-               delSubscriptCacheByKeyName(key);
+            if (item.removeFlags || checkEventEndOrNot(item.server,item.eventId)) {
+                subscriptCacheMap.delete(key);
+                changed = true;
                 return;
             }
             tasks.push(item.fetchNewData());
         });
+        if (changed) tasks.push(saveSubscriptCacheList());
         await Promise.all(tasks);
-        setAutoTrackerDataSourceSwitch(autoSwFlg)
-    }
-    catch{
-        setAutoTrackerDataSourceSwitch(autoSwFlg)
     }finally{
         setAutoTrackerDataSourceSwitch(autoSwFlg)
     }
@@ -182,7 +186,7 @@ export function readSubscriptCacheStatusTotal(){
     return status
 }
 export async function runSubscriptCache(){
-    if (runStatus) return;
+    if (!isMainThread || runStatus) return;
     runStatus = true;
     await loadSubscriptCacheList()
     setInterval(async () => {

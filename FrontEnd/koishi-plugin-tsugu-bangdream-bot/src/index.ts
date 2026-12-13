@@ -14,6 +14,8 @@ import * as searchGacha_1 from "./commands/searchGacha";
 import * as cutoffDetail_1 from "./commands/cutoffDetail";
 import * as cutoffSong_1 from "./commands/cutoffSong";
 import * as cutoffCache_1 from "./commands/cutoffCache";
+import { registerCutoffWatch } from "./cutoffWatch";
+import { isDirectSession } from "./reminder";
 import * as songTop10_1 from "./commands/songTop10";
 import * as searchPlayer_1 from "./commands/searchPlayer";
 import * as cutoffListOfRecentEvent_1 from "./commands/cutoffListOfRecentEvent";
@@ -41,11 +43,18 @@ import { joinActivityTimeRangeArgs, resolveActivityTimeWindow, splitActivityTime
 import { registerMonthlyRankingCommands } from "./registerMonthlyRankingCommands";
 import { registerEventSettlementCommands } from "./commands/eventSettlement";
 import { plateListenerConfigSchema, registerPlateListener } from "./plateListener";
+import { cutoffLiveConfigSchema, registerCutoffLive, type CutoffLiveConfig } from "./cutoffLive";
 import { BandoriStationClient } from "./api/bandoriStation";
 import { createTsuguHttpPool, tsuguHttpDefaults, type TsuguHttpConfig } from "./api/tsuguHttp";
 import { StationRoomCache } from "./types/Room";
 
 const songDiffAliases = ['songsdiffs', 'songsdiff', 'songdiffs', 'musicdiff'];
+const cutoffCacheAliases = ['添加档线缓存', '添加预热档线', '订阅档线', '缓存档线', '档线缓存', '添加预热', '添加订阅'];
+const cutoffWatchAliases = ['监听档线', '档线监听'];
+const cutoffKeywords = [
+    '预热档线', ...cutoffCacheAliases, '删除档线', '删除预热档线', '移除档线', '移除预热档线',
+    '档线缓存状态', '查看档线缓存', '预热档线列表', '盯线', ...cutoffWatchAliases, '取消盯线',
+].sort((a, b) => b.length - a.length);
 const scatterAliases = ['查分数图', '散点图', '分数图'];
 const activityFromOption = '--from <time:string> 开始时间（服务器时间，例如 15:00、11.21 或 "11.21 15:00"）';
 const activityToOption = '--to <time:string> 结束时间（服务器时间，仅填日期时统计至该日结束）';
@@ -72,7 +81,7 @@ declare module 'koishi' {
     }
 }
 
-export interface Config extends TsuguHttpConfig {
+export interface Config extends TsuguHttpConfig, CutoffLiveConfig {
     useEasyBG: boolean;
     compress: boolean;
     bandoriStationToken: string;
@@ -109,6 +118,7 @@ export const Config = koishi_1.Schema.intersect([
         eventSettlementGroupTitles: koishi_1.Schema.dict(koishi_1.Schema.string()).default({}).description('结榜图自定义群标题。键为平台:群组ID，值为图上显示的完整标题'),
         RemoteDBSwitch: koishi_1.Schema.boolean().default(false).description('是否使用独立后端的数据库。启用后, 所有用户数据与车牌数据将使用远程数据库而不是koishi数据库'),
     }).description('Tsugu BangDream Bot 配置'),
+    cutoffLiveConfigSchema,
     koishi_1.Schema.union([
         koishi_1.Schema.object({
             RemoteDBSwitch: koishi_1.Schema.const(true).required(),
@@ -132,7 +142,8 @@ export const Config = koishi_1.Schema.intersect([
 ]);
 export function apply(ctx: Context, config: Config) {
     const httpPool = createTsuguHttpPool(config);
-    ctx.on('dispose', httpPool.dispose);
+    ctx.on?.('dispose', httpPool.dispose);
+    const cutoffLive = registerCutoffLive(ctx, config, httpPool);
     const registerCommand: Context['command'] = (definition, description, options) => {
         const command = typeof description === 'string'
             ? ctx.command(definition, description, options)
@@ -205,6 +216,9 @@ export function apply(ctx: Context, config: Config) {
             return (await getLocalUserData(session));
         }
     }
+    const watches = registerCutoffWatch(ctx, cutoffLive, async (session, serverName) => serverName
+        ? fuzzySearch_1.serverNameFuzzySearchResult(config, serverName)
+        : (await observeUserTsugu(session)).mainServer);
     //判断是否为车牌
     ctx.middleware(async (session, next) => {
         const plate = session.content.match(/^\d{5,6}/)?.[0];
@@ -223,11 +237,10 @@ export function apply(ctx: Context, config: Config) {
             // 优先匹配以查卡开头的较长命令。
             const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡', '查角色', '查语音', 'cyy', '活动日历', '查日历', '查日程', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲', '查谱面', '查岗', 'm查岗', 'm前十车速', 'm分速表', 'm查稼动', 'm查睡眠', 'mycxall', 'mycx', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
             keywords.unshift('ycxmusicall', 'gball', 'ycxmusic', 'gb10', 'cgb10', 'gb', 'cgb');
-            const cutoffCacheKeywords = ['预热档线', '添加档线缓存', '添加预热档线', '删除档线', '删除预热档线', '移除档线', '移除预热档线', '档线缓存状态', '查看档线缓存', '预热档线列表'];
             keywords.push('物量查曲');
             keywords.push('火罐抽取计算', '火罐抽取', '火罐计算', '抽火罐', '抽火');
             keywords.push('控分助手', '控分');
-            keywords.push(...cutoffCacheKeywords);
+            keywords.push(...cutoffKeywords);
             keywords.push(...songDiffAliases, 'songdiff', '查散点图', ...scatterAliases, '前十车速', '分速表', '分速图');
             keywords.unshift('取消全群车牌监听', '取消车牌监听', '删除车牌监听', '车牌监听列表', '查看车牌监听', '监听车牌', '车牌监听', '找到车了', '上车了', '取消监听', '转移监听', '继续监听', '找到了', '上了', '已上车', '已上');
             const tierKeywords = ['前十', '十线', '百线', '千','K', 'k', '二千', '2k', '2K', '三千', '3k', '3K', '4k',  '四千', '4K', '2000', '1000', '3000', '4000', '5000', '5k', '5K', '万线', '10000线', 'w线','W线'];
@@ -945,8 +958,18 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, cutoffDetail_1.commandCutoffDetail)(config, mainServer, tier, eventId,options.compare);
         return (0, utils_1.paresMessageList)(list);
     });
+    registerCommand('盯线 <tier:string> <threshold:string> [serverName:string]', '当前活动档线超过警告值时提醒一次', { ...cmdConfig, checkArgCount: true })
+        .alias(...cutoffWatchAliases)
+        .usage('填写档位、警告值和可选的服务器名。默认使用主服务器。警告值可写为 380w、3800k 或 3800000。重复设置同一档位可修改警告值，活动结束自动停止。好友私聊单独提醒，群内合并提及。切换群聊与私聊时，请先在原会话取消盯线。')
+        .example('盯线 1000 380w')
+        .example('盯线 T1000 3800000 日服')
+        .action(({ session }, tier, threshold, serverName) => watches.start(session, tier, threshold, serverName));
+    registerCommand('取消盯线 <tier:string> [serverName:string]', '取消你在当前会话中的指定档位提醒', { ...cmdConfig, checkArgCount: true })
+        .example('取消盯线 1000')
+        .example('取消盯线 T1000 日服')
+        .action(({ session }, tier, serverName) => watches.cancel(session, tier, serverName));
     registerCommand("预热档线 <tier:string> [eventId:string] [serverName:text]", "添加档线缓存订阅", cmdConfig)
-        .alias('添加档线缓存', '添加预热档线')
+        .alias(...cutoffCacheAliases)
         .usage('添加指定活动与档线的档线缓存订阅。档线支持纯数字或T加数字。省略活动ID时默认当前活动，省略服务器时使用用户的主服务器')
         .example('预热档线 T1000 :添加主服务器当前活动的1000档线缓存')
         .example('预热档线 1000 320 国服 :添加国服320号活动的1000档线缓存')
@@ -976,7 +999,7 @@ export function apply(ctx: Context, config: Config) {
     registerCommand("删除档线 <id:string>", "删除档线缓存订阅", cmdConfig)
         .alias('删除预热档线', '移除档线', '移除预热档线')
         .usage('根据档线缓存状态中显示的预热ID删除订阅')
-        .example('删除档线 S3E320T100D60 :删除预热ID为S3E320T100D60的档线缓存订阅')
+        .example('删除档线 S3E320T100D300 :删除预热ID为S3E320T100D300的档线缓存订阅')
         .action(async ({ session }, id) => {
         if (id == undefined) {
             return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help 删除档线`;
@@ -985,7 +1008,7 @@ export function apply(ctx: Context, config: Config) {
         return (0, utils_1.paresMessageList)(list);
     });
     registerCommand("档线缓存状态", "查询档线缓存订阅列表", cmdConfig)
-        .alias('查看档线缓存', '档线缓存', '预热档线列表')
+        .alias('查看档线缓存', '预热档线列表')
         .action(async () => {
         const list = await (0, cutoffCache_1.commandCutoffCacheStatus)(config);
         return (0, utils_1.paresMessageList)(list);
@@ -1380,7 +1403,7 @@ export function apply(ctx: Context, config: Config) {
     ctx.before('send', (session, options) => {
         const event = options?.session?.event;
         if (!event || !session.elements?.length) return;
-        if (config.at && event.user?.id) {
+        if (config.at && event.user?.id && !isDirectSession(options.session) && !isDirectSession(session)) {
             session.elements.unshift((0, koishi_1.h)('at', { id: event.user.id }));
         }
         if (config.reply && event.message?.id) {

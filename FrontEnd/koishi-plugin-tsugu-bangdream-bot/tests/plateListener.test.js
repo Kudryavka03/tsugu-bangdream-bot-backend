@@ -16,6 +16,7 @@ async function setupListener(t, platform = 'onebot', beforeSend, stationDeduplic
   const rows = []
   const messages = []
   const notifiedChannels = []
+  const privateRecipients = []
   const session = { platform, channelId: 'group', guildId: 'group', userId: 'user', selfId: 'bot' }
   const findRows = (query) => rows.filter((row) => Object.entries(query).every(([key, value]) => {
     if (Array.isArray(value?.$in)) return value.$in.includes(row[key])
@@ -59,11 +60,21 @@ async function setupListener(t, platform = 'onebot', beforeSend, stationDeduplic
           notifiedChannels.push(channelId)
           messages.push(markdown.content)
         },
+        async sendPrivateMessage(userId, data) {
+          await beforeSend?.(userId)
+          privateRecipients.push([userId, data.msg_type])
+          messages.push(data.content)
+        },
       },
       async sendMessage(channelId, content) {
-        await beforeSend?.()
+        await beforeSend?.(channelId)
         notifiedChannels.push(channelId)
-        messages.push(content.join(''))
+        messages.push(Array.isArray(content) ? content.join('') : content)
+      },
+      async sendPrivateMessage(userId, content) {
+        await beforeSend?.(userId)
+        privateRecipients.push([userId, 'direct'])
+        messages.push(content)
       },
     }],
     on(_event, dispose) { t.after(dispose) },
@@ -74,6 +85,7 @@ async function setupListener(t, platform = 'onebot', beforeSend, stationDeduplic
     rows,
     messages,
     notifiedChannels,
+    privateRecipients,
     receivePlate,
     watchUpload,
     run(name, args = '', overrides = {}) {
@@ -120,6 +132,191 @@ test('an immediate WebSocket echo confirms the upload even when listener dedupli
   assert.equal(storeRoom.mock.calls[0].arguments[0].number, payload.number)
   assert.equal(storeRoom.mock.calls[0].arguments[2], false)
   assert.equal(listener.messages.length, 1)
+})
+
+test('SQLite upgrade defaults existing rules to group delivery and retains friend routing after restart', async (t) => {
+  const { Database } = require('koishi')
+  const { SQLiteDriver } = require('@minatojs/driver-sqlite')
+  const { mkdtemp, rm } = require('node:fs/promises')
+  const { tmpdir } = require('node:os')
+  const { join } = require('node:path')
+  const dir = await mkdtemp(join(tmpdir(), 'tsugu-plate-'))
+  const table = 'plate_listener_rule'
+  const session = { platform: 'onebot', selfId: 'bot', userId: 'alice', channelId: 'group', guildId: 'group' }
+  const now = Date.now()
+  const messages = []
+  let db
+  const open = async () => {
+    await db?.stopAll()
+    db = new Database()
+    db.ctx.baseDir = dir
+    await db.connect(SQLiteDriver, { path: 'plate.sqlite' })
+  }
+  t.after(async () => {
+    await db?.stopAll()
+    await rm(dir, { recursive: true, force: true })
+  })
+  await open()
+  db.extend(table, {
+    id: 'unsigned', platform: 'string', channelId: 'string', guildId: 'string', botSelfId: 'string',
+    userId: 'string', mentionId: 'string', keywords: 'json', expireAt: 'unsigned', remaining: 'unsigned',
+    initialCount: { type: 'unsigned', initial: 0 }, createdAt: 'unsigned', updatedAt: 'unsigned',
+  }, { primary: 'id', autoInc: true })
+  await db.create(table, {
+    platform: 'onebot', channelId: 'group', guildId: 'group', botSelfId: 'bot',
+    userId: 'alice', mentionId: 'alice', keywords: [['猪车']], expireAt: now + 3600000, remaining: 4,
+    initialCount: 5, createdAt: now, updatedAt: now,
+  })
+
+  async function boot() {
+    await open()
+    const app = new App()
+    const listener = registerPlateListener({
+      model: db, database: db, command: app.command.bind(app),
+      bots: [{ platform: 'onebot', selfId: 'bot', async sendMessage(channelId, content) {
+        messages.push([channelId, Array.isArray(content) ? content.join('') : content])
+      } }],
+    }, {})
+    return {
+      ...listener,
+      run(name, args, overrides = {}) {
+        const command = app.$commander.get(name)
+        return command.execute({ ...command.parse(args), session: { ...session, ...overrides } })
+      },
+    }
+  }
+  const initial = await boot()
+  assert.equal((await db.get(table, {}))[0].direct, false)
+  assert.match(await initial.run('监听车牌', '猪车', friend), /先.*取消监听/)
+  await initial.run('监听车牌', '猪车', { ...friend, userId: 'bob', channelId: 'private:bob' })
+  const restored = await boot()
+  assert.equal((await restored.receivePlate({ number: '411392', description: '猪车' })).matchedRules, 2)
+  assert.deepEqual(Object.fromEntries(messages), {
+    group: '<at id="alice"/> 411392 猪车', 'private:bob': '411392 猪车',
+  })
+  await restored.run('取消全群车牌监听', '', { user: { authority: 2 }, event: {} })
+  const rows = await db.get(table, {})
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].userId, 'bob')
+  assert.equal(rows[0].remaining, 4)
+})
+
+test('the global at option also skips private command replies', async t => {
+  const { apply } = require('../lib')
+  const { Universal } = require('koishi')
+  const app = new App()
+  const cleanups = []
+  t.after(() => cleanups.forEach(fn => fn()))
+  let beforeSend
+  apply({
+    command: app.command.bind(app), middleware() {}, model: { extend() {} },
+    on(name, fn) { if (name === 'dispose') cleanups.push(fn) },
+    before(name, fn) { if (name === 'send') beforeSend = fn },
+  }, { at: true, backendUrl: 'http://backend.test' })
+  function simulate(session) {
+    const outgoing = { elements: ['OK'] }
+    beforeSend(outgoing, { session: { ...session, event: { user: { id: 'alice' }, ...session.event } } })
+    return outgoing.elements.join('')
+  }
+  assert.equal(simulate({ isDirect: true }), 'OK')
+  assert.equal(simulate({ subtype: 'private' }), 'OK')
+  assert.equal(simulate({ event: { channel: { type: Universal.Channel.Type.DIRECT } } }), 'OK')
+  assert.equal(simulate({ isDirect: false }), '<at id="alice"/>OK')
+})
+
+const friend = { isDirect: true, channelId: 'private:user', guildId: undefined }
+
+test('friends can start, inspect, pause, resume and finish a plate rule without a mention', async (t) => {
+  const listener = await setupListener(t)
+  assert.match(await listener.run('车牌监听', '猪车 -c 1', friend), /好友私聊/)
+  assert.equal(listener.rows[0].direct, true)
+  assert.match(await listener.run('查看车牌监听', '', friend), /好友私聊.*\n.*条件=猪车/)
+  assert.equal(await listener.receive('1', friend), '好的')
+  assert.match(await listener.run('继续监听', '', friend), /已继续.*\n条件: 猪车/)
+  assert.equal(await listener.submit('猪车'), 1)
+  assert.deepEqual(listener.notifiedChannels, [friend.channelId])
+  assert.deepEqual(listener.messages, ['411392 猪车\n' + finalReminder])
+  assert.equal(await listener.run('查看车牌监听', '', friend), '你目前没有有效的车牌监听。')
+  assert.match(await listener.run('继续监听', '', friend), /已继续/)
+  assert.equal(await listener.run('取消监听', '', friend), 'OK')
+  assert.equal(await listener.submit('猪车'), 0)
+})
+
+test('an active group or friend plate alert must be cancelled before mixing destinations', async (t) => {
+  const listener = await setupListener(t)
+  await listener.run('监听车牌', '38w')
+  for (const command of ['车牌监听', '继续监听', '转移监听']) {
+    assert.match(await listener.run(command, command === '车牌监听' ? '39w' : '', friend), /群聊.*先.*取消监听/)
+  }
+  assert.equal(listener.rows.length, 1)
+  assert.equal(await listener.submit('38w'), 1)
+  assert.deepEqual(listener.notifiedChannels, ['group'])
+  assert.equal(await listener.run('取消监听', '', friend), 'OK')
+  assert.match(await listener.run('继续监听', '', friend), /提醒位置: 好友私聊/)
+  for (const command of ['监听车牌', '继续监听', '转移监听']) {
+    assert.match(await listener.run(command, command === '监听车牌' ? '39w' : ''), /私聊.*先.*取消监听/)
+  }
+  assert.doesNotMatch(await listener.run('查看车牌监听'), /38w/)
+  assert.equal(await listener.submit('38w'), 1)
+  assert.equal(listener.messages[1], '411392 38w')
+  assert.equal(await listener.run('取消监听', '', friend), 'OK')
+  assert.match(await listener.run('监听车牌', '39w'), /提醒群: 本群/)
+  assert.equal(listener.rows[0].direct, false)
+})
+
+test('QQ sends separate text messages to friends and one group mention for all matching members', async (t) => {
+  let sends = 0, peak = 0
+  const listener = await setupListener(t, 'qq', async () => {
+    peak = Math.max(peak, ++sends)
+    await new Promise(resolve => setImmediate(resolve))
+    sends--
+  })
+  for (const userId of ['bob', 'alice']) {
+    await listener.run('监听车牌', '猪车', { userId, qq: { d: { author: { member_openid: userId + '-member' } } } })
+  }
+  for (const userId of ['carol', 'dave']) {
+    await listener.run('监听车牌', '猪车 -c 1', { userId, subtype: 'private', guildId: undefined, channelId: userId })
+  }
+  assert.equal(await listener.submit('猪车'), 4)
+  assert.equal(peak, 1)
+  assert.deepEqual(listener.notifiedChannels, ['group'])
+  assert.deepEqual(listener.privateRecipients, [['carol', 0], ['dave', 0]])
+  assert.equal(listener.messages[0], '<qqbot-at-user id="bob-member" /> <qqbot-at-user id="alice-member" /> 411392 猪车')
+  assert.deepEqual(listener.messages.slice(1), Array(2).fill('411392 猪车\n' + finalReminder))
+})
+
+test('a failed friend delivery does not consume its rule or prevent sending to other friends', async (t) => {
+  const listener = await setupListener(t, 'onebot', async id => {
+    if (id === 'alice') throw new Error('recipient offline')
+  })
+  for (const userId of ['alice', 'bob']) {
+    await listener.run('监听车牌', '猪车 -c 1', { ...friend, userId, channelId: undefined })
+  }
+  assert.equal(await listener.submit('猪车'), 1)
+  assert.deepEqual(listener.privateRecipients, [['bob', 'direct']])
+  assert.deepEqual(listener.rows.map(row => row.remaining), [1, 0])
+})
+
+test('group admin and numeric cancellation cannot affect a direct channel with a colliding ID', async (t) => {
+  const listener = await setupListener(t)
+  const direct = { ...friend, channelId: 'group', guildId: 'group' }
+  await listener.run('监听车牌', '猪车', direct)
+  await listener.run('监听车牌', '猪车', { userId: 'other' })
+  assert.equal(await listener.receive('111'), 'next')
+  assert.equal(await listener.run('取消全群车牌监听', '', direct), '该指令仅支持群聊场景。')
+  assert.match(await listener.run('取消全群车牌监听', '', { event: {}, user: { authority: 2 } }), /已取消本群/)
+  assert.equal(listener.rows.length, 1)
+  assert.equal(listener.rows[0].direct, true)
+  assert.equal(await listener.submit('猪车'), 1)
+  assert.deepEqual(listener.messages, ['411392 猪车'])
+})
+
+test('simultaneous friend and group requests for the same plate listener only reserve one destination', async (t) => {
+  const listener = await setupListener(t)
+  const replies = await Promise.all([listener.run('监听车牌', '猪车', friend), listener.run('监听车牌', '猪车')])
+  assert.equal(replies.filter(reply => /先.*取消监听/.test(reply)).length, 1)
+  assert.equal(listener.rows.length, 1)
+  assert.equal(await listener.submit('猪车'), 1)
 })
 
 test('an HTTP submission waits for the matching listener callback and ignores unrelated and historical plates', async (t) => {
@@ -233,7 +430,7 @@ test('transferring a listener moves delivery and preserves the rule and remainin
   listener.rows.push(expired)
 
   assert.equal(await listener.run('转移监听', '', { ...target, userId: 'unknown-user' }), '你目前没有有效的车牌监听。')
-  assert.equal(await listener.run('转移监听', '', { ...target, isDirect: true }), '该指令仅支持群聊场景。')
+  assert.match(await listener.run('转移监听', '', { ...target, isDirect: true }), /先.*取消监听/)
   assert.equal(await listener.run('转移监听', '', target), '已将车牌监听转移到本群。')
   assert.deepEqual(own, {
     ...original,

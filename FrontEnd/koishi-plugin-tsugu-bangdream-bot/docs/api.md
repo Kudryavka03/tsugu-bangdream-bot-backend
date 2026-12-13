@@ -1,30 +1,92 @@
 # API
 
-此 API 体系是由 Yamamoto-2 在将 Tsugu 搬迁至 Koishi 框架中时，为了进行前后端的分离而构建的一套 API 体系。整套 API 分为三个部分，分别为查询用 API 、用户数据 API 和车站 API 。
+此 API 由 Yamamoto-2 在将 Tsugu 迁移至 Koishi 时建立，用于前后端分离。当前后端提供主端口和原版 Tsugu 兼容端口，两者使用本文所列路径。
+
+## 接入地址
+
+| 监听 | 环境变量 | 默认值 | 查询回复 |
+|:--|:--|:--|:--|
+| 主端口 | `BACKEND_PORT` | `30000`，`.env.example` 使用 `3000` | 通常为 MessagePack，部分接口直接返回 JSON |
+| Legacy 兼容端口 | `TSUGU_LEGACY_HOST`、`TSUGU_LEGACY_PORT` | `0.0.0.0:3001` | JSON，图片和语音以 Base64 编码 |
+
+POST 请求使用 JSON 请求体及 `Content-Type: application/json`。活动文章接口需要 `ARTICLE=true`。用户数据与车站接口需要 `LOCAL_DB=true` 和可用的 MongoDB，关闭时返回 HTTP `404` 与 `{"status":"fail","data":"错误: 服务器未启用数据库"}`。
+
+## Legacy 兼容端口
+
+同机运行的原版 Koishi 插件可将 `backendUrl` 设为 `http://127.0.0.1:3001`。如果还要使用本后端的用户数据和车站，可开启插件的 `RemoteDBSwitch`，并将 `RemoteDBUrl` 指向同一地址。远程客户端使用实际部署地址。`TSUGU_LEGACY_PORT` 必须在 `1` 至 `65535` 之间，且与 `BACKEND_PORT` 不同。
+
+兼容端口提供下文全部接口，包括活动前十、月榜、实时档线和结榜图。接口自身的配置和鉴权要求仍然适用。Legacy 将 MessagePack 回复转换成[原版 JSON 列表](#响应对象)，保留已有的 JSON、回复顺序和路由产生的 HTTP 状态。查询提示通常是 HTTP `200` 的 `type: "string"` 条目。参数校验失败通常是 HTTP `400` 的 JSON 对象 `{"status":"failed","data":"参数错误","error":[...]}`。未找到路由时返回 HTTP `404` 与纯文本 `404 Not Found`。
+
+### 原版请求字段兼容
+
+兼容端口会对原版查询、用户、车站和活动文章路由的 POST 请求执行下列转换。扩展接口按各自表格接收字段，例如 `/topRateDetail` 的 `mainServer` 仍须是 JSON 数字。
+
+| 路径或字段 | Legacy 支持的写法 |
+|:--|:--|
+| `mainServer`、`server`、`displayedServerList` 的各元素 | 可用数字 ID，也可用 `jp`、`en`、`tw`、`cn`、`kr` 或 `日服`、`国际服`、`台服`、`国服`、`韩服`。字符串会去除首尾空白，英文大小写均可。 |
+| `eventId`、`gachaId` | `null` 按省略处理。 |
+| `/getCardIllustration` | 整数 `cardId` 转换为字符串。 |
+| `/songChart` | 整数 `songId` 转换为字符串。省略 `difficultyId` 时可传 `difficultyText`，例如 `"EX"`。 |
+| `/roomList` | 房间内的 `player.id` 和 `player.mainServer` 可作为 `player.playerId` 和 `player.server` 的旧字段名。 |
+| `/user/bindPlayerVerification` | `mainServer` 可作为 `server` 的旧字段名。省略 `bindingAction` 时，`bindType: true` 转为 `"bind"`，`false` 转为 `"unbind"`。 |
+
+### Legacy 请求示例
+
+下例使用原版字段查询谱面，响应是 JSON 图片列表。
+
+```http
+POST http://127.0.0.1:3001/songChart
+Content-Type: application/json
+
+{"displayedServerList":["cn","jp"],"songId":1,"difficultyText":"EX"}
+```
+
+下例查询前十车速总表。对于 `type: "base64"` 的条目，可用 `Buffer.from(item.string, 'base64')` 还原图片。
+
+```http
+POST http://127.0.0.1:3001/topRateDetail
+Content-Type: application/json
+
+{"mainServer":3,"mode":1}
+```
+
+## 活动日程与实时档线
+
+以下三个接口在两个端口均返回 JSON。服务器编号使用整数，时间为 Unix 毫秒时间戳。
+
+- `GET /currentEvents` 或 `POST /currentEvents` 无需参数，并发送 `Cache-Control: no-store`。成功时 `data` 为五个 `{ server, current, next }` 对象组成的数组。`current` 和 `next` 各为 `{ eventId, startAt, endAt }` 或 `null`。按 `startAt <= 当前时间 < endAt` 判断当期，下一期按开始时间选择。主数据尚未就绪返回 HTTP `503`。
+- `POST /cutoffCache/latest` 接收 `{ "mainServer": 3, "eventId": 331, "tier": 1000 }`。成功时 `data` 为 `{ time, pt }` 或 `null`，不需要写入令牌。活动须在所选服务器有有效排期，且档位须为该服支持的档位。
+- `POST /cutoffCache/append` 接收 `{ "mainServer": 3, "eventId": 331, "tier": 1000, "pt": 3800001, "time": 1797080400024 }`。请替换成正在举办的活动和实际采样值。后端配置 `CUTOFF_WRITE_TOKEN` 时，发送 `Authorization: Bearer <自定义写入口令>`。未配置时只允许直连本机回环接口。请勿在这里传入 HHWX 的登录凭据。
+
+写入要求 `startAt <= time <= 当前时间 < endAt`，`pt` 为正整数。无令牌时仅接受直连本机回环地址、本机 `Host` 及无代理转发头的请求。写入时会核对本地缓存与进程内最新分数。时间更晚且 PT 更高时返回 `{"status":"success","data":{"appended":true}}`。末点时间、PT 均相同则返回 `appended: false`。同时间不同分、时间倒退或新时间分数未增长返回 HTTP `409`。活动、档位、时间或分数参数错误返回 HTTP `400`，写入未授权返回 HTTP `401`。追加的点只保存在后端内存中，重启清空。
+
+### 档线缓存预热
+
+以下 POST 接口按端口返回[图文回复](#响应结构)，常规结果为单条文本。
+
+| 路径 | JSON 字段与行为 |
+|:--|:--|
+| `/cutoffCache/add` | 必填 `mainServer` 和 `tier`。`tier` 接收整数或 `"T1000"` 一类字符串。可选 `eventId`。省略或传 `null` 时优先选择进行中活动，空档期选择最近的下一期。仅可添加进行中或未开场的活动，成功文本包含预热 ID。 |
+| `/cutoffCache/del` | 必填字符串 `id`，传添加接口返回的预热 ID，例如 `"S3E331T1000D300"`。 |
+| `/cutoffCache/status` | 无需字段，返回预热档线及缓存更新时间。 |
 
 ## 请求结构
 
-对于请求中的 `mainServer` 型字段，在 **[查询 API](#查询-api)** 中，该字段为 [Server](#server-服务器) 列举中的值，而在 **[用户数据 API](#用户数据-api)** 中，该字段为 [ServerId](#serverid-服务器-id) 列举中的值。
+`mainServer`、`server` 和 `displayedServerList` 使用 [ServerId](#serverid-服务器-id) 中的 JSON 数字。Legacy 对部分路径还接收[原版字段写法](#原版请求字段兼容)。
 
 ### Server 服务器
 
-| 名称 | 支持的值 | 说明 |
-|:----:|:-------:|:-----|
-| JP | `0`, `jp` | 日服 |
-| EN | `1`, `en` | 国际服 |
-| TW | `2`, `tw` | 台服 |
-| CN | `3`, `cn` | 国服 |
-| KR | `4`, `kr` | 韩服 (已停服) |
-
-### ServerId 服务器 ID
-
-| 名称 | 支持的值 | 说明 |
+| 名称 | ID | 说明 |
 |:----:|:-------:|:-----|
 | JP | `0` | 日服 |
 | EN | `1` | 国际服 |
 | TW | `2` | 台服 |
 | CN | `3` | 国服 |
-| KR | `4` | 韩服 (已停服) |
+| KR | `4` | 韩服（已停服） |
+
+### ServerId 服务器 ID
+
+`ServerId` 与上表的 [Server](#server-服务器) 使用相同编号。
 
 
 对于请求中的 `fuzzySearchResult` (模糊搜索过滤器) 型字段与 `text` 字段，在 **[查询 API](#查询-api)** 中，该字段用于在查询时进行过滤。
@@ -35,30 +97,42 @@
 
 目前有接口可以将 `text` 转换为 `fuzzySearchResult` **[模糊搜索过滤器](#模糊搜索过滤器)**
 
-例: 在查卡时(`/searchCardg`) `{ characterId: [ 10 ], _number: [ 100 ] }` 表示查询角色Id为10(Tsugu)，技能加成为100%的卡
+例如 `/searchCard` 的 `fuzzySearchResult` 可传 `{"characterId":[10],"_number":[100]}`，查询角色 ID 为 10（Tsugu）且技能加成为 100% 的卡。
 
 例子: 在查曲时(`/searchSong`)  `fuzzySearchResult` 为 `{ _all: [ 'bird' ] }` 表示查询任何位置包括bird关键词的曲。
 
+### Fever 技能参数
+
+`/searchEvent`、`/searchSong`、`/songMeta` 可传 `feverSkill`，默认 `{"scoreUp":100,"duration":7}`。`scoreUp` 为非负百分比数值，`duration` 为秒数，支持 `3`、`3.5`、`4`、`4.5`、`5`、`5.5`、`5.6`、`5.7`、`6`、`6.2`、`6.4`、`6.5`、`6.8`、`7`、`7.2`、`7.5`、`8`。
+
 ## 响应结构
 
-除 **用户数据 API** 与 **车站 API** 以外的 API 都有一个统一的响应结构，为一个对象列表。对于用户数据 API 和车站 API ，其有单独的响应结构。
+图文和语音查询返回有序对象列表。主端口通常以 `application/octet-stream` 传送 MessagePack，可用 `msgpackr.unpack` 解码。解码后按 `type` 处理各项。
+
+| `type` | 其余字段 | 内容 |
+|:--|:--|:--|
+| `text` | `text` | 文本提示 |
+| `image` | `mime`、`data` | `image/png` 或 `image/jpeg`，`data` 为原始图片字节 |
+| `audio` | `mime`、`data` | 活动奖励语音的 `mime` 为 `audio/mpeg`，`data` 为原始音频字节 |
+
+主端口会尝试把能识别的查询错误、参数错误或内部错误绘为 HTTP `200` 的 MessagePack 图片。错误图与结果图使用同一结构。绘图失败时保留原回复。用户数据、车站、模糊搜索、活动日程、实时档线读写和组队工具各有单独的 JSON 或状态码约定，详见对应接口。`compress` 的默认值由对应接口决定，请在需要固定图片格式时显式传入布尔值。
 
 ### 响应对象
 
-此统一响应结构为一个列表，其中的元素为如下的对象。
+兼容端口的图文和语音回复均为 `application/json` 列表。明确标注为 JSON 列表的接口在主端口也使用此结构。
 
 | 字段名 | 数据类型 | 可能的值 | 说明 |
 |:------:|:-------:|:-------:|:-----|
 | `type` | string | `string` / `base64` | 表示 `string` 字段的值的内容类型。 |
-| `string` | string | - | 当 `type` 值为 `string` 时，为 API 返回的响应文本；当 `type` 值为 `base64` 时，为 API 返回的图片的 Base64 字符串。 |
+| `string` | string | - | `type` 为 `string` 时是文本。`type` 为 `base64` 时是图片或音频的 Base64 字符串，列表项不带 MIME。 |
 
 ## 查询 API
 
-进行信息和数据查询的 API ，当查询到具体信息后，后端将会返回多张图片；若查询出错，后端将会返回文本信息，表示后端出现的错误信息。
+以下接口按[响应结构](#响应结构)返回图文或语音，个别接口的 JSON 数据结构在各自小节列出。
 
 ### 国服活动结榜图
 
-`POST /eventSettlement` 登记、移除本群的国服 PT 结榜成绩，或刷新玩家资料快照。`POST /eventSettlement/query` 查询本群或其他群组的成绩图。两者都使用 JSON 请求体和 MessagePack 回复。若后端配置了 `EVENT_SETTLEMENT_TOKEN`，请求需携带 `Authorization: Bearer <token>`。
+`POST /eventSettlement` 登记、移除本群的国服 PT 结榜成绩，或刷新玩家资料快照。`POST /eventSettlement/query` 查询本群或其他群组的成绩图。若后端配置了 `EVENT_SETTLEMENT_TOKEN`，两个端口均须携带 `Authorization: Bearer <token>`，鉴权失败返回 HTTP `401` 和文本条目。主端口的条目以 MessagePack 编码，兼容端口以 JSON 编码。
 
 | 字段 | 类型 | 说明 |
 |:--|:--|:--|
@@ -75,6 +149,23 @@
 | `refresh` | boolean? | 设为 `true` 后从上游刷新对应玩家的资料快照，可指定已收官的活动。仅刷新已登记记录的资料。 |
 | `compress` | boolean? | 查询时可启用图片压缩。 |
 
+### 活动日历
+
+`POST /eventCalendar` 返回月历图片。各字段均可选。
+
+| 字段 | 类型与说明 |
+|:--|:--|
+| `mainServer`、`displayedServerList` | 可传单个服务器 ID 及服务器 ID 数组。优先使用 `mainServer`，其次使用数组第一项，最后使用默认主服。 |
+| `year`、`month` | `year` 为 `2015`–`2100`。`month` 可用 `1`–`12`、`"2026-12"`、`"202612"`、`"本月"` 或 `"+1"` 等写法。省略时按所选服务器的当前月份查询。 |
+| `eventId`、`eventQuery` | 可用整数活动 ID、活动编号文本或名称关键词定位活动的开场月份。同时传时 `eventId` 优先。按活动查询时省略 `year` 和 `month`。 |
+| `useEasyBG`、`compress` | 布尔值，默认均为 `true`。 |
+
+### 活动奖励语音
+
+`POST /searchEventVoice` 必填数字 `mainServer`。可选 `text`（活动 ID、日期或日期范围、名称关键词、当期或上下期）或 `fuzzySearchResult`，两者同时有值时为参数冲突。未提供查询条件时按服务器活动排期选择。单个活动返回去重后的奖励语音。匹配多个活动时返回文本候选，最多列 15 个。
+
+主端口按 `audio` 条目返回 `audio/mpeg` 字节。Legacy 把音频放在 `type: "base64"` 条目中，可按 MP3 解码。若活动尚未在请求服务器开场，语音资源可回退到日服。
+
 ### 查询团队 festival 活动舞台数据
 
 查询指定服务器的团队 festival 活动舞台数据，仅当指定活动为团队 festival 活动时可以获取到数据。
@@ -86,13 +177,17 @@
 | 字段名 | 数据类型 | 默认值 | 说明 |
 |:------:|:-------:|:-----:|:-----|
 | `mainServer` | [Server](#server-服务器) | - | 用户所在的服务器。 |
-| `eventId` | number? | `null` | 指定的活动 ID ，不指定则为当前活动。 |
+| `eventId` | number? | 按活动排期 | 指定活动 ID。省略时按 `date` 或当前时间选择活动。 |
+| `date` | number? | 当前日期 | Unix 毫秒时间戳。传入时按后端当地日期筛选当天场次。 |
+| `index` | number? | `1` | 兼容旧请求的场次字段。当前版本使用日期筛选场次，Legacy 显示整期时需省略此字段。 |
 | `meta` | boolean? | `false` | 是否携带歌曲分数信息。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。|
+| `compress` | boolean? | `true` | 是否压缩图片。 |
+
+Legacy 请求同时省略 `index` 和 `date` 时返回整期试炼。主端口未指定 `date` 时优先显示正在进行的试炼，否则按当天筛选。
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 模拟抽卡
 
@@ -105,17 +200,17 @@
 | 字段名 | 数据类型 | 默认值 | 说明 |
 |:------:|:-------:|:-----:|:-----|
 | `mainServer` | [Server](#server-服务器) | - | 抽卡模拟使用的服务器，同一卡池在不同服务器的表现可能不同。 |
-| `times` | number? | `10` | 模拟抽卡的次数。 |
-|`compress`| boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
-| `gachaId` | number? | `null` | 若传入则模拟指定卡池的抽卡结果，不传入则默认为指定服务器的最新卡池。|
+| `times` | number? | `10` | 模拟抽卡次数，最多 `10000`。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
+| `gachaId` | number? | 当前开放卡池 | 指定卡池 ID。省略时选择该服正在开放的首个非生日卡池。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 获取卡面图片
 
-获取指定 ID 卡牌的卡面图片。
+获取卡面图片。可用「花前」或「花后」指定特训前后。关键词匹配多张卡牌时返回候选列表。
 
 终结点: `POST /getCardIllustration`
 
@@ -123,11 +218,11 @@
 
 | 字段名 | 数据类型 | 默认值 | 说明 |
 |:------:|:-------:|:-----:|:-----|
-| `shareRoomNumberdId` | number | - | 要获取卡面的卡牌 ID 。 |
+| `cardId` | string | - | 卡牌 ID 字符串或搜索关键词。Legacy 也接收整数 ID。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 查询历史预测线
 
@@ -141,12 +236,12 @@
 |:------:|:-------:|:-----:|:-----|
 | `mainServer` | [Server](#server-服务器) | - | 要查询的指定服务器。 |
 | `tier` | number | - | 要查询的档位排名。若传入不存在的档位会出现错误。 |
-| `eventId` | number? | `null` | 若传入则查询指定活动，不传入则默认为指定服务器的最新活动。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `eventId` | number? | 按活动排期 | 指定活动 ID。省略或传 `0` 时按所选服务器的活动排期查询。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 绘制房间列表图片
 
@@ -159,17 +254,19 @@
 | 字段名 | 数据类型 | 默认值 | 说明 |
 |:------:|:-------:|:-----:|:-----|
 | `roomList` | [Room](#room-房间信息)[] | - | 获取到的房间信息列表。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 查询卡牌信息
 
 查询指定卡牌的信息，或查询符合条件的卡牌列表。不传查询条件时，查询用户主服务器最新活动期间的卡池卡牌和活动奖励卡牌。多张卡牌合并为列表，只有一张时返回卡牌详情。显式查询单个卡牌 ID 时仍返回卡牌详情。
 
-查卡、查活动、查曲的默认活动均按主服务器实际开始时间确定；活动空档期返回上一期，不会提前选中尚未开始的活动。
+`text` 支持 `"10.27"` 一类的月日，查询当天生日角色的生日限定卡牌。纯数字仍按卡牌 ID 查询。筛选词中可加「花前」查看特训前卡面。
+
+查卡和查曲的默认活动是主服务器最近已开场的一期，活动空档期仍使用这一期。
 
 终结点: `POST /searchCard`
 
@@ -179,18 +276,18 @@
 |:------:|:-------:|:-----:|:-----|
 | `displayedServerList` | [Server](#server-服务器)[] | - | 默认服务器列表，将会按顺序查询第一个有效的服务器。 |
 | `mainServer` | [Server](#server-服务器)? | 首个显示服务器 | 用户主服务器，用于确定最新活动。 |
-| `text` | string? | `""` | 将要查询的查询文本；为空且未提供过滤器时查询最新活动卡牌，多结果列表、单结果详情。 |
+| `text` | string? | `""` | 查询文本。为空且未提供过滤器时查询最近已开场活动的卡牌。 |
 | `fuzzySearchResult` | FuzzySearchResult | - | 将要查询的查询模糊搜索过滤器。 |
 | `useEasyBG` | boolean | - | 是否使用简易背景。 `false` 即为不使用简易背景，此时后端图片生成耗时可能会大幅增加。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 查询角色信息
 
-查询符合条件的角色信息。
+按角色 ID、关键词或生日查询。生日可写作 `"10.27"`、`"1027"` 或 `"7月21日"`。纯数字优先匹配实际存在的角色 ID。`"+"` 和 `"-"` 分别查询下一个和上一个生日，也可用 `"+2"`、`"-2"` 等偏移量。
 
 终结点: `POST /searchCharacter`
 
@@ -199,27 +296,28 @@
 | 字段名 | 数据类型 | 默认值 | 说明 |
 |:------:|:-------:|:-----:|:-----|
 | `displayedServerList` | [Server](#server-服务器)[] | - | 默认服务器列表，将会按顺序查询第一个有效的服务器。 |
-| `text` | string | - | 将要查询的查询参数。 |
-| `fuzzySearchResult` | FuzzySearchResult | - | 将要查询的查询模糊搜索过滤器。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `mainServer` | [Server](#server-服务器)? | 首个显示服务器或默认主服 | 确定生日查询使用的服务器时区。 |
+| `text` | string? | 空 | 查询文本。两种查询条件都省略时先查主服今天，再查日服今天，均无生日时显示最近的生日。 |
+| `fuzzySearchResult` | FuzzySearchResult? | - | 模糊搜索过滤器。与非空 `text` 互斥。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 查询活动信息
 
-查询指定活动的信息，或查询符合条件的活动列表。不传查询条件时，返回用户主服务器最新活动详情。比较条件中可用 `now`、`n`、`现在` 代表主服务器当前活动 ID，例如 `>now`、`<n`、`=现在`；单独的 `>`、`<`、`=` 也以当前活动为基准。
+查询指定活动的信息，或查询符合条件的活动列表。不传查询条件时，返回主服务器进行中的活动，空档期按排期查询下一期。比较条件中可用 `now`、`n`、`现在` 代表最近已开场的活动 ID，例如 `>now`、`<n`、`=现在`。单独的 `>`、`<`、`=` 也以该活动为基准。
 
 占位符可以与其他关键词组合。例如用户主服务器为国服、当前活动 ID 为 325 时，`查活动 >now 蝶` 等同于 `查活动 >325 蝶`，查询活动 ID 大于 325 的 Morfonica 加成活动。
 
-单独传入 `+N` / `-N` 时，查询主服务器当前活动 ID 加上 / 减去 N 后的活动详情，例如 `+1` / `-1`；`+0` / `-0` 返回当前活动。N 为非负整数，符号与数字之间可以加空格。未带符号的数字仍表示具体活动 ID。正偏移的目标活动不存在时，返回日服最新已开始的活动，并优先显示日服详情；负偏移或显式活动 ID 的目标不存在时，仍返回活动不存在。
+`+N`、`-N` 按主服务器的活动排期前后移动，`N` 为非负整数。进行中以当期为基准，空档期以默认查询的下一期为基准。`+0`、`-0` 查询最近已开场的活动。未带符号的数字表示具体活动 ID。国服未公布后续排期时，可参考日服排期。正偏移没有可用结果时，尝试返回日服最新已开场活动。
 
-快捷词 `next` / `down` / `d` / `下` / `后` 等价于 `+1`，`prev` / `up` / `p` / `上` / `前` 等价于 `-1`；`latest` / `l` / `最新` 返回主服务器当前活动。`next` 同样适用正偏移的回退规则，`n` 仍表示当前活动。
+快捷词 `next`、`down`、`d`、`下`、`后` 等价于 `+1`。`prev`、`up`、`p`、`上`、`前` 等价于 `-1`。`latest`、`l`、`最新` 查询主服最近已开场的活动。命中实际活动名称的关键词仍可用于找活动。
 
-无参数、单独的 `now` / `n` / `现在`、比较条件及日期查询均按结果数量显示：多结果返回活动列表，单结果返回对应活动详情。显式查询单个活动 ID 时仍返回活动详情。
+传活动 ID 或单独传 `now`、`n`、`现在` 时返回一项活动详情。比较条件及日期范围匹配多项时返回活动列表，匹配单项时返回详情。日期可写作 `"2026.12.01"` 或 `"2026.12.01-2026.12.31"`。
 
-同时支持 `<=`、`>=`；列表名称和奖励表情优先使用主服务器数据。
+比较条件也支持 `<=` 和 `>=`。列表中的活动名称和奖励表情优先使用主服务器数据。
 
 终结点: `POST /searchEvent`
 
@@ -229,14 +327,15 @@
 |:------:|:-------:|:-----:|:-----|
 | `displayedServerList` | [Server](#server-服务器)[] | - | 默认服务器列表，将会按顺序查询第一个有效的服务器。 |
 | `mainServer` | [Server](#server-服务器)? | 首个显示服务器 | 用户主服务器，用于确定当前活动及列表的活动名称。 |
-| `text` | string? | `""` | 将要查询的查询参数；为空且未提供过滤器时返回最新活动详情。 |
+| `text` | string? | `""` | 查询文本。为空且未提供过滤器时按所选服务器的活动排期查询。 |
 | `fuzzySearchResult` | FuzzySearchResult | - | 将要查询的查询模糊搜索过滤器。 |
+| `feverSkill` | object? | `{"scoreUp":100,"duration":7}` | [Fever 技能参数](#fever-技能参数)。 |
 | `useEasyBG` | boolean | - | 是否使用简易背景。 `false` 即为不使用简易背景，此时后端图片生成耗时可能会大幅增加。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 查询卡池信息
 
@@ -251,11 +350,11 @@
 | `displayedServerList` | [Server](#server-服务器)[] | - | 默认服务器列表，将会按顺序查询第一个有效的服务器。 |
 | `gachaId` | number | - | 查询的卡池 ID 。 |
 | `useEasyBG` | boolean | - | 是否使用简易背景。 `false` 即为不使用简易背景，此时后端图片生成耗时可能会大幅增加。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 查询玩家状态
 
@@ -267,22 +366,24 @@
 
 | 字段名 | 数据类型 | 默认值 | 说明 |
 |:------:|:-------:|:-----:|:-----|
-| `playerId` | number | - | 查询的用户 ID 。 |
+| `playerId` | number 或 string | - | 游戏内玩家 ID。也可传 `"t1"` 至 `"t10"` 或 `"tier1"` 至 `"tier10"`，按该服最近已开场活动的最新完整前十榜单选人。 |
 | `mainServer` | [Server](#server-服务器) | - | 用户所在的服务器。 |
 | `useEasyBG` | boolean | - | 是否使用简易背景。 `false` 即为不使用简易背景，此时后端图片生成耗时可能会大幅增加。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 查询歌曲信息
 
-查询指定歌曲的信息，或查询符合条件的歌曲列表。不传查询条件时，查询用户主服务器最新活动的歌榜歌曲；没有歌榜歌曲时，查询该服相关歌曲。多首歌曲返回列表，只有一首时返回歌曲详情。显式查询单个歌曲 ID 时仍返回歌曲详情。
+查询指定歌曲的信息，或查询符合条件的歌曲列表。不传查询条件时，查询主服务器最近已开场活动的歌榜歌曲。没有歌榜歌曲时，查询该服相关歌曲。多首歌曲返回列表，只有一首时返回歌曲详情。显式查询单个歌曲 ID 时仍返回歌曲详情。
+
+`text: "latest"` 查询主服务器最新发布的歌曲。也可以直接在 `latest` 后加服务器别名，例如 `"latest jp"`。
 
 物量条件支持整数加法，可直接将成绩中的 PERFECT、GREAT、GOOD、BAD、MISS 数量相加，数量为 0 的项可以省略。例如 PERFECT 1018、GREAT 81、GOOD 20、BAD 0、MISS 101 时，`查曲 note1018+81+20+101` 与 `查曲 note1220` 等价。`note` 条件还可与乐队、等级等其他筛选条件组合使用。
 
-前端提供仅按物量查询的 `物量查曲` 指令，无需添加 `note` 前缀。例如 `物量查曲 1220` 和 `物量查曲 1018 + 81 + 20 + 101` 都以 `text: "note1220"` 调用此接口，同时传递用户的 `mainServer`、`displayedServerList` 和压缩设置。该指令只接受非负整数与 `+`，不接受歌曲名称、乐队、等级等其他条件；各项及总数须为安全整数（不超过 `9007199254740991`）。
+前端提供仅按物量查询的 `物量查曲` 指令，无需添加 `note` 前缀。例如 `物量查曲 1220` 和 `物量查曲 1018 + 81 + 20 + 101` 都以 `text: "note1220"` 调用此接口，同时传递用户的 `mainServer`、`displayedServerList` 和压缩设置。该指令只接受非负整数与 `+`，各项及总数须为安全整数（不超过 `9007199254740991`）。
 
 终结点: `POST /searchSong`
 
@@ -292,13 +393,14 @@
 |:------:|:-------:|:-----:|:-----|
 | `displayedServerList` | [Server](#server-服务器)[] | - | 默认服务器列表，将会按顺序查询第一个有效的服务器。 |
 | `mainServer` | [Server](#server-服务器)? | 首个显示服务器 | 用户主服务器，用于确定最新活动和该服歌曲。 |
-| `text` | string? | `""` | 将要查询的查询参数；为空且未提供过滤器时查询最新活动相关歌曲，多结果列表、单结果详情。 |
+| `text` | string? | `""` | 查询文本。为空且未提供过滤器时查询最近已开场活动的相关歌曲。 |
 | `fuzzySearchResult` | FuzzySearchResult | - | 将要查询的查询模糊搜索过滤器。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `feverSkill` | object? | `{"scoreUp":100,"duration":7}` | [Fever 技能参数](#fever-技能参数)。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 获取歌曲谱面
 
@@ -311,14 +413,29 @@
 | 字段名 | 数据类型 | 默认值 | 说明 |
 |:------:|:-------:|:-----:|:-----|
 | `displayedServerList` | [Server](#server-服务器)[] | - | 默认服务器列表，将会按顺序查询第一个有效的服务器。 |
-| `songId` | number | - | 指定的歌曲 ID 。 |
+| `songId` | string | - | 歌曲 ID 字符串或搜索关键词。关键词匹配多首歌时返回候选列表。Legacy 也接收整数 ID。 |
 | `difficultyId` | number? | `3` | 指定谱面难度 ID 。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `compress` | boolean? | - | 用于候选列表的图片压缩。谱面本身使用预览服务的编码。 |
 | `mirror` | boolean? | `false` | 是否生成镜像谱面。为 `true` 时响应将附带提示文本「当前谱面为镜像谱面」。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。当生成镜像谱面时，会在谱面图片前包含提示文本「当前谱面为镜像谱面」。
+按端口返回[图文回复](#响应结构)。当生成镜像谱面时，会在谱面图片前包含提示文本「当前谱面为镜像谱面」。
+
+### 随机歌曲
+
+`POST /songRandom` 必填 `mainServer`，可选 `text`（筛选关键词）和布尔值 `compress`。省略 `text` 时从曲库抽取。接口也接收可选的 `fuzzySearchResult` 和 `useEasyBG`，目前筛选只使用 `text`，并固定使用简易背景。同时提供 `text` 和 `fuzzySearchResult` 会触发参数冲突。
+
+### 服务器曲库差异
+
+`POST /songDiff` 比较哪些歌曲仅在其中一个服务器可用。所有字段均可选。
+
+| 字段 | 类型与说明 |
+|:--|:--|
+| `mainServer` | 服务器编号，用于确定默认对比目标。 |
+| `sourceServer`、`destinationServer` | 服务器名或别名字符串。来源默认日服，目标默认主服。主服为日服时，目标默认国服。 |
+| `text` | 歌曲 ID、筛选关键词或 `"all"`。默认仅比较双方最新已发布歌曲 ID 中较小者以内的曲目。`"all"` 扩展到全部编号。 |
+| `compress` | 是否压缩图片。 |
 
 ### 查询歌曲分数表
 
@@ -330,17 +447,19 @@
 
 | 字段名 | 数据类型 | 默认值 | 说明 |
 |:------:|:-------:|:-----:|:-----|
-| `displayedServerList` | [Server](#server-服务器)[] | - | 默认服务器列表，将会按顺序查询第一个有效的服务器。 |
+| `displayedServerList` | [Server](#server-服务器)[] | - | 必填的显示服务器列表。分数表使用 `mainServer` 查询。 |
 | `mainServer` | [Server](#server-服务器) | - | 要查询的主服务器。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `searchCondition` | string? | 空 | 难度或歌曲筛选词。加入「效率」可切换为周回效率排序。 |
+| `feverSkill` | object? | `{"scoreUp":100,"duration":7}` | [Fever 技能参数](#fever-技能参数)。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 查询指定档位预测线
 
-查询指定活动的指定档位的预测线。
+查询指定活动的指定档位预测线。`tier: 10` 返回活动 PT 前十图，此模式忽略 `compare`。
 
 终结点: `POST /cutoffDetail`
 
@@ -350,12 +469,13 @@
 |:------:|:-------:|:-----:|:-----|
 | `mainServer` | [Server](#server-服务器) | - | 要查询的指定服务器。 |
 | `tier` | number | - | 要查询的档位排名。若传入不存在的档位会出现错误。 |
-| `eventId` | number? | `null` | 若传入则查询指定活动，不传入则默认为指定服务器的最新活动。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `eventId` | number? | 按活动排期 | 指定活动 ID。省略或传 `0` 时按所选服务器的活动排期查询。 |
+| `compare` | string? | - | 对比档线，如 `"305"` 或 `"305t1000 308"`。只给活动 ID 时沿用 `tier`，总计最多 5 条含原档。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 查询全档位预测线
 
@@ -368,16 +488,16 @@
 | 字段名 | 数据类型 | 默认值 | 说明 |
 |:------:|:-------:|:-----:|:-----|
 | `mainServer` | [Server](#server-服务器) | - | 要查询的指定服务器。 |
-| `eventId` | number? | `null` | 若传入则查询指定活动，不传入则默认为指定服务器的最新活动。 |
-| `compress` | boolean? | `false` | 是否在后端压缩图像，压缩图像可以加快传输速度，但是会降低图片清晰度。 |
+| `eventId` | number? | 按活动排期 | 指定活动 ID。省略或传 `0` 时按所选服务器的活动排期查询。 |
+| `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
 
-一个 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
 
 ### 查询歌榜档线
 
-`tier` 传入 `"all"` 时，返回该歌曲从 T1 到 T2000 的常用档位分数、预测及相对 T1 的占比。活动有多首可单独查询的歌曲时，需提供 `songId`；省略时返回曲目列表与查询示例。
+`tier` 传入 `"all"` 时，返回该歌曲从 T1 到 T2000 的常用档位分数、预测及相对 T1 的占比。活动有多首可单独查询的歌曲时，需提供 `songId`。省略时返回曲目列表与查询示例。组曲按整组统计，请省略 `songId`。
 
 终结点 `POST /cutoffSong`
 
@@ -389,17 +509,225 @@
 | `songId` | number? | 指定歌曲 ID。 |
 | `compress` | boolean? | 是否在后端压缩图片，默认 `false`。 |
 
-响应为 [Response](#响应对象) 列表。
+按端口返回[图文回复](#响应结构)。
+
+`POST /songTop10` 使用同样的 `mainServer`、`eventId`、`songId`、`compress` 参数，固定查询 `tier: 10`。
+
+### 活动前十查询
+
+使用 `POST /topRateDetail`，请求头为 `Content-Type: application/json`。主端口由 `BACKEND_PORT` 配置（`.env.example` 使用 `3000`，未配置时为 `30000`），兼容端口由 `TSUGU_LEGACY_PORT` 配置（默认 `3001`）。两个端口使用相同的请求参数。
+
+| 查询 | `mode` | 选人方式 |
+|:--|:--|:--|
+| [分速表](#分速表) | `5` | 整个前十榜单 |
+| [前十车速](#前十车速) | `1` | 整个前十榜单，对应单独发送「查岗」或使用「前十车速」命令 |
+| [单人查岗](#单人查岗) | `0`（默认） | `playerId` 或 `tier` |
+| [单人分数变动与散点图](#单人分数变动与散点图) | `2`、`4` | `playerId` 或 `tier` |
+| [单人查睡眠](#单人查睡眠) | `3` | `playerId` 或 `tier`，对应活动 Bot 命令「查停摆」 |
+
+#### 通用参数
+
+| 字段 | 类型 | 说明 |
+|:--|:--|:--|
+| `mainServer` | 整数，必填 | `0` 日服、`1` 国际服、`2` 台服、`3` 国服、`4` 韩服（已停服）。使用 JSON 数字。选定活动在该服没有排期时，模式 `0` 至 `4` 可能改查其他有排期的服务器。 |
+| `mode` | 整数，可选 | 按上表选择查询，省略时为 `0`。 |
+| `eventId` | 正整数，可选 | 指定活动 ID。省略或传 `0` 时使用下方各模式的默认活动。 |
+| `compress` | 布尔值，可选 | 默认 `true`，通常输出 JPEG。传 `false` 时输出 PNG。主端口在图片项的 `mime` 字段中标注格式。 |
+| `from`、`to` | 非负整数，可选 | Unix 毫秒时间戳，用于分速表、前十车速和散点图。两个字段均可独立省略，同时提供时须 `from < to`。 |
+| `playerId` | 正整数，单人查询按需填写 | 游戏内玩家 UID。除散点图外，查询对象须在所选活动的最新前十榜单中，已结束活动使用最后一份榜单。 |
+| `tier` | `1`–`10` 的整数，单人查询按需填写 | 取同一榜单中对应排名的玩家。单人查询提供 `playerId` 或 `tier` 之一，同时提供时两者须匹配同一名玩家。 |
+
+**默认活动**
+
+- 分速表、带起止参数的前十车速和散点图选择该服最近一次已开场的活动，即使该活动已结束。
+- 即时前十车速、单人查岗、分数变动和查睡眠从开场前 24 小时起将活动纳入候选，直到活动结束。没有候选时使用最近结束的活动。
+
+#### 分速表
+
+`mode: 5` 按分钟显示时段末前十玩家的 PT 变化。`0` 表示分数未变，`---` 表示缺少记录，括号内的变化值跨越了采样缺口。
+
+同时提供 `from` 和 `to` 时最多查 1 小时。只传 `from` 时从该时间向后查最多 1 小时，只传 `to` 时向前查最多 1 小时。省略两者时查截至当前时间或活动结束时的最近 1 小时。后端会按活动及当前时间裁剪区间。
+
+以下查询国服活动 329 在 2026 年 11 月 21 日 15:00 至 16:00（UTC+8）的分速表。
+
+```json
+{"mainServer": 3, "mode": 5, "eventId": 329, "from": 1795244400000, "to": 1795248000000}
+```
+
+#### 前十车速
+
+`mode: 1` 单独查询前十车速。省略 `playerId` 和 `tier` 即可。
+
+- 省略 `from`、`to` 时，以最新榜单记录为终点，计算最近一小时内的增分、速度排名、变动次数和次均 PT 等。
+- 提供任一时间边界时，统计指定时段。采样区间包含 `from`，在显式传入的 `to` 之前截止。省略的一端使用活动开始或结束时间。至少需要两个榜单采样时刻。结果采用时段末的前十排名，每小时 PT 根据首末采样的实际间隔折算。
+
+```json
+{"mainServer": 3, "mode": 1}
+```
+
+以下查询国服活动 329 在同日 15:00 至 17:00（UTC+8）的前十车速。
+
+```json
+{"mainServer": 3, "mode": 1, "eventId": 329, "from": 1795244400000, "to": 1795251600000}
+```
+
+#### 单人查岗
+
+`mode: 0` 返回单名玩家的分数变动明细和统计。默认统计最近 1、3、12、24 小时。指定 `day` 后统计该活动日。此模式保留旧版特殊值 `playerId: 0`、`1`、`3`、`4` 和 `tier: 0`。查单人时请使用实际玩家 UID 或第 `1` 至 `10` 名的排名。
+
+| 字段 | 类型 | 说明 |
+|:--|:--|:--|
+| `count` | 正整数，可选 | 明细最多显示多少次分数变动，默认 `20`，上限 `400`。 |
+| `day` | 正整数，可选 | 活动第几天。第 1 天从开场到服务器时间次日 04:00，此后每天以 04:00 为界。 |
+| `limit` | 字符串或对象，可选 | 按单次 PT 变动筛选。字符串支持 `">5000"`、`">=5000"`、`"<8000"`、`"<=8000"`、`"5000-8000"`，区间两端均包含。对象可传 `min`、`max`，以及决定是否包含对应边界的布尔字段 `minInclusive`、`maxInclusive`，默认不包含。 |
+
+```json
+{"mainServer": 3, "mode": 0, "eventId": 329, "tier": 10, "count": 20, "day": 2, "limit": ">=5000"}
+```
+
+#### 单人查睡眠
+
+`mode: 3` 返回单名玩家最近最多 10 段停摆的起止时间、持续时间和积分曲线。停摆根据榜单采样中分数持续不变的时段推断，已结束的时段使用约 25 分钟的阈值。至少需要三个榜单采样时刻。请求中只需选人和填写所需的通用参数。
+
+```json
+{"mainServer": 3, "mode": 3, "eventId": 329, "tier": 10}
+```
+
+#### 单人分数变动与散点图
+
+| `mode` | 字段与结果 |
+|:--|:--|
+| `2` | 查变动。以 `playerId` 或 `tier` 选人，返回最近最多 100 段分数变动的区间、次数、总分、均分和积分曲线。 |
+| `4` | 查分数散点图。`playerId` 可选在该活动有过前十记录的玩家，`tier` 按最新榜单排名取人。同时传入时以 `tier` 为准。支持 `count`、`day`、`limit`、`from`、`to` 筛选，省略筛选时使用整个活动时段。`count` 为正整数，省略时无条数限制。散点表示相邻采样间的分数变化，时间取两次采样的中点。 |
+
+#### 响应与解码
+
+**主端口**
+
+HTTP `200` 的响应体是 `application/octet-stream`。用 MessagePack 解码后得到一个数组，图片的 `data` 为二进制字节。
+
+| `type` | 其余字段 | 内容 |
+|:--|:--|:--|
+| `image` | `mime`、`data` | 查询成功时返回一张结果图。识别出的请求或查询错误也可能返回一张错误提示图。两种图片使用相同的响应结构。 |
+| `text` | `text` | 文本提示，例如错误提示图渲染失败时保留的查询提示。 |
+
+参数校验失败或后端异常也会尝试返回 HTTP `200` 的错误提示图。若绘制失败，则保留原始 HTTP 状态码和下述 JSON 错误结构。
+
+**兼容端口**
+
+HTTP `200` 返回 `application/json` 的 [Response](#响应对象) 列表。结果图使用 `{ "type": "base64", "string": "<Base64 图片>" }`，查询提示使用 `{ "type": "string", "string": "<文本>" }`。参数校验失败直接返回 HTTP `400` JSON（`status: "failed"`、`data: "参数错误"`、`error` 校验明细），后端异常直接返回 HTTP `500` JSON（`status: "failed"`、`data: "内部错误"`）。
+
+**Node.js 示例**
+
+在仓库根目录运行以下代码，可解码并保存主端口返回的前十车速图片。按部署配置填写端口。
+
+```js
+const { writeFile } = require('node:fs/promises')
+const { unpack } = require('msgpackr')
+
+async function main() {
+  const port = process.env.BACKEND_PORT || 30000
+  const response = await fetch(`http://127.0.0.1:${port}/topRateDetail`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mainServer: 3, mode: 1 }),
+  })
+  if (!response.ok) throw new Error(`HTTP ${response.status} ${await response.text()}`)
+
+  for (const item of unpack(Buffer.from(await response.arrayBuffer()))) {
+    if (item.type === 'text') console.log(item.text)
+    if (item.type === 'image') {
+      const extension = item.mime === 'image/png' ? 'png' : 'jpg'
+      await writeFile(`top-rate.${extension}`, item.data)
+    }
+  }
+}
+
+main().catch(error => {
+  console.error(error)
+  process.exitCode = 1
+})
+```
+
+## 月榜 API
+
+### 查询月榜目录
+
+`POST /searchMonthlyRanking` 必填 `displayedServerList`（服务器编号数组）和 `useEasyBG`（布尔值）。从 `text` 与 `fuzzySearchResult` 中提供一个查询条件，冲突或缺少条件时产生 `422` 参数错误。`text` 支持月榜 ID、月份（如 `"2026.09"`）、`"当前月榜"`、ID 或日期区间和关键词。`compress` 可选。
+
+### 月榜档线和前十
+
+以下接口均为 POST，必填数字 `mainServer`（`0` 至 `3`），可选布尔值 `compress`。表中支持 `monthlyRankingId` 的接口可使用月榜 ID 或月份，例如 `"2026.09"`、`"2609"`、`"202609"`。省略时按当前月榜查询。前十明细依赖上游榜单采样，数据未就绪时会返回提示。
+
+| 路径 | 补充字段与结果 |
+|:--|:--|
+| `/monthlyRankingCutoffDetail` | 可选 `monthlyRankingId`，必填整数 `tier`。返回指定档位数据，`tier: 10` 查询前十。 |
+| `/monthlyRankingCutoffListOfRecent` | 可选 `monthlyRankingId`，必填整数 `tier`。返回近期同档位档线对比。 |
+| `/monthlyRankingCutoffAll` | 可选 `monthlyRankingId`。返回各常用档位。 |
+| `/monthlyRankingTop10` | 可选 `monthlyRankingId`。返回前十名，`compress` 默认 `false`。 |
+| `/monthlyRankingTopRateDetail` | 可选 `monthlyRankingId`。以 `playerId` 或 `tier`（`1`–`10`）选人。可选 `day`（月榜第几天）和 `limit`（字符串比较式，如 `">=5000"`，或低值在前的闭区间，如 `"5000-8000"`）。未指定 `day` 时以 `count` 限制明细条数，默认 `20`。 |
+| `/monthlyRankingTopRateRanking` | 可选 `length`（分钟，默认 `60`）、`date`（结束时刻，Unix 毫秒，默认当前时间）、`compareTier`（`1`–`10`）或 `compareUid`。返回时段车速排名。 |
+| `/monthlyRankingTopTenMinuteSpeed` | 可选 `time`（分钟，默认 `60`）、`date`（结束时刻，Unix 毫秒，默认当前时间）、`allPlayer`（默认 `false`，开启后纳入时段内曾进入前十的玩家）。返回分速表，`compress` 默认 `false`。 |
+| `/monthlyRankingTopSleepStat` | 可选 `monthlyRankingId`。以 `playerId` 或 `tier`（`1`–`10`）选人，`time` 为休息判定阈值（分钟，默认 `25`）。返回休息时段、统计和积分曲线。 |
+| `/monthlyRankingTopRunningStatus` | 可选 `monthlyRankingId`。以 `playerId` 或 `tier`（`1`–`10`）选人，`time` 为区分活跃时段的间隔阈值（分钟，默认 `25`）。返回活跃时段、统计和积分曲线。 |
+
+传入 `date` 时，时间点须落在该服某一期月榜内。省略 `date` 时，两个速度接口需要有进行中的月榜。常用档位为 `1`、`10`、`20`、`30`、`40`、`50`、`100`、`200`、`300`、`500`、`1000`、`2000`、`3000`、`4000`。
+
+## 计算与组队 API
+
+### 活动计算
+
+以下接口均为 POST，必填数字 `mainServer`。可选 `useEasyBG` 和 `compress`，默认均为 `true`。按端口返回[图文回复](#响应结构)。
+
+| 路径 | 补充字段与结果 |
+|:--|:--|
+| `/calcLoseFire` | 传 `song1`（歌曲 ID 或关键词字符串）或 `song1Id`（整数）。可选 `song2` 或 `song2Id`，默认用歌曲 `325` 的 EX 谱面对比。`diff1`、`diff2` 可用难度编号或别名，其他曲目省略难度时使用其最高 Meta 难度。返回亏火对比图。 |
+| `/calcFireBonus` | 可选 `eventId`（默认按当前活动排期）。`totalDraws`（`1`–`1000`）、`fireBonus`（`0`–`100`）、`grandPrizes`（`0`–`100`）一并提供或一并省略。默认 festival 为 `230/10/1`，其他活动 `180/10/1`。两类奖品数量之和须不超过总抽数，三个参数分别加一后的乘积须不超过 `500000`。返回活动抽奖计算图。 |
+| `/controlScore` | 必填 `targetPt`（`0`–`2000000000`）。可选 `eventId`（默认按当前活动排期）、`bonusRate`（`0`–`425`，默认 `0`）、`supportBand`（`0`–`10000000`，默认 `282000`）、`cpClear`（默认 `false`）、`isWin` 和 `easyMode`（默认 `true`）、`alternativePage`（`1`–`10000`，默认 `1`）、`alternativePageSize`（`1`–`6`，默认 `6`）。返回目标 PT 的控分方案。 |
+
+### 组曲组队
+
+以下接口使用 MongoDB 保存组队配置和计算结果。在两个端口，常规回复均为[原版 JSON 图文列表](#响应对象)。所有路由均为 POST，必填 `mainServer` 和 `useEasyBG`，可选 `compress`。除 `/searchComposition` 外均须提供整数 `playerId`。
+
+| 路径 | 补充字段与操作 |
+|:--|:--|
+| `/searchComposition` | 查询已上传的组曲组队方案。`eventId` 默认按该服当前活动排期，`id` 为从 `1` 开始的方案序号，默认 `1`。 |
+| `/calcResult` | 按可选 `eventId` 计算方案，省略时优先用玩家已选择的活动，其次按当前活动排期。`save` 默认 `false`，可附 `description` 保存说明。每个进程同时执行一个计算任务。 |
+| `/teamBuildDetail` | 查看组队配置。可传 `eventId` 切换组曲活动。 |
+| `/teamBuildDetail/importPlayerData` | 从公开玩家资料导入主乐队卡牌、角色加成和可访问的区域道具。 |
+| `/teamBuildDetail/updateSong` | 更新已选活动的曲目。必填 `id`（曲目槽位 `0`–`2`）、`songId`（整数）和 `difficulty`（难度编号）。 |
+| `/teamBuildDetail/resetSong` | 将已选活动的曲目恢复为默认设置。 |
+| `/teamBuildDetail/levelUp` | 将区域道具和角色加成设为满级配置。 |
+| `/teamBuildDetail/levelReset` | 将区域道具等级和角色加成清零。 |
+| `/teamBuildDetail/addCard` | 必填 `text`（卡牌 ID 或关键词）、整数 `skill_level`（技能等级）和 `break_rank`（突破等级）。 |
+| `/teamBuildDetail/delCard` | 必填 `text`（卡牌 ID 或关键词），删除卡牌。 |
+
+## 活动文章 API
+
+两个端口均在 `ARTICLE=true` 时提供以下 POST 接口。按[响应结构](#响应结构)返回文章组件的图片或文字。绘图抛出异常时，文章接口可能直接返回含错误文本的 JSON 列表。
+
+| 路径 | 请求字段与结果 |
+|:--|:--|
+| `/eventPreview/eventPreviewTitle` | 整数 `eventId`。预告标题图。 |
+| `/eventPreview/eventPreviewDetail` | 整数 `eventId`。活动详情。 |
+| `/eventPreview/eventPreviewRules` | 整数 `eventId`。活动规则。 |
+| `/eventPreview/eventPreviewCards` | 整数 `eventId`，可选布尔值 `illustration`（默认 `false`）。活动卡牌或卡面。 |
+| `/eventPreview/eventPreviewSongs` | 整数 `eventId`。活动歌曲。 |
+| `/eventPreview/eventPreviewGacha` | 整数 `eventId`。活动卡池。 |
+| `/eventReport/eventReportTitle` | 整数 `eventId`。结报标题图。 |
+| `/eventReport/eventReportCutoffDetail` | `server`、整数 `eventId` 和 `tier`。指定档位结报。 |
+| `/eventReport/eventReportCutoffListOfEvent` | `server` 和整数 `eventId`。近期活动档线。 |
+| `/eventReport/eventReportPlayerNumber` | `server` 和整数 `eventId`。活动参与人数。 |
 
 ## 用户数据 API
 
 进行用户数据获取和用户绑定的 API 。所有的 API 都有一个统一的 `/user` 终结点前缀。
 
-单个用户通过 `platform` 和 `userId` 字段进行联合指定。其中由于历史原因，QQ 平台的 `platform` 最好指定为 `red` ，否则对于之前绑定过的用户可能无法被指定到。**`onebot` 以及 `chronocat` 平台都将被后端处理为 `red` 。**
+通过 `platform` 和 `userId` 标识用户。MongoDB 用户键把 `onebot` 和 `chronocat` 映射为 `red`。验证码缓存使用请求中的原始 `platform`，申请和验证时请使用相同的 `platform`、`userId`。
 
 ### 获取用户数据
 
-获取指定用户的数据。
+获取指定用户的数据。用户首次访问时创建默认记录。
 
 终结点: `POST /user/getUserData`
 
@@ -426,9 +754,10 @@
 | `platform` | string | 用户所在平台。 |
 | `mainServer` | [Server](#serverid-服务器-id) | 用户的主服务器模式。 |
 | `displayedServerList` | [Server](#serverid-服务器-id)[] | 用户的默认服务器列表。 |
-| `shareRoomNumber` | boolean | 是否转发该用户的房间号。 `false` 则会忽视来自该用户的房间号。 |
+| `shareRoomNumber` | boolean | 客户端是否转发该用户的房间号。 |
 | `defaultMirrorChart` | boolean? | 是否默认生成镜像谱面。默认为 `false`。 |
-| `userPlayerList` | [tsuguUserServerInList](#tsuguuserserverinlist-服务器绑定数据)[] | 该用户绑定的服务器数据列表 |
+| `userPlayerIndex` | number | 默认玩家在绑定列表中的下标，从 `0` 开始。 |
+| `userPlayerList` | [tsuguUserServerInList](#tsuguuserserverinlist-服务器绑定数据)[] | 实际已绑定的玩家列表。新用户为空数组。 |
 
 ##### tsuguUserServerInList 服务器绑定数据
 
@@ -437,19 +766,11 @@
 | `playerId` | number | 玩家ID 。 |
 | `server` | Server | 玩家ID 对应的服务器 |
 
-##### BindingStatus 绑定状态
-
-| 名称 | 值 | 说明 |
-|:----:|:--:|:-----|
-| None | `0` | 未绑定 |
-| Verifying | `1` | 正在验证 |
-| Success | `2` | 绑定成功 |
-
 ### 修改用户数据
 
 修改指定用户的数据。
 
-尽管接收一个 [PartialTsuguUser](#partialtsuguuser-修改用户数据) 作为参数，实际上只能够通过该 API 修改 `mainServer` , `displayedServerList` , `shareRoomNumber` 和 `defaultMirrorChart` 字段数据。
+`update` 用于设置用户偏好和默认玩家。服务器编号和列表中的元素均使用 JSON 数字。添加或移除绑定请调用[验证绑定用户](#验证绑定用户)。
 
 终结点: `POST /user/changeUserData`
 
@@ -465,13 +786,13 @@
 
 | 字段名 | 数据类型 | 说明 |
 |:------:|:-------:|:-----|
-| `userId` | string? | 用户 ID 。 |
-| `platform` | string? | 用户所在平台。 |
+| `userId` | string? | 记录中的用户 ID 字段。用户键仍由外层参数指定。 |
+| `platform` | string? | 记录中的平台字段。用户键仍由外层参数指定。 |
 | `mainServer` | [Server](#serverid-服务器-id)? | 用户的主服务器模式。 |
 | `displayedServerList` | [Server](#serverid-服务器-id)[]? | 用户的默认服务器列表。 |
-| `shareRoomNumber` | boolean? | 是否转发该用户的房间号。 `false` 则会忽视来自该用户的房间号。 |
+| `shareRoomNumber` | boolean? | 客户端是否转发该用户的房间号。 |
 | `defaultMirrorChart` | boolean? | 是否默认生成镜像谱面。 |
-| `userPlayerList` | [tsuguUserServerInList](#tsuguuserserverinlist-服务器绑定数据)[]? | 该用户绑定的服务器数据列表。长度必定等于全部服务器数，列表中每一项代表着对应服务器上的绑定数据，下标与 [Server](#serverid-服务器-id) 对应。 |
+| `userPlayerIndex` | number? | 在当前 `userPlayerList` 中设置默认玩家。必须是有效的零基整数下标。 |
 
 #### 响应结构
 
@@ -482,7 +803,7 @@
 
 ### 请求绑定用户
 
-向后端发送绑定用户的请求。
+为绑定或解绑申请五位验证码。返回后请将验证码原样填入游戏内玩家签名或主卡组名，再调用验证接口。
 
 终结点: `POST /user/bindPlayerRequest`
 
@@ -492,8 +813,6 @@
 |:------:|:-------:|:-----:|:-----|
 | `platform` | string | - | 用户的平台名称。 |
 | `userId` | string | - | 用户的 ID 。 |
-| `mainServer` | [Server](#serverid-服务器-id) | - | 要绑定的服务器。 |
-| `bindType` | boolean | - | `true` 为绑定玩家， `false` 为进行解绑。 |
 
 #### 响应结构
 
@@ -510,7 +829,7 @@
 
 ### 验证绑定用户
 
-向后端发送验证绑定用户的请求。
+检查游戏内验证码，并执行绑定或解绑。
 
 终结点: `POST /user/bindPlayerVerification`
 
@@ -520,9 +839,11 @@
 |:------:|:-------:|:-----:|:-----|
 | `platform` | string | - | 用户的平台名称。 |
 | `userId` | string | - | 用户的 ID 。 |
-| `mainServer` | [Server](#serverid-服务器-id) | - | 要绑定的服务器。 |
+| `server` | [Server](#serverid-服务器-id) | - | 玩家所在服务器。 |
 | `playerId` | number | - | 要进行操作的玩家 ID 。 |
-| `bindType` | boolean | - | `true` 为绑定玩家， `false` 为进行解绑。 |
+| `bindingAction` | string | - | `"bind"` 绑定，`"unbind"` 解绑。 |
+
+Legacy 也支持旧字段 `mainServer`、`bindType`，见[原版请求字段兼容](#原版请求字段兼容)。未申请验证码返回 HTTP `409`。玩家不存在、验证码不匹配或绑定状态冲突时返回 HTTP `422`。
 
 #### 响应结构
 
@@ -550,9 +871,10 @@
 | `platform` | string | - | 用户所在平台。 |
 | `userId` | string | - | 用户的 ID 。 |
 | `userName` | string | - | 用户的名称。 |
-| `time` | number | - | 房间上传的时间。 |
+| `time` | number | - | Unix 毫秒时间戳。 |
+| `avatarUrl` | string? | - | 提交者的头像 URL。 |
 | `bandoriStationToken` | string? | - | 使用的车站令牌，不传入则使用 Tsugu 的令牌。 |
-| `forwardToBandoriStation` | boolean? | `true` | 传入 `false` 时仅保存 Tsugu 房间记录。 |
+| `forwardToBandoriStation` | boolean? | `true` | 启用 `USE_BANDORISTATION=true` 且来源为 QQ 时控制是否转发。设为 `false` 时仅保存 Tsugu 房间记录。 |
 
 #### 响应结构
 
@@ -563,11 +885,11 @@
 
 ### 查询最近房间数据
 
-查询车站里最近的房间数据列表。
+返回最近 150 秒内的房间，按房间号保留最新一条并按时间倒序。
 
 终结点: `GET /station/queryAllRoom`
 
-可传入查询参数 `includeBandoriStation=false`，仅返回 Tsugu 房间记录。默认包含后端已启用的 BandoriStation 来源。
+查询参数 `includeBandoriStation` 可传 `true` 或 `false`，默认 `true`。启用 `USE_BANDORISTATION=true` 时默认合并 BandoriStation 来源，传 `false` 仅返回 Tsugu 房间记录。
 
 #### 响应结构
 
@@ -587,9 +909,9 @@
 | `number` | number / string | 房间号。 |
 | `rawMessage` | string | 上传房间时的附加注释信息。 |
 | `source` | string | 上传房间号的来源。 |
-| `userId` | number | 上传房间号的用户 ID 。 |
-| `time` | number | 房间号上传时的时间戳。 |
-| `player` | [Player](#player-玩家信息) | 上传用户的默认玩家信息。 |
+| `userId` | string 或 number | 上传房间号的用户 ID。Tsugu 房间使用字符串，上游来源可能使用数字。 |
+| `time` | number | 房间号上传时的 Unix 毫秒时间戳。 |
+| `player` | [Player](#player-玩家信息)? | 有可用绑定资料时返回默认玩家。 |
 | `avatarUrl` | string? | 上传房间号的用户头像。 |
 | `userName` | string? | 上传房间号的用户名称。 |
 
@@ -597,12 +919,12 @@
 
 | 字段名 | 数据类型 | 说明 |
 |:------:|:-------:|:-----|
-| `id` | number | 玩家 ID 。 |
-| `mainServer` | [Server](#serverid-服务器-id) | 服务器 ID 。 |
+| `playerId` | number | 玩家 ID。 |
+| `server` | [Server](#serverid-服务器-id) | 服务器 ID。 |
 
-### 模糊搜索过滤器
+## 模糊搜索过滤器
 
-向车站上传房间信息。
+把查询文本转换为 `fuzzySearchResult` 对象。两个端口均返回 JSON 对象。
 
 终结点: `POST /fuzzySearch`
 
@@ -617,4 +939,4 @@
 | 字段名 | 数据类型 | 可能的值 | 说明 |
 |:------:|:-------:|:-------:|:-----|
 | `status` | string | `success` / `failed` | 后端是否成功处理请求。 |
-| `data` | string | - | 后端响应结果。若 `status` 为 `success` 则该字段为成功信息，为 `failed` 则为错误原因。 |
+| `data` | FuzzySearchResult 或 string | - | 成功时为过滤器对象，失败时为错误原因。 |

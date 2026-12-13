@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>实时档线 · Tsugu</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <header><div class="wrap bar">
+    <strong class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Tsugu</strong>
+    <span>本机管理</span>
+  </div></header>
+  <main class="wrap">
+    <div class="heading">
+      <div><h1>实时档线</h1><p>国服接收 HHWX 实时推送，其他服务器定时查询后端。</p></div>
+      <span id="connection" class="badge">正在读取状态</span>
+    </div>
+    <div id="warnings" role="alert" hidden></div>
+    <div class="layout">
+      <form id="settings" autocomplete="off">
+        <fieldset id="controls" disabled>
+          <section>
+            <div class="row"><h2>HHWX 登录</h2><button type="button" id="clear" class="text">清除凭据</button></div>
+            <div class="row expiry">
+              <div><small>Token 有效期</small><strong id="expiry">未设置</strong><span id="remaining"></span></div>
+              <button type="button" id="refresh" disabled>手动刷新 Token</button>
+            </div>
+            <label for="accessToken">Access Token</label>
+            <input id="accessToken" type="password" autocomplete="new-password" placeholder="粘贴 Supabase 登录 JWT" maxlength="16384">
+            <label for="refreshToken">Refresh Token</label>
+            <input id="refreshToken" type="password" autocomplete="new-password" placeholder="选填，用于续期" maxlength="16384">
+            <p>凭据保存在 Koishi 本机。两项留空会保留原会话，填写任一项会替换整组凭据。请使用独立的登录会话。</p>
+            <label class="row toggle"><span>到期前自动刷新 <small id="refreshHint"></small></span><input id="autoRefresh" type="checkbox"></label>
+          </section>
+          <section>
+            <div class="row"><h2>订阅设置</h2><label class="toggle">启用连接<input type="checkbox" id="enabled"></label></div>
+            <label class="row toggle"><span>自动跟随国服当前活动</span><input type="checkbox" id="autoEvent"></label>
+            <div class="pair">
+              <div><label for="eventId">活动 ID</label><input id="eventId" type="number" min="1" max="2147483647" placeholder="自动"></div>
+              <div><label for="heartbeatSeconds">心跳间隔（秒）</label><input id="heartbeatSeconds" type="number" required min="1" max="25"></div>
+            </div>
+            <p>心跳范围为 1 至 25 秒。手选非当期活动仅供查看，盯线和缓存写入只对当前活动生效。</p>
+            <div class="row actions"><span id="notice" role="status"></span><button type="submit" class="primary">保存并应用</button></div>
+          </section>
+        </fieldset>
+      </form>
+      <aside>
+        <section>
+          <div class="row"><h2>各服当前活动</h2><small>每 30 分钟同步</small></div>
+          <div id="events"></div>
+          <small id="lastSync"></small>
+        </section>
+        <section>
+          <div class="row"><h2>实时分数</h2><span id="target"></span></div>
+          <div id="activity" class="pair" aria-label="本次连接记录"></div>
+          <div id="scores"></div>
+          <small id="lastWrite"></small>
+        </section>
+        <section class="guide">
+          <h2>在聊天中盯线</h2>
+          <code>盯线 1000 380w</code>
+          <p>当主服务器的 T1000 超过 3,800,000 pt 时提醒一次。支持 w、k 或完整分数，结活后自动停止。</p>
+          <p>取消请发送 <b>取消盯线 1000</b></p>
+        </section>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

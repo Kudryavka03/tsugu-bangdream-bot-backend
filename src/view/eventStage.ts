@@ -14,7 +14,7 @@ import { drawSongListDataBlock, drawSongListWithoutDataBlock } from '@/component
 import { Song } from '@/types/Song';
 import { drawSongListInListWithMoreDetail, drawSongListInListWithMoreDetailCustomKey } from '@/components/list/song';
 
-export async function drawEventStage(eventId: number, index: number, date: Date, mainServer: Server, meta: boolean = false, compress: boolean): Promise<Array<Buffer | string>> {
+export async function drawEventStage(eventId: number, index: number, date: Date, mainServer: Server, meta: boolean = false, compress: boolean, showAllStages = false): Promise<Array<Buffer | string>> {
     const event = new Event(eventId);
     if (!event.isExist) {
         return [`错误: 活动不存在`];
@@ -34,27 +34,17 @@ export async function drawEventStage(eventId: number, index: number, date: Date,
     var all = []
     all.push(await drawTitle('查试炼', `国服 ID:${eventId} 活动试炼`))
 
-    let showCurrentStageOnly = true    // 是否只显示当前的试炼
-    if (!checkTsIfInRangeOrNot(eventStage.getStageStartTs(),eventStage.getStageEndTs(),new Date().getTime())){
-
-        showCurrentStageOnly = false
-        
-    }else{
-        if (date) showCurrentStageOnly = false
+    const showCurrentStageOnly = !showAllStages && !date &&
+        checkTsIfInRangeOrNot(eventStage.getStageStartTs(), eventStage.getStageEndTs(), Date.now());
+    let stageList = eventStage.getStageList();
+    if (!showAllStages) {
+        const selectedDate = date ?? new Date();
+        stageList = stageList.filter(stage =>
+            new Date(stage.startAt).getDate() === selectedDate.getDate() ||
+            new Date(stage.endAt).getDate() === selectedDate.getDate());
+        if (stageList.length === 0) return ['日期' + selectedDate.toDateString() + '不在活动范围内'];
     }
-    //获得活动stage列表
-    var stageList = eventStage.getStageList()
-    if (!date) {
-        //date = new Date(stageList[0].startAt + (index - 1) * 24 * 60 * 60 * 1000)
-        date = new Date()
-    }
-    stageList = stageList.filter((stage) => {
-        // console.log((new Date(stage.startAt)))
-        return (new Date(stage.startAt)).getDate() == date.getDate() || (new Date(stage.endAt)).getDate() == date.getDate()
-    })
-    if (stageList.length == 0) {
-        return ['日期' + date.toDateString() + '不在活动范围内']
-    }
+    if (stageList.length === 0) return ['错误: 活动stage数据不足'];
     let eventStagePromises = []
 
     //绘制活动stage，每个stage一个图片

@@ -25,7 +25,8 @@ router.post(
 
         const { mainServer, eventId, index, date, meta, compress } = req.body;
         try {
-            const result = await commandEventStage(getServerByServerId(mainServer), compress, meta, eventId, index, date);
+            const showAllStages = req.app.locals.legacyTsugu === true && index === undefined && date === undefined;
+            const result = await commandEventStage(getServerByServerId(mainServer), compress, meta, eventId, index, date, showAllStages);
             res.send(listToBase64(result));
         } catch (e) {
             console.log(e);
@@ -34,7 +35,7 @@ router.post(
     }
 );
 
-export async function commandEventStage(mainServer: Server, compress: boolean, meta: boolean = false, eventId?: number, index?: number, date?: number): Promise<Array<Buffer | string>> {
+export async function commandEventStage(mainServer: Server, compress: boolean, meta: boolean = false, eventId?: number, index?: number, date?: number, showAllStages = false): Promise<Array<Buffer | string>> {
     //if (!eventId && !date) {
         //date = Date.now()
     //}
@@ -45,7 +46,7 @@ export async function commandEventStage(mainServer: Server, compress: boolean, m
         index = 1
     }
 
-    return await drawEventStage(eventId, index, date ? new Date(date) : undefined, mainServer, meta, compress);
+    return await drawEventStage(eventId, index, date ? new Date(date) : undefined, mainServer, meta, compress, showAllStages);
 }
 
 export { router as eventStageRouter }

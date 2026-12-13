@@ -1,11 +1,14 @@
 import express, { Request, Response } from 'express';
+import { timingSafeEqual } from 'node:crypto';
 import { body } from 'express-validator';
 import { middleware } from '@/routers/middleware';
 import { listToBase64 } from '@/routers/utils';
 import { serverNameFullList, tierListOfServer } from '@/config';
 import { getServerByServerId, isServer, Server, serverList } from '@/types/Server';
-import { Event, getPresentEvent } from '@/types/Event';
+import { Event } from '@/types/Event';
+import { getCurrentEvents } from './currentEvents';
 import mainAPI from '@/types/_Main';
+import { appendCutoffPoint, latestCutoffPoint } from '@/types/CutoffPoints';
 import {
     addSubscriptCache,
     delSubscriptCache,
@@ -17,6 +20,73 @@ import {
 const router = express.Router();
 const tierPattern = /^[tT]?(\d+)$/;
 const cacheIdPattern = /^S(\d+)E(\d+)T(\d+)D(\d+)$/;
+
+function allowCutoffWrite(req: Request): boolean {
+    const token = process.env.CUTOFF_WRITE_TOKEN?.trim();
+    if (token) {
+        const expected = Buffer.from(`Bearer ${token}`);
+        const actual = Buffer.from(req.get('Authorization') ?? '');
+        return actual.length === expected.length && timingSafeEqual(actual, expected);
+    }
+
+    // 不信任代理提供的客户端 IP。经过本机反代时也需要显式配置令牌。
+    const loopback = ['::1', '127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+    const localHost = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.get('host') ?? '');
+    const proxied = req.app.get('trust proxy') || Object.keys(req.headers).some(
+        name => /^(forwarded|via|x-forwarded-.+|x-real-ip|cf-connecting-ip|true-client-ip)$/.test(name),
+    );
+    return loopback && localHost && !proxied;
+}
+
+function positiveInteger(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function resolveCutoffKey(body: Request['body']) {
+    const { mainServer: server, eventId, tier } = body ?? {};
+    if (!serverList.includes(server) || !positiveInteger(eventId) || !positiveInteger(tier)
+        || !tierListOfServer[Server[server]].includes(tier)) return null;
+    const event = mainAPI['events']?.[eventId];
+    const startAt = Number(event?.startAt?.[server]);
+    const endAt = Number(event?.endAt?.[server]);
+    if (!positiveInteger(startAt) || !positiveInteger(endAt) || endAt <= startAt) return null;
+    return { server, eventId, tier, startAt, endAt };
+}
+
+router.post('/append', middleware, async (req, res, next) => {
+    res.locals.skipErrorPage = true;
+    if (!allowCutoffWrite(req)) {
+        return res.status(401).json({ status: 'failed', data: '档线写入认证失败' });
+    }
+    const key = resolveCutoffKey(req.body);
+    const { pt, time } = req.body ?? {};
+    const now = Date.now();
+    if (!key || !positiveInteger(pt) || !positiveInteger(time)
+        || time < key.startAt || time > now || now >= key.endAt) {
+        return res.status(400).json({ status: 'failed', data: '活动、档线、PT 或时间无效' });
+    }
+    try {
+        const appended = await appendCutoffPoint(key, { time, ep: pt });
+        if (appended === null) {
+            return res.status(409).json({ status: 'failed', data: '时间和 PT 必须同时递增，重复时间的 PT 必须一致' });
+        }
+        return res.json({ status: 'success', data: { appended } });
+    } catch (error) {
+        next(error);
+    }
+});
+
+router.post('/latest', middleware, async (req, res, next) => {
+    res.locals.skipErrorPage = true;
+    const key = resolveCutoffKey(req.body);
+    if (!key) return res.status(400).json({ status: 'failed', data: '活动或档线无效' });
+    try {
+        const point = Date.now() < key.startAt ? null : await latestCutoffPoint(key);
+        return res.json({ status: 'success', data: point ? { time: point.time, pt: point.ep } : null });
+    } catch (error) {
+        next(error);
+    }
+});
 
 function isTierInput(value: any): boolean {
     if (typeof value === 'number') {
@@ -128,7 +198,8 @@ export async function commandDelCutoffCache(id: string): Promise<Array<Buffer | 
     const tier = Number(match[3]);
     const cacheTtl = Number(match[4]);
 
-    if (!serverList.includes(server) || cacheTtl !== subscriptCacheTtlSeconds) {
+    // 兼容升级前发出的 D60 预热 ID。
+    if (!serverList.includes(server) || (cacheTtl !== subscriptCacheTtlSeconds && cacheTtl !== 60)) {
         return ['错误: 不支持的预热ID'];
     }
 
@@ -173,45 +244,8 @@ function parseTierInput(tierInput: string | number): number | null {
 }
 
 function resolveDefaultEventId(server: Server): number | undefined {
-    const presentEvent = getPresentEvent(server);
-    if (!presentEvent) {
-        return undefined;
-    }
-
-    if (!isEventEnded(server, presentEvent.eventId)) {
-        return presentEvent.eventId;
-    }
-
-    if (server === Server.cn) {
-        return findNextEventId(server, presentEvent.eventId);
-    }
-
-    return presentEvent.eventId + 1;
-}
-
-function findNextEventId(server: Server, currentEventId: number): number | undefined {
-    const eventIds = Object.keys(mainAPI['events'] ?? {})
-        .map(Number)
-        .filter(eventId => Number.isInteger(eventId) && eventId > currentEventId && eventId < 5000)
-        .sort((a, b) => a - b);
-
-    for (const eventId of eventIds) {
-        const event = new Event(eventId);
-        if (event.startAt[Server.jp] == null || event.endAt[Server.jp] == null) {
-            continue;
-        }
-
-        const endAt = event.endAt[server];
-        if (endAt == null || Number(endAt) >= Date.now()) {
-            return eventId;
-        }
-    }
-
-    return undefined;
-}
-
-function isEventEnded(server: Server, eventId: number): boolean {
-    return getEventAvailability(server, eventId) === 'ended';
+    const schedule = getCurrentEvents(mainAPI['events'] ?? {}).find(row => row.server === server);
+    return schedule?.current?.eventId ?? schedule?.next?.eventId;
 }
 
 function getEventAvailability(
@@ -227,7 +261,7 @@ function getEventAvailability(
     const startAt = event.startAt[server];
     const endAt = event.endAt[server];
 
-    if (endAt != null && Number(endAt) < now) {
+    if (endAt != null && Number(endAt) <= now) {
         return 'ended';
     }
     if (startAt != null && Number(startAt) > now) {

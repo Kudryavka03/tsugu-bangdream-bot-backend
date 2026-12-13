@@ -40,31 +40,32 @@ router.post(
     async (req: Request, res: Response) => {
 
         const { displayedServerList, mainServer, fuzzySearchResult, text, compress, feverSkill } = req.body;
-        if (text == "fetch" || text == "同步数据"|| text == "立即同步"|| text == "33824"|| text == "873283"|| text == "7963" || text == "7337374"){
+        const allowMaintenance = req.app.locals.legacyTsugu !== true;
+        if (allowMaintenance && (text == "fetch" || text == "同步数据"|| text == "立即同步"|| text == "33824"|| text == "873283"|| text == "7963" || text == "7337374")){
             return res.send(listToBase64([await loadMainAPINow()]));
         }
-        if (text == "compareSameDataArrayDev"){
+        if (allowMaintenance && text == "compareSameDataArrayDev"){
             var a = (compareSameDataArray([1,1,2],[1,2,1]))
             var b = (compareSameDataArray([1,1,2],[1,2,2]))
             var c = (compareSameDataArray([NaN],[1]))
             console.log(a,b,c)
             return res.send(listToBase64([ `${a} ${b} ${c}`]));
         }
-        if (text == "8734499"){
+        if (allowMaintenance && text == "8734499"){
             return res.send(listToBase64([await switchDataSource()]));
         }
-        if (text == "2532722243"){
+        if (allowMaintenance && text == "2532722243"){
             return res.send(listToBase64([await clearMeasureCache(true)]));
         }
-        if (text == "45622542"){
+        if (allowMaintenance && text == "45622542"){
             global.gc?.()
             return res.send(listToBase64(['已尝试触发GC']));
         }
-        if (text == "ycxsong"){
+        if (allowMaintenance && text == "ycxsong"){
             return res.send(listToBase64(await drawCutoffSongsDetail(311,100,Server.cn,true)));
             return 
         }
-        if (text == "6364636"){
+        if (allowMaintenance && text == "6364636"){
             const nowtime = new Date().getTime()  - appStartTime
             const m = process.memoryUsage();
             var str = '[Tsugu Runtime Memory Infomation]\n' + '已运行' + changeTimePeriodFormat(nowtime)+'\n'

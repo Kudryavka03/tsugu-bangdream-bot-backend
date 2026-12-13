@@ -18,6 +18,7 @@ tsconfig.tsbuildinfo
 *.sln
 cache/*
 /data/event-settlements/
+**/data/tsugu-cutoff/
 logs/*
 undefined/
 undefined/
@@ -38,9 +39,15 @@ FrontEnd/koishi-plugin-tsugu-bangdream-bot/koishi-plugin-tsugu-bangdream-bot*
 tests/*
 !/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/plateListener.test.js
 !/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/httpKeepAlive.test.js
+!/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/cutoffWatch.test.js
+!/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/cutoffLive.test.js
+!/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/hhwxRealtime.test.js
+!/tests/current-events.test.js
+!/tests/cutoff-points.test.js
 !/tests/event-score-leader.test.js
 !/tests/event-settlement.test.js
 !/tests/event-team-power.test.js
+!/tests/legacy-tsugu.test.js
 !/tests/search-player-rank.test.js
 !/tests/song-chart-query.test.js
 tmp-time-preview/*
@@ -52,3 +59,10 @@ tests/event-settlement.test.js
 FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/plateListener.test.js
 assets/error/README.md
 src/components/STYLE.md
+FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/cutoffLive.test.js
+FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/cutoffWatch.test.js
+FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/hhwxRealtime.test.js
+FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/plateListener.test.js
+tests/current-events.test.js
+tests/cutoff-points.test.js
+tests/legacy-tsugu.test.js

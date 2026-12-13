@@ -81,7 +81,19 @@ npm run cpu
 
 ## 📚 后端 API 文档
 
-> 详细文档请查看 [🔗文档](https://github.com/Yamamoto-2/tsugu-bangdream-bot/blob/master/docs/api.md)
+[后端 API 文档](FrontEnd/koishi-plugin-tsugu-bangdream-bot/docs/api.md) 包含主端口的接口说明和 [Legacy 兼容端口接入示例](FrontEnd/koishi-plugin-tsugu-bangdream-bot/docs/api.md#legacy-兼容端口)。
+
+### 接入原版 Tsugu Koishi 插件
+
+后端启动时默认在所有 IPv4 网络接口的 `3001` 端口提供兼容 API。同机运行的原版插件可将 `backendUrl` 设为 `http://127.0.0.1:3001`。跨主机时使用后端的可达 IP 或域名。查卡、查卡面、查谱面、查试炼、抽卡、档线等指令沿用原版语法，查询结果以 JSON 文本与 Base64 图片列表返回。
+
+兼容端口也提供本后端的所有扩展 API，路径、参数和鉴权规则与主端口一致。MessagePack 回包转换为原版的 JSON 数组，文本使用 `type: "string"`，图片和语音使用 `type: "base64"`，内容均在 `string` 字段中。原本返回 JSON 的接口保留其结构和状态码。
+
+如果原版插件需要使用本后端的用户数据和车站，在后端设置 `LOCAL_DB=true` 并配置 MongoDB，然后在插件中开启 `RemoteDBSwitch`，将 `RemoteDBUrl` 也设为上述地址。使用 Koishi 本地数据库或原版公共用户服务时，只需修改 `backendUrl`。
+
+可在后端 `.env` 中通过 `TSUGU_LEGACY_HOST` 和 `TSUGU_LEGACY_PORT` 覆盖默认监听地址和端口。兼容端口须与 `BACKEND_PORT` 不同。
+
+兼容端口的访问日志使用 `[legacyTsugu]` 标记，记录请求方法、路径、客户端 IP、HTTP 状态和耗时。客户端提前断开时状态显示为 `aborted`。访问日志省略查询参数和请求正文。
 
 `/searchCharacter` 的 `text` 支持角色 ID、关键词或生日，生日可写作 `10.27`、`1027`、`721`、`7.21`、`7月21日`、`7月21`。纯数字优先查询实际存在的角色 ID，不存在时再查生日；同日多名角色显示列表，只有一名时显示详情。
 
