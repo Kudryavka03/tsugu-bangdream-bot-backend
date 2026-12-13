@@ -4,6 +4,7 @@ import { Canvas, CanvasRenderingContext2D, FontLibrary, Image, Path2D, loadImage
 import { assetsRootPath } from '@/config';
 import { wrapText } from '@/image/text';
 import { getJpegQuality } from '@/image/jpegQuality';
+import { drawCrispImage } from '@/image/resample';
 
 export const ERROR_CHARACTERS = [
     'kasumi',
@@ -199,7 +200,7 @@ function drawCoverImage(
     ctx.beginPath();
     ctx.rect(dx, dy, dWidth, dHeight);
     ctx.clip();
-    ctx.drawImage(image, x, y, drawW, drawH);
+    drawCrispImage(ctx, image, x, y, drawW, drawH);
     ctx.restore();
 }
 
@@ -213,7 +214,7 @@ function tileVerticallyCentered(
 ) {
     const x = (canvasWidth - targetWidth) / 2;
     for (let y = 0; y < canvasHeight; y += targetHeight) {
-        ctx.drawImage(image, x, y, targetWidth, targetHeight);
+        drawCrispImage(ctx, image, x, y, targetWidth, targetHeight);
     }
 }
 
@@ -254,7 +255,7 @@ async function renderBackgroundCanvas(width: number, height: number): Promise<Ca
     ctx.save();
     ctx.shadowColor = 'rgba(255, 255, 255, 0.5)';
     ctx.shadowBlur = 20;
-    ctx.drawImage(decoStar, width / 2 - 2394 * 0.508, 35, 2394, 382);
+    drawCrispImage(ctx, decoStar, width / 2 - 2394 * 0.508, 35, 2394, 382);
     ctx.restore();
 
     // Shooting star & dot backdrop behind the 404 stage (.p-error__inner:before).

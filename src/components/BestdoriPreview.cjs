@@ -2,6 +2,7 @@
 const Canvas = require('skia-canvas')
 require('ts-node/register');
 const { getJpegQuality } = require('../image/jpegQuality');
+const { drawCrispImage } = require('../image/resample');
 const fs = require('fs')
 var assetsRootPath = process.env.ASROOT
 var useGpu = false
@@ -246,7 +247,7 @@ async function DrawPreview ({ meta, chartData }) {
     ctx.restore()
     
     // 画封面
-    ctx.drawImage(coverImg, 8, 8, infoAreaWidth - 16, infoAreaWidth - 16)
+    drawCrispImage(ctx, coverImg, 8, 8, infoAreaWidth - 16, infoAreaWidth - 16)
 
     // 写谱面ID
     ctx.save();

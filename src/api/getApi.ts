@@ -1,5 +1,6 @@
 import { getJsonAndSave } from '@/api/downloader';
 import { getCacheDirectory, getFileNameFromUrl } from '@/api/utils';
+import { HhwxPlayerRateLimitError, requestHhwxPlayer } from '@/api/hhwxPlayerRateLimit';
 import { logger } from '@/logger';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -57,9 +58,11 @@ function normalizeApiUrl(url: string): string {
 
 async function callAPIAndCacheResponse(url: string, cacheTime: number = 0, retryCount: number = 3,isForceUseCache = true,rtLevel=1): Promise<object> {
   url = normalizeApiUrl(url);
-  const rateLimitFn = (url.includes('api/tracker/data') || url.includes('mode=') || url.includes('api/bandori/player'))
-    ? <T>(fn: () => Promise<T>) => limiter.run(fn)
-    : undefined;
+  const rateLimitFn = /^https?:\/\/(?:www\.)?hhwx\.org\/api\/bandori\/player\//i.test(url)
+    ? requestHhwxPlayer
+    : url.includes('api/tracker/data') || url.includes('mode=')
+      ? <T>(fn: () => Promise<T>) => limiter.run(fn)
+      : undefined;
   if (debugFlags && url.includes('/api/events/all.6.json')){
     console.log('Debug Flags is set to TRUE and read part json from local')
     var path = "all.6.json"
@@ -127,6 +130,7 @@ async function callAPIAndCacheResponseF(
       const data = await getJsonAndSave(url, cacheDir, fileName, cacheTime, isForceUseCache, rateLimitFn);  // 如果不强制读取缓存但又没有规定实时性。虽然不太可能发生，但是保底。
       return data;
     } catch (e) {
+      if (e instanceof HhwxPlayerRateLimitError) throw e;
       
       //console.log(e.response.status )
       if (e?.response && (e.response.status === 404 || e.response.status === 422)){ // 找不到就是找不到，不需要重试了。如果是访问上限，错误码不会是404/422

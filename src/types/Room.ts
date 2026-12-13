@@ -119,12 +119,10 @@ export async function queryRoomNumberFromBandoriStation(): Promise<Room[]> {
             avatarUrl: roomData['user_info']['avatar'] == '' ? undefined : `https://asset.bandoristation.com/images/user-avatar/${roomData['user_info']['avatar']}`
         })
         if (roomData['user_info']?.['bandori_player_brief_info']?.['user_id'] != undefined) {
-            const player = new Player(
+            room.setPlayer(new Player(
                 roomData['user_info']['bandori_player_brief_info']['user_id'],
                 getServerByName(roomData['user_info']['bandori_player_brief_info']['server'])
-            )
-            await player.initFull(false,1)
-            room.setPlayer(player)
+            ))
         }
         roomList.push(room)
     }

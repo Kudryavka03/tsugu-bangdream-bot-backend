@@ -1,6 +1,6 @@
 import { Canvas, Image } from 'skia-canvas';
 import { drawDailyIncrementList, drawList, drawListMerge, line } from '@/components/list';
-import { changeTimePeriodFormat, changeTimefomant } from '@/components/list/time';
+import { changeTimePeriodFormat, formatCutoffDailyIncrementTitle } from '@/components/list/time';
 import { statusName } from '@/config';
 import { Cutoff } from '@/types/Cutoff';
 
@@ -44,17 +44,12 @@ export async function drawT10CutoffSummary(cutoff: Cutoff, showDailyIncrement: b
         list.push(drawListMerge(tempDayIncrementList))
         
         list.push(line);
-        const dayCount = cutoff.getDaysOfEvent(latestTime) + 1;
-        const eventLength = cutoff.endAt - cutoff.startAt;
-        const completion = eventLength > 0
-            ? Math.round((latestTime - cutoff.startAt) / eventLength * 100)
-            : 0;
         const dailyIncrementText = cutoff.dailyIncrement.length == 0
             ? '0'
             : cutoff.dailyIncrement.join('/');
             
         list.push(await drawDailyIncrementList({
-            key: `日增速 / ${ changeTimefomant(latestTime, cutoff.server) }  Day${ dayCount }  完成率${ completion }%`,
+            key: formatCutoffDailyIncrementTitle(cutoff),
             text: dailyIncrementText,
         }));
         

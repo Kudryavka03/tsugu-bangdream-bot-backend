@@ -30,7 +30,8 @@ import { min } from 'moment';
 import { getTop10AvgScore } from './cutoffDetail';
 import { checkCutoffEventIfNeedFallbackToUpperServer, Cutoff } from '@/types/Cutoff';
 import { drawT10CutoffSummary } from '@/view/t10CutoffSummary';
-import { getTopTierCutoffs } from '@/types/TrackerTop';
+import { getTopTierHistory } from '@/types/TrackerTop';
+import { fetchLatestPlayerProfiles } from '@/api/latestPlayerProfiles';
 import { runWithRenderScope } from '@/image/renderScope';
 
 type TopRateLimit = {
@@ -154,24 +155,34 @@ function drawScatterStatistics(scores: number[], day?: number): Canvas {
     return canvas;
 }
 
-export async function drawCutoffEventTop(eventId: number, mainServer: Server, compress: boolean): Promise<Array<Buffer | string>> {
+export interface CutoffEventTopOptions {
+    memorial?: boolean;
+    latestPlayerData?: boolean;
+}
+
+type EventTopRanking = readonly { uid: number, point: number }[];
+
+export async function drawCutoffEventTop(
+    eventId: number,
+    mainServer: Server,
+    compress: boolean,
+    options: CutoffEventTopOptions = {},
+): Promise<Array<Buffer | string>> {
     return runWithRenderScope(async () => {
-        mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer)
+        mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer);
         const cutoffEventTop = new CutoffEventTop(eventId, mainServer);
-        const event = new Event(eventId);
-        const drawEventDatablockPromise = drawEventDatablock(event, [mainServer]).catch(err => {
-            logger('drawEventDatablock error:', err);
-            return null;
-        });
         await cutoffEventTop.initFull(0);
         if (!cutoffEventTop.isExist) {
             return [`错误: ${serverNameFullList[mainServer]} 活动不存在或数据不足`];
         }
 
-        const t10Cutoffs = getTopTierCutoffs(cutoffEventTop.points);
-        if (t10Cutoffs.length == 0) {
+        const { cutoffs, latestRanking } = getTopTierHistory(cutoffEventTop.points);
+        const latestCutoff = cutoffs.at(-1);
+        if (!latestCutoff) {
             return [`错误: ${serverNameFullList[mainServer]} ${eventId} 前十数据不足`];
         }
+
+        const event = new Event(eventId);
         const t10Cutoff = new Cutoff(eventId, mainServer, 10, {
             startAt: cutoffEventTop.startAt,
             endAt: cutoffEventTop.endAt,
@@ -179,64 +190,88 @@ export async function drawCutoffEventTop(eventId: number, mainServer: Server, co
             dataSourceName: cutoffEventTop.dataSourceName,
         });
 
-        const summaryPromise = t10Cutoff
-            .initFull({
-                cutoffs: t10Cutoffs,
-                dataSourceName: cutoffEventTop.dataSourceName,
-            })
+        const summary = t10Cutoff
+            .initFull({ cutoffs, dataSourceName: cutoffEventTop.dataSourceName })
             .then(() => drawT10CutoffSummary(t10Cutoff));
-        const titlePromise = drawTitle('档线', `${serverNameFullList[mainServer]} 10档线`);
-        const avgScorePromise = getTop10AvgScore(event, mainServer, null, cutoffEventTop);
-        const drawCutoffEventTopChartPromise = drawCutoffEventTopChart(cutoffEventTop, false, mainServer).catch(err => {
-            logger('drawCutoffEventTopChart error:', err);
+        const eventBlock = drawEventDatablock(event, [mainServer]).catch(err => {
+            logger('drawEventDatablock error:', err);
             return null;
         });
-
-        //前十名片
-        const userInRankings = cutoffEventTop.getLatestRanking();
-        const drawPlayerRankingInListPromise = userInRankings.map((item, i) => {
-            const color = i % 2 == 0 ? 'white' : '#f1f1f1';
-            const user = cutoffEventTop.getUserByUid(item.uid);
-            return drawPlayerRankingInList(user, color, mainServer, undefined, undefined, cutoffEventTop);
-        });
-
-        const [titleImage, summaryItems, drawPlayerRankingInListResult, chartImage, eventBlockImage, avgScore] = await Promise.all([
-            titlePromise,
-            summaryPromise,
-            Promise.all(drawPlayerRankingInListPromise),
-            drawCutoffEventTopChartPromise,
-            drawEventDatablockPromise,
-            avgScorePromise,
+        const [titleImage, summaryItems, eventBlockImage, [rows, chartImage], tipsImage] = await Promise.all([
+            drawTitle('档线', `${serverNameFullList[mainServer]} 10档线`),
+            summary,
+            eventBlock,
+            drawCutoffEventTopPlayers(cutoffEventTop, latestRanking, normalizeTimestamp(latestCutoff.time), options),
+            options.memorial ? undefined : drawCutoffEventTopTips(event, cutoffEventTop, latestRanking),
         ]);
 
-        const list: Array<Image | Canvas> = [...summaryItems, line];
-        for (const r of drawPlayerRankingInListResult) {
-            if (r != undefined) {
-                list.push(r);
-            }
-        }
-        list.push(new Canvas(800, 50));
-        list.push(chartImage);
-
-        const t1Entry = userInRankings[0];
-        const t10Entry = userInRankings.length >= 10 ? userInRankings[9] : undefined;
-        const t1Fire = t1Entry
-            ? estimateFireFromEventTopPoints(cutoffEventTop.points, t1Entry.uid, t1Entry.point, event.eventType)
-            : undefined;
-        const t10Fire = t10Entry
-            ? estimateFireFromEventTopPoints(cutoffEventTop.points, t10Entry.uid, t10Entry.point, event.eventType)
-            : undefined;
-        const tipsText = formatTop10FireTips(avgScore, t1Fire, t10Fire);
-
-        const [listImage, tipsImage] = await Promise.all([
-            drawDatablock({ list }),
-            drawTips({ text: tipsText }),
-        ]);
-
-        const all = [titleImage, eventBlockImage, listImage, tipsImage];
-        const buffer = await outputFinalBuffer({ imageList: all, useEasyBG: true, compress });
-        return [buffer];
+        const list = [...summaryItems, line, ...rows.filter(Boolean), new Canvas(800, 50), chartImage];
+        const listImage = await drawDatablock({ list });
+        const imageList = [titleImage, eventBlockImage, listImage, tipsImage].filter(Boolean);
+        return [await outputFinalBuffer({ imageList, useEasyBG: true, compress: options.memorial ? false : compress })];
     });
+}
+
+async function drawCutoffEventTopPlayers(
+    cutoff: CutoffEventTop,
+    ranking: EventTopRanking,
+    latestTime: number,
+    { memorial, latestPlayerData }: CutoffEventTopOptions,
+) {
+    const finalists = new Set(ranking.map(({ uid }) => uid));
+    const profiles = latestPlayerData ? await fetchLatestPlayerProfiles(cutoff.server, [...finalists]) : undefined;
+    const names = profiles && new Map(ranking.map(({ uid }, i) => [uid, profiles.get(uid)?.name || `T${i + 1}`]));
+    const endLag = latestTime - cutoff.endAt;
+    const chartData = {
+        startAt: cutoff.startAt,
+        endAt: memorial && endLag > 0 && endLag <= 1000 ? latestTime : cutoff.endAt,
+        getChartData: cutoff.getChartData.bind(cutoff),
+        getUserNameById: (uid: number) => (names ? names.get(uid) : cutoff.getUserNameById(uid)) ?? `#${uid}`,
+    };
+
+    let excludedPlayerIds: Set<number> | undefined;
+    if (memorial) {
+        excludedPlayerIds = new Set();
+        for (const point of cutoff.points) {
+            const uid = Number(point.uid);
+            if (!finalists.has(uid)) excludedPlayerIds.add(uid);
+        }
+    }
+
+    const rows = ranking.map(({ uid, point }, i) => {
+        const profile = profiles?.get(uid);
+        const player = profiles ? profile : cutoff.getUserByUid(uid);
+        return drawPlayerRankingInList(
+            {
+                ...player,
+                uid,
+                name: player?.name ?? (profiles && !profile ? '最新资料暂不可用' : undefined),
+                degrees: player?.degrees ?? [],
+                currentPt: point,
+                ranking: i + 1,
+            },
+            i % 2 === 0 ? 'white' : '#f1f1f1',
+            cutoff.server,
+            undefined,
+            undefined,
+            memorial ? undefined : cutoff,
+            profiles ? { hideUserId: profile?.publishUserId !== true } : undefined,
+        );
+    });
+
+    return Promise.all([
+        Promise.all(rows),
+        drawCutoffEventTopChart(chartData, false, cutoff.server, undefined, undefined, undefined, excludedPlayerIds),
+    ]);
+}
+
+async function drawCutoffEventTopTips(event: Event, cutoff: CutoffEventTop, ranking: EventTopRanking): Promise<Canvas> {
+    const avgScore = await getTop10AvgScore(event, cutoff.server, null, cutoff);
+    const t1 = ranking[0];
+    const t10 = ranking[9];
+    const t1Fire = estimateFireFromEventTopPoints(cutoff.points, t1.uid, t1.point, event.eventType);
+    const t10Fire = estimateFireFromEventTopPoints(cutoff.points, t10.uid, t10.point, event.eventType);
+    return drawTips({ text: formatTop10FireTips(avgScore, t1Fire, t10Fire) });
 }
 
 export async function drawTopRateDetail(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, day?: number, limit?: TopRateLimit): Promise<Array<Buffer | string>> {

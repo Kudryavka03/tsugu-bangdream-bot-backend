@@ -31,43 +31,50 @@ export type TrackerTop10Options = {
 
 /** Build a tier cutoff series from the complete ranking snapshots. */
 export function getTopTierCutoffs(
-    points: Array<{ time: number, uid: number, value: number }>,
-    tier: number = 10,  // 应该读取相同的第十位
+    points: readonly TrackerTopPoint[],
+    tier = 10,
 ): { time: number, ep: number }[] {
-    const pointGroups = new Map<number, Array<{ uid: number, value: number }>>();
-    let timeFlags = 0
-    const result: { time: number, ep: number }[] = [];
-    let maxIndex = 10
-    let maxIndexFlags = 1
-    
-    for (let index = 0;index<points.length;index++){
-        if (index==points.length-1){
-            result.push({time:points[index].time, ep:points[index].value })
-            continue
+    return getTopTierHistory(points, tier).cutoffs;
+}
+
+export function getTopTierHistory(points: readonly TrackerTopPoint[], tier = 10): {
+    cutoffs: { time: number, ep: number }[];
+    latestRanking: { uid: number, point: number }[];
+} {
+    if (!Number.isSafeInteger(tier) || tier < 1) return { cutoffs: [], latestRanking: [] };
+
+    const snapshots = new Map<number, Map<number, number>>();
+    for (const point of points) {
+        if (point?.time == null || point.uid == null || point.value == null) continue;
+        const time = Number(point.time);
+        const uid = Number(point.uid);
+        const value = Number(point.value);
+        if (!Number.isFinite(time) || !Number.isSafeInteger(uid) || uid < 1 || !Number.isFinite(value) || value < 0) continue;
+
+        let scores = snapshots.get(time);
+        if (!scores) {
+            scores = new Map();
+            snapshots.set(time, scores);
         }
-        if (maxIndexFlags == maxIndex && points[index].time!=timeFlags && index!=points.length-1){
-            maxIndexFlags=1
-            result.push({time:points[index].time, ep:points[index].value })
-            timeFlags = points[index].time  // 更新时间
-            //onsole.log()
-            index+=(maxIndex-1)    // 要定位到最后一名，所以+9，如果是+10就是t1.先+8再由外层index++自增1.
-            maxIndexFlags+=(maxIndex-1)
-            continue
-        }
-        maxIndexFlags++ // 当前index+1
+        scores.set(uid, value);
     }
-    result.sort((a, b) =>a.time -b.time);
-    /*
-    console.log(maxIndex)
-    for(let a of result){
-        let t = getDateByServerTimezone(a.time,Server.cn)
-        if (t.getUTCHours() == 3 && t.getUTCMinutes()==45){
-            console.log(a)
+
+    const cutoffs: { time: number, ep: number }[] = [];
+    let latestTime = -Infinity;
+    let latestScores: Map<number, number> | undefined;
+    for (const [time, scores] of snapshots) {
+        if (scores.size < tier) continue;
+        const ranking = [...scores.values()].sort((a, b) => b - a);
+        cutoffs.push({ time, ep: ranking[tier - 1] });
+        if (time > latestTime) {
+            latestTime = time;
+            latestScores = scores;
         }
     }
-        */
-    return result;
-    
+    const latestRanking = Array.from(latestScores ?? [], ([uid, point]) => ({ uid, point }))
+        .sort((a, b) => b.point - a.point)
+        .slice(0, tier);
+    return { cutoffs: cutoffs.sort((a, b) => a.time - b.time), latestRanking };
 }
 
 /** HHWX topdata representation used by the monthly and song T10 pages. */

@@ -1,4 +1,5 @@
 import { CanvasRenderingContext2D, Canvas, Image } from 'skia-canvas';
+import { drawCrispImage } from './resample';
 
 /**
  * Draws an image with shadow on the canvas.
@@ -40,7 +41,7 @@ export function drawImageWithShadow(
     if (image instanceof Canvas) {
         ctx.drawImage(image, dx, dy);
     } else {
-        ctx.drawImage(image, dx, dy, dWidth, dHeight);
+        drawCrispImage(ctx, image, dx, dy, dWidth, dHeight);
     }
 
     // Restore the state

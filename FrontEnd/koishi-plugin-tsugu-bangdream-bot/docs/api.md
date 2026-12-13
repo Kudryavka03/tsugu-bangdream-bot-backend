@@ -472,6 +472,8 @@ Legacy 请求同时省略 `index` 和 `date` 时返回整期试炼。主端口�
 | `eventId` | number? | 按活动排期 | 指定活动 ID。省略或传 `0` 时按所选服务器的活动排期查询。 |
 | `compare` | string? | - | 对比档线，如 `"305"` 或 `"305t1000 308"`。只给活动 ID 时沿用 `tier`，总计最多 5 条含原档。 |
 | `compress` | boolean? | `true` | 是否压缩图片。 |
+| `memorial` | boolean? | `false` | 仅用于 `tier: 10`。生成前十纪念图，曲线只保留榜单前十，省略底部提示和玩家平均分，使用无损 PNG。 |
+| `latestPlayerData` | boolean? | `false` | 仅用于本期活动的 `tier: 10`。通过玩家资料 API 查询最新资料。HHWX 每 10 秒最多查询两次，触发限流时改向 Bestdori 查询。活动间隔期间，本期指最近一期已收官的活动。 |
 
 #### 响应结构
 

@@ -4,7 +4,7 @@ import { drawCutoffChart } from '@/components/chart/cutoffChart';
 import { drawDatablock } from '@/components/dataBlock';
 import { drawMonthlyRankingDatablock } from '@/components/dataBlock/monthlyRanking';
 import { drawDailyIncrementList, drawList, drawListMerge, line } from '@/components/list';
-import { changeTimefomant, changeTimePeriodFormat } from '@/components/list/time';
+import { changeTimePeriodFormat, formatCutoffDailyIncrementTitle } from '@/components/list/time';
 import { drawTitle } from '@/components/title';
 import { serverNameFullList, statusName } from '@/config';
 import { outputFinalBuffer } from '@/image/output';
@@ -95,9 +95,8 @@ export async function drawMonthlyRankingCutoffDetail(
         list.push(drawList({ key: '日均增', text: `${avgDailyIncrement} pt` }));
         list.push(line);
 
-        const completion = Math.round(((cutoff.latestCutoff.time - cutoff.startAt) / (cutoff.endAt - cutoff.startAt)) * 100);
         list.push(drawDailyIncrementList({
-            key: `日增速 / ${changeTimefomant(cutoff.latestCutoff.time, cutoff.server)}  Day${cutoff.getDaysOfEvent(cutoff.latestCutoff.time) + 1}  完成率${completion}%`,
+            key: formatCutoffDailyIncrementTitle(cutoff),
             text: `${cutoff.dailyIncrement.length === 0 ? 0 : cutoff.dailyIncrement.join('/')}`,
         }));
 
@@ -124,7 +123,7 @@ export async function drawMonthlyRankingCutoffDetail(
         ]));
         list.push(line);
         list.push(drawDailyIncrementList({
-            key: '日增速',
+            key: formatCutoffDailyIncrementTitle(cutoff),
             text: `${cutoff.dailyIncrement.length === 0 ? 0 : cutoff.dailyIncrement.join('/')}`,
         }));
         list.push(line);

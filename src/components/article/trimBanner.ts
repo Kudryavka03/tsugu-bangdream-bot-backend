@@ -3,6 +3,7 @@ import { Event } from "@/types/Event";
 import { createRoundedRectangleCanvas } from "@/image/createRoundedRectangleCanvas";
 import { Server } from "@/types/Server";
 import { resizeImage } from "@/components/utils";
+import { drawCrispImage } from "@/image/resample";
 import { drawImageWithShadow } from "@/image/drawImageWithShadow"
 
 
@@ -14,7 +15,7 @@ export async function drawArticleTrimBanner(event: Event): Promise<Canvas> {
     const BG = await event.getEventBGImage()
     const cutBGCanvas = new Canvas(900, 450)
     const cutBGCtx = cutBGCanvas.getContext('2d')
-    cutBGCtx.drawImage(BG, 0, 0, 900, BG.height * 900 / BG.width)
+    drawCrispImage(cutBGCtx, BG, 0, 0, 900, BG.height * 900 / BG.width)
     const RoundedBG = await createRoundedRectangleCanvas(cutBGCanvas, 25)
 
     //Logo

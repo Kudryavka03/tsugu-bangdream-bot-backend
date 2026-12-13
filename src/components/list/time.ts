@@ -1,4 +1,5 @@
-import { globalDefaultServer } from '@/config';
+import { globalDefaultServer, statusName } from '@/config';
+import type { Cutoff } from '@/types/Cutoff';
 import { getPresentEvent } from '@/types/Event';
 import { Server, getServerByName } from '@/types/Server';
 import { drawListByServerList } from '@/components/list'
@@ -211,6 +212,24 @@ export function changeTimefomant(timeStamp: number | string | null,server?:Serve
     }
 
     return temp
+}
+
+export function formatCutoffDailyIncrementTitle(cutoff: Pick<Cutoff, 'startAt' | 'endAt' | 'latestCutoff' | 'server' | 'getDaysOfEvent'>): string {
+    const latest = cutoff.latestCutoff?.time;
+    if (latest == null || cutoff.startAt == null || cutoff.endAt == null) return '日增速';
+
+    const latestTime = normalizeTimestamp(latest);
+    const startAt = normalizeTimestamp(cutoff.startAt);
+    const endAt = normalizeTimestamp(cutoff.endAt);
+    if (!Number.isFinite(latestTime) || !Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt) {
+        return '日增速';
+    }
+
+    const displayedTime = Math.min(latestTime, endAt);
+    const day = cutoff.getDaysOfEvent(displayedTime) + 1;
+    const completion = Math.min(99, Math.max(0, Math.round((displayedTime - startAt) / (endAt - startAt) * 100)));
+    const progress = latestTime >= endAt ? statusName.ended : `完成率${completion}%`;
+    return `日增速 / ${changeTimefomant(displayedTime, cutoff.server)}  Day${day}  ${progress}`;
 }
 
 export function changeTimefomantMonthDay(timeStamp: number | null) {//获取生日的月与日

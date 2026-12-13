@@ -9,6 +9,7 @@ import { Card } from '@/types/Card';
 import { drawTitle } from '@/components/title';
 import { getIcon } from '@/types/Server';
 import { drawDecoratedImage, registerLogicalHeight, SURFACE_SHADOW_PADDING } from '@/image/surfaceShadow';
+import { drawCrispImage } from '@/image/resample';
 
 export async function drawPlayerDetailBlockWithIllust(player: Player): Promise<Canvas> {
     var list: Array<Canvas | Image> = []
@@ -100,7 +101,7 @@ export async function drawPlayerDetailBlockWithIllust(player: Player): Promise<C
     const shadowOverflow = SURFACE_SHADOW_PADDING
     var canvas = new Canvas(1000, logicalHeight + shadowOverflow)
     var ctx = canvas.getContext('2d')
-    ctx.drawImage(illust, 0, 0, 1000, 1000)
+    drawCrispImage(ctx, illust, 0, 0, 1000, 1000)
     ctx.drawImage(resolvedTitleImage, 0, 0)
     drawDecoratedImage(ctx, resolvedDataBlock, 0, 900)
 

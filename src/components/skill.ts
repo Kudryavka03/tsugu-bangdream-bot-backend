@@ -4,6 +4,7 @@ import { assetsRootPath } from '@/config'
 import { drawTextWithImages } from '@/image/text'
 import * as path from 'path'
 import { loadImageFromPath } from '@/image/utils';
+import { drawCrispImage } from '@/image/resample';
 import { LRUCacheAny } from '@/LRUCache';
 
 
@@ -76,8 +77,7 @@ export async function drawCardIconSkill(skill: Skill, scale = 1): Promise<Canvas
     const ctx = canvas.getContext('2d');
     const baseWidth = Math.max(1, Math.round(assets.base.width * scale));
     const baseHeight = Math.max(1, Math.round(assets.base.height * scale));
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(assets.base, canvas.width - baseWidth, 0, baseWidth, baseHeight);
+    drawCrispImage(ctx, assets.base, canvas.width - baseWidth, 0, baseWidth, baseHeight);
     ctx.drawImage(stringWithImage, Math.round(5 * scale), 0);
     skillIconCanvasCache.set(cacheKey, canvas);
     return canvas;

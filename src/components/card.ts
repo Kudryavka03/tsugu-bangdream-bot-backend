@@ -9,6 +9,7 @@ import { drawCardIconSkill } from '@/components/skill'
 import * as path from 'path'
 import { Skill } from '@/types/Skill'
 import { Bestdoriurl } from "@/config"
+import { drawCrispImage } from '@/image/resample'
 import { drawRoundedRectWithText } from '@/image/drawRect'
 import { getTextWidth, loadImageFromPath } from '@/image/utils';
 import { parentPort, threadId,isMainThread  } from'worker_threads';
@@ -142,10 +143,10 @@ export async function drawCardIcon({
     ctx.imageSmoothingQuality = 'high';
     ctx.scale(scale, scale);
     if (cardIcon.width === cardIcon.height) {
-        ctx.drawImage(cardIcon, 0, 0, 180, 180);
+        drawCrispImage(ctx, cardIcon, 0, 0, 180, 180);
     } else {
         const side = Math.min(cardIcon.width, cardIcon.height);
-        ctx.drawImage(cardIcon,
+        drawCrispImage(ctx, cardIcon,
             (cardIcon.width - side) / 2, (cardIcon.height - side) / 2, side, side,
             0, 0, 180, 180);
     }
@@ -167,7 +168,7 @@ export async function drawCardIcon({
         ctx.fillText(skillLevel.toString(), 155.5, 107.5)
     } else if (cardTypeVisible) {
         if (cardTypeIconList[card.type] != undefined) {
-            ctx.drawImage(cardTypeIconList[card.type], 138, 91)
+            drawCrispImage(ctx, cardTypeIconList[card.type], 138, 91)
         }
     }
 
@@ -178,15 +179,15 @@ export async function drawCardIcon({
         ctx.restore();
     }
 
-    ctx.drawImage(frame, 0, 0);
+    drawCrispImage(ctx, frame, 0, 0);
     ctx.save();
     ctx.resetTransform();
-    ctx.drawImage(attributeIcon, Math.round(132.5 * scale), Math.round(3 * scale), attributeSize, attributeSize);
-    ctx.drawImage(bandIcon, 0, 0, bandSize, bandSize);
+    drawCrispImage(ctx, attributeIcon, Math.round(132.5 * scale), Math.round(3 * scale), attributeSize, attributeSize);
+    drawCrispImage(ctx, bandIcon, 0, 0, bandSize, bandSize);
     ctx.restore();
 
     if (limitBreakRank != 0) {
-        ctx.drawImage(limitBreakIcon, 137, 51, 39, 39)
+        drawCrispImage(ctx, limitBreakIcon, 137, 51, 39, 39)
         setFontStyle(ctx, 25, 'old')
         ctx.fillStyle = '#ffffff'
         ctx.textAlign = 'center'
@@ -196,7 +197,7 @@ export async function drawCardIcon({
 
     const star = trainingStatus ? starList.trained : starList.normal;
     for (let i = 0; i < card.rarity; i++) {
-        ctx.drawImage(star, 4, 150 - 26 * i, 29, 29);
+        drawCrispImage(ctx, star, 4, 150 - 26 * i, 29, 29);
     }
 
     ctx.resetTransform();
@@ -244,18 +245,18 @@ export async function drawCardIllustration({
     ctx.beginPath();
     ctx.rect(13, 13, 1334, 879);
     ctx.clip();
-    ctx.drawImage(illustration, 13, 13 + (879 - illustrationHeight) / 2, 1334, illustrationHeight);
+    drawCrispImage(ctx, illustration, 13, 13 + (879 - illustrationHeight) / 2, 1334, illustrationHeight);
     ctx.restore();
-    ctx.drawImage(frame, 0, 0, 1360, 905);
+    drawCrispImage(ctx, frame, 0, 0, 1360, 905);
     ctx.save();
     ctx.resetTransform();
-    ctx.drawImage(attributeIcon, Math.round(1195 * scale), Math.round(11 * scale), iconSize, iconSize);
-    ctx.drawImage(bandIcon, Math.round(11 * scale), Math.round(11 * scale), iconSize, iconSize);
+    drawCrispImage(ctx, attributeIcon, Math.round(1195 * scale), Math.round(11 * scale), iconSize, iconSize);
+    drawCrispImage(ctx, bandIcon, Math.round(11 * scale), Math.round(11 * scale), iconSize, iconSize);
     ctx.restore();
 
     const star = starList[trainingStatus ? 'trained' : 'normal'];
     for (let i = 0; i < card.rarity; i++) {
-        ctx.drawImage(star, 5, 780 - 100 * i, 110, 110);
+        drawCrispImage(ctx, star, 5, 780 - 100 * i, 110, 110);
     }
     ctx.resetTransform();
     return canvas;

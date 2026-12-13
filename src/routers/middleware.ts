@@ -1,12 +1,35 @@
-import { Request, Response, NextFunction } from 'express';
+import type { IncomingMessage } from 'node:http';
+import express, { Request, Response, NextFunction, RequestHandler } from 'express';
 import { validationResult } from 'express-validator';
+import { logger } from '@/logger';
+
+// Express 4 can populate req.body with {} even when the request is empty.
+const requestsWithJsonBody = new WeakSet<IncomingMessage>();
+export const jsonRequestBodyMiddleware: RequestHandler[] = [
+    express.json({
+        verify(req, _res, body) {
+            if (body.length > 0) requestsWithJsonBody.add(req);
+        },
+    }),
+    (req, _res, next) => {
+        if (requestsWithJsonBody.delete(req)) {
+            let body: string;
+            try {
+                body = JSON.stringify(req.body, (key, value) => key === 'bandoriStationToken' ? '[REDACTED]' : value);
+            } catch {
+                body = '[Unserializable JSON]';
+            }
+            logger('Request Body', `${req.method} ${JSON.stringify(req.path)} body=${body}`);
+        }
+        next();
+    },
+];
 
 export const middleware = (req: Request, res: Response, next: NextFunction) => {
     const requestTime = Date.now();
     const timeString = new Date(requestTime).toString().split(' ')[4];
     // yyyy-MM-ddTHH:mm:ss
-    var showBody = false
-    console.log(`[${timeString}] [Request] ${req.ip} ${req.baseUrl}${req.path}`, showBody?req.body:'');
+    console.log(`[${timeString}] [Request] ${req.ip} ${req.baseUrl}${req.path}`);
 
     const errors = validationResult(req);
     if (!errors.isEmpty()) {

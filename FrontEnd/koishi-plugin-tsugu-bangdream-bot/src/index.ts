@@ -939,12 +939,21 @@ export function apply(ctx: Context, config: Config) {
         return (0, utils_1.paresMessageList)(list);
     });
     registerCommand("ycx <tier:integer> [eventId:integer] [serverName]", "查询指定档位的预测线", cmdConfig)
-		.option('compare', '-c <compare:text> 与其他活动的同一档线进行对比 如ycx1000 -c 305t1000 307t2000 302')
-        .usage(`查询指定档位的预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有活动ID的话, 活动为当前活动\n可用档线:\n:\n${(0, utils_1.tierListOfServerToString)()}`)
-        .example('ycx 1000 :返回默认服务器当前活动1000档位的档线与预测线').example('ycx 1000 177 jp:返回日服177号活动1000档位的档线与预测线')
+        .option('compare', '-c <compare:text> 与其他活动的同一档线进行对比 如ycx1000 -c 305t1000 307t2000 302')
+        .option('memorial', '-m, --memorial 生成活动前十纪念图，使用无损 PNG')
+        .option('latestPlayerData', '-u, --latest-player-data 查询最新玩家资料，仅限本期活动前十')
+        .usage(`查询指定档位的预测线。省略服务器时使用默认服务器，省略活动 ID 时查询当前活动。\n可用档线\n${(0, utils_1.tierListOfServerToString)()}`)
+        .example('ycx 1000 查看默认服务器本期活动的 T1000 档线')
+        .example('ycx 1000 177 jp 查看日服 177 号活动的 T1000 档线')
+        .example('ycx 10 331 cn --memorial 生成国服 331 号活动前十纪念图')
+        .example('ycx 10 --memorial --latest-player-data 使用最新玩家资料生成本期前十纪念图')
         .action(async ({ session, options }, tier, eventId, serverName) => {
         if (tier == undefined) {
             return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help ycx`;
+        }
+        const { compare, memorial, latestPlayerData } = options;
+        if (tier !== 10 && (memorial || latestPlayerData)) {
+            return '纪念模式和最新玩家资料仅适用于 ycx 10。';
         }
         const tsuguUserData = await observeUserTsugu(session);
         let mainServer = tsuguUserData.mainServer;
@@ -955,7 +964,7 @@ export function apply(ctx: Context, config: Config) {
             }
             mainServer = serverFromServerNameFuzzySearch;
         }
-        const list = await (0, cutoffDetail_1.commandCutoffDetail)(config, mainServer, tier, eventId,options.compare);
+        const list = await (0, cutoffDetail_1.commandCutoffDetail)(config, mainServer, tier, eventId, compare, { memorial, latestPlayerData });
         return (0, utils_1.paresMessageList)(list);
     });
     registerCommand('盯线 <tier:string> <threshold:string> [serverName:string]', '当前活动档线超过警告值时提醒一次', { ...cmdConfig, checkArgCount: true })

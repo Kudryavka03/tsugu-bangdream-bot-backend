@@ -2,7 +2,7 @@ import { Event } from '@/types/Event';
 import { drawDailyIncrementList, drawList, line, drawListMerge } from '@/components/list';
 import { drawDatablock } from '@/components/dataBlock'
 import { Image, Canvas } from 'skia-canvas'
-import { changeTimePeriodFormat, changeTimefomant } from '@/components/list/time';
+import { changeTimePeriodFormat, changeTimefomant, formatCutoffDailyIncrementTitle } from '@/components/list/time';
 import { Server } from '@/types/Server';
 import { drawTitle } from '@/components/title'
 import { outputFinalBuffer } from '@/image/output'
@@ -146,7 +146,7 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
         list.push(line)
         const tempList = []
         tempList.push((await drawDailyIncrementList({
-            key: `日增速 / ${changeTimefomant(cutoff.latestCutoff.time,cutoff.server)}  Day${cutoff.getDaysOfEvent(cutoff.latestCutoff.time)+1}  完成率${Math.round((cutoff.latestCutoff.time - cutoff.startAt)/(cutoff.endAt - cutoff.startAt)*100)}%`,
+            key: formatCutoffDailyIncrementTitle(cutoff),
             text: `${cutoff.dailyIncrement.length == 0?0:cutoff.dailyIncrement.join('/')}`
         })))
         list.push(drawListMerge(tempList))
@@ -204,7 +204,7 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
         const tempList = []
         //console.log(cutoff.dailyIncrement)
         tempList.push((await drawDailyIncrementList({
-            key: '日增速',
+            key: formatCutoffDailyIncrementTitle(cutoff),
             text: `${cutoff.dailyIncrement.join('/')}`
         })))
         list.push(drawListMerge(tempList))
@@ -429,7 +429,7 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
         list.push(line)
         const tempList = []
         tempList.push((await drawDailyIncrementList({
-            key: `日增速 / ${changeTimefomant(cutoff.latestCutoff.time,cutoff.server)}  Day${cutoff.getDaysOfEvent(cutoff.latestCutoff.time)+1}  完成率${Math.round((cutoff.latestCutoff.time - cutoff.startAt)/(cutoff.endAt - cutoff.startAt)*100)}%`,
+            key: formatCutoffDailyIncrementTitle(cutoff),
             text: `${cutoff.dailyIncrement.length == 0?0:cutoff.dailyIncrement.join('/')}`
         })))
         list.push(drawListMerge(tempList))
@@ -488,7 +488,7 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
         const tempList = []
         //console.log(cutoff.dailyIncrement)
         tempList.push((await drawDailyIncrementList({
-            key: '日增速',
+            key: formatCutoffDailyIncrementTitle(cutoff),
             text: `${cutoff.dailyIncrement.join('/')}`
         })))
         list.push(drawListMerge(tempList))
@@ -567,7 +567,7 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
         const tempList = []
         //console.log(cutoff2.dailyIncrement)
         tempList.push((await drawDailyIncrementList({
-            key: '日增速',
+            key: formatCutoffDailyIncrementTitle(cutoffGroupResult[i]),
             text: `${cutoffGroupResult[i].dailyIncrement.join('/')}`
         })))
         list.push(drawListMerge(tempList))

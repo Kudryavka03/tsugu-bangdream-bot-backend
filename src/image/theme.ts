@@ -2,6 +2,7 @@ import { CanvasRenderingContext2D, Image, Path2D, loadImage } from 'skia-canvas'
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { assetsRootPath } from '@/config';
+import { drawCrispImage } from './resample';
 
 /**
  * Shared image tokens adapted from the official GBP guide:
@@ -94,7 +95,7 @@ export async function drawGuideHeadingDots(ctx: CanvasRenderingContext2D, x: num
     ctx.beginPath();
     ctx.rect(x, y, width, height);
     ctx.clip();
-    ctx.drawImage(image, x + width - decorationWidth, y + height - decorationHeight, decorationWidth, decorationHeight);
+    drawCrispImage(ctx, image, x + width - decorationWidth, y + height - decorationHeight, decorationWidth, decorationHeight);
     ctx.restore();
 }
 

@@ -2,6 +2,7 @@ import express, { RequestHandler } from 'express';
 import { fuzzySearch } from '@/fuzzySearch';
 import { logger } from '@/logger';
 import { getServerByName } from '@/types/Server';
+import { jsonRequestBodyMiddleware } from './middleware';
 import { legacyReplyFromPacket } from './utils';
 
 const logLegacyAccess: RequestHandler = (req, res, next) => {
@@ -90,7 +91,7 @@ export function createLegacyTsuguApp(
 ): express.Express {
     const app = express();
     app.locals.legacyTsugu = true;
-    app.use(logLegacyAccess, express.json(), sendLegacyReply);
+    app.use(logLegacyAccess, jsonRequestBodyMiddleware, sendLegacyReply);
     for (const [path, router] of Object.entries(originalRoutes)) app.use(path, normalizeLegacyRequest, router);
     for (const [path, router] of Object.entries(extensionRoutes)) app.use(path, router);
     return app;

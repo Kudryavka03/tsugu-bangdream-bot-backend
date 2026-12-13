@@ -57,6 +57,7 @@ import { monthlyRankingTopRunningStatusRouter } from '@/monthlyRanking/routers/m
 import { monthlyRankingTop10Router } from '@/routers/monthlyRankingTop10';
 import { songTop10Router } from '@/routers/songTop10';
 import { botErrorPageMiddleware } from '@/routers/errorPageMiddleware';
+import { jsonRequestBodyMiddleware } from '@/routers/middleware';
 import { Canvas } from 'skia-canvas';
 import { isMainThread } from 'worker_threads';
 import { startRemoteConfigSync } from '@/api/configSync';
@@ -72,7 +73,7 @@ dotenv.config();
 const app = express();
 
 app.use(botErrorPageMiddleware);
-app.use(express.json());
+app.use(jsonRequestBodyMiddleware);
 
 const databaseDisabled: express.RequestHandler = (_req, res) => {
     res.status(404).json({ status: 'fail', data: '错误: 服务器未启用数据库' });

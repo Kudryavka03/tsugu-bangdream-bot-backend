@@ -212,7 +212,12 @@ export class Player {
         this.playerId = playerId;
         this.server = server;
     }
-    async initFull(useCache: boolean = false, mode: 0 | 1 | 2 | 3 = 2,forceUseLocalCache:boolean = false,RtLevel:0|1 =1) {
+    async initFull(
+        useCache = false,
+        mode: 0 | 1 | 2 | 3 = 2,
+        forceUseLocalCache = false,
+        RtLevel: 0 | 1 = 1,
+    ) {
         if (this.isInitfull) {
             return
         }
@@ -222,16 +227,13 @@ export class Player {
         const bestdoriSrc = `${Bestdoriurl}/api/player/${Server[this.server]}/${this.playerId}?mode=${mode}`;
         const candidates: string[] = [];
 
-        if (forceUseLocalCache) {
-            if (await existLocalCache(hhwxSrc)) candidates.push(hhwxSrc);
-            if (await existLocalCache(bestdoriSrc)) candidates.push(bestdoriSrc);
-            if (candidates.length === 0) {
-                if (mode !== 0) candidates.push(hhwxSrc);
-                candidates.push(bestdoriSrc);
-            }
-        } else {
-            if (mode !== 0) candidates.push(hhwxSrc);
+        if (mode < 2) {
             candidates.push(bestdoriSrc);
+        } else if (forceUseLocalCache) {
+            if (await existLocalCache(hhwxSrc)) candidates.push(hhwxSrc);
+            if (candidates.length === 0 || await existLocalCache(bestdoriSrc)) candidates.push(bestdoriSrc);
+        } else {
+            candidates.push(hhwxSrc, bestdoriSrc);
         }
 
         let normalized: { cache: boolean; time: number; profile: any } | null = null;

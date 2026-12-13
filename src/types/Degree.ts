@@ -5,6 +5,7 @@ import { Canvas, Image } from 'skia-canvas';
 import mainAPI from '@/types/_Main';
 import { Bestdoriurl } from '@/config';
 import { loadImageScoped } from '@/image/renderScope';
+import { drawCrispImage } from '@/image/resample';
 import { readJSONFromBuffer } from './utils';
 
 export class Degree {
@@ -121,9 +122,7 @@ export async function getFrameFromAnimatedDegreeAsset(baseImageName: string, ser
     const height = Math.max(1, Math.round(frameData.height * scale));
     const canvas = new Canvas(width, height)
     const ctx = canvas.getContext('2d')
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(texture, frameData.x, frameData.y, frameData.width, frameData.height, 0, 0, width, height)
+    drawCrispImage(ctx, texture, frameData.x, frameData.y, frameData.width, frameData.height, 0, 0, width, height)
     //return frame image
     return canvas
 }

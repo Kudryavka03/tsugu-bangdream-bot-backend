@@ -2,6 +2,7 @@ import { Gacha } from "@/types/Gacha";
 import { drawDatablockContent } from '@/components/dataBlock'
 import { Server } from "@/types/Server";
 import { drawTextToCtx, wrapText } from "@/image/text";
+import { drawCrispImage } from "@/image/resample";
 import { roundedRectPath } from "@/image/surfaceShadow";
 import { GUIDE_THEME, guideGradient } from "@/image/theme";
 
@@ -23,9 +24,7 @@ export async function drawGachaDatablock(gacha: Gacha, topLeftText?: string, dis
         topLeftText,
         scale: targetWidth / (bannerWidth + 200),
         drawContent(ctx) {
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'high';
-            ctx.drawImage(gachaBannerImage, 0, 0, bannerWidth, bannerHeight);
+            drawCrispImage(ctx, gachaBannerImage, 0, 0, bannerWidth, bannerHeight);
 
             const lineY = bannerHeight + 8;
             const accentHeight = textBlockHeight - 16;

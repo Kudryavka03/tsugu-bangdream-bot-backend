@@ -50,8 +50,7 @@ export async function drawRoonInList(room: Room) {
     //console.log('drawRoonInList')
     if (room.player != undefined) { // 是否取得缓存是高度跟cacheTime挂钩的。如果出现Bestdori通知客户端使用缓存的话，cacheTime不会更新。因此要给Player增加强制使用本地缓存的选项
         player = new Player(room.player.playerId, room.player.server)
-        //await player.initFull(true,1,true)
-        workgroup.push(player.initFull(true,1,false,0))
+        workgroup.push(player.initFull(true, 1, false, 0))
     }
     const Icon = (await Promise.all(workgroup))[0]
 
@@ -128,9 +127,7 @@ export async function drawRoonInList(room: Room) {
             const side = Math.min(Icon.width, Icon.height)
             const sx = Math.round((Icon.width - side) / 2)
             const sy = Math.round((Icon.height - side) / 2)
-            ctxLeft.imageSmoothingEnabled = true
-            ctxLeft.imageSmoothingQuality = 'high'
-            ctxLeft.drawImage(Icon, sx, sy, side, side, 0, 0, 180, 180)
+            drawCrispImage(ctxLeft, Icon, sx, sy, side, side, 0, 0, 180, 180)
         }
     }
     //合并

@@ -10,7 +10,7 @@ import { drawScheduleTitle } from '@/components/title';
 import { getDateByServerTimezone, getServerUtcOffset } from '@/components/list/time';
 import { assetsRootPath, serverNameFullList } from '@/config';
 import { outputFinalCanv } from '@/image/output';
-import { getJpegQuality } from '@/image/jpegQuality';
+import { drawCrispImage } from '@/image/resample';
 import { loadSizedSvgImage } from '@/image/utils';
 import {
     CornerRadius,
@@ -106,9 +106,7 @@ function drawCalendarImage(
     const physH = Math.max(1, Math.round(height * transform.d));
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(source, physX, physY, physW, physH);
+    drawCrispImage(ctx, source, physX, physY, physW, physH);
     ctx.restore();
 }
 
@@ -164,9 +162,7 @@ function drawAlignedRoundedCalendarThumb(
         // Card icons are already rendered at the exact physical size.
         ctx.drawImage(source, physX, physY);
     } else {
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(source, physX, physY, physSize, physSize);
+        drawCrispImage(ctx, source, physX, physY, physSize, physSize);
     }
     ctx.restore();
 
@@ -2608,8 +2604,7 @@ export async function drawEventCalendar(
 
         try {
             if (compress) {
-                const quality = getJpegQuality(finalCanvas.width * finalCanvas.height);
-                return [await finalCanvas.toBuffer('jpeg', { quality, downsample: false })];
+                return [await finalCanvas.toBuffer('jpeg', { quality: 0.95, downsample: false })];
             }
             return [await finalCanvas.toBuffer('png')];
         } finally {
