@@ -37,6 +37,7 @@ test('text, errors and button layout use a versioned JSON response', async t => 
     const long = '活动名'.repeat(2048);
     const { panel, post } = await serve(t, app => {
         app.post('/searchEvent', (_, res) => res.send(listToBase64(['错误: 活动不存在'])));
+        app.post('/searchSong', (_, res) => res.send(listToBase64(['没有搜索到符合条件的歌曲'])));
         app.post('/long', (_, res) => res.send(listToBase64([long, '第二段'])));
         app.post('/name', (_, res) => {
             res.locals.skipErrorPage = true;
@@ -55,6 +56,8 @@ test('text, errors and button layout use a versioned JSON response', async t => 
         [{ label: '当前活动', command: '查活动 now' }, { label: '活动日历', command: '活动日历' }],
         [{ label: '重新输入', command: '查活动 ', prefillOnly: true }],
     ]);
+    const song = await panel('/searchSong');
+    assert.deepEqual(song.rows, [[{ label: '重新输入', command: '查曲 ', prefillOnly: true }]]);
     const plain = await panel('/long');
     assert.equal(plain.description, long + '\n第二段');
     assert.deepEqual(plain.rows, []);
