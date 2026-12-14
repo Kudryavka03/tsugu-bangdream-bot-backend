@@ -63,7 +63,8 @@ import { monthlyRankingTopSleepStatRouter } from '@/monthlyRanking/routers/month
 import { monthlyRankingTopRunningStatusRouter } from '@/monthlyRanking/routers/monthlyRankingTopRunningStatus';
 import { monthlyRankingTop10Router } from '@/routers/monthlyRankingTop10';
 import { songTop10Router } from '@/routers/songTop10';
-import { botErrorPageMiddleware } from '@/routers/errorPageMiddleware';
+import { botReplyMiddleware } from '@/routers/errorPageMiddleware';
+import { requestRankingHints } from '@/routers/replyPanel';
 import { jsonRequestBodyMiddleware } from '@/routers/middleware';
 import { Canvas } from 'skia-canvas';
 import { isMainThread } from 'worker_threads';
@@ -80,8 +81,7 @@ dotenv.config();
 
 const app = express();
 
-app.use(botErrorPageMiddleware);
-app.use(jsonRequestBodyMiddleware);
+app.use(botReplyMiddleware, jsonRequestBodyMiddleware, requestRankingHints);
 
 const databaseDisabled: express.RequestHandler = (_req, res) => {
     res.status(404).json({ status: 'fail', data: '错误: 服务器未启用数据库' });
@@ -177,7 +177,7 @@ const handleHttpError: express.ErrorRequestHandler = (err, _req, res, _next) => 
     logger('expressMainThread', err);
     if (res.headersSent) return;
     const status = typeof err?.status === 'number' && err.status >= 400 ? err.status : 500;
-    const message = status >= 500 ? '内部错误' : (err?.message || '参数错误');
+    const message = status >= 500 ? '内部错误' : err?.type === 'entity.parse.failed' ? '参数错误' : (err?.message || '参数错误');
     res.status(status).json({ status: 'failed', data: message });
 };
 

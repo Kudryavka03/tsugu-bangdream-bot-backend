@@ -3,6 +3,7 @@ import { unpack } from 'msgpackr';
 import { logger } from '@/logger';
 import { listToBase64 } from '@/routers/utils';
 import { classifyErrorMessage, drawErrorPage, ErrorPageCode } from '@/view/errorPage';
+import { buildReplyPanel, panelPath, type TextReply } from './replyPanel';
 
 export const DEFAULT_EXCLUDED_PREFIXES = [
     '/fuzzySearch',
@@ -23,8 +24,8 @@ export interface BotErrorPageMiddlewareOptions {
 }
 
 function isExcludedPath(requestPath: string, excludedPrefixes: string[]): boolean {
-    const cleanPath = (requestPath || '/').split('?')[0];
-    return excludedPrefixes.some(prefix => cleanPath === prefix || cleanPath.startsWith(`${prefix}/`));
+    const cleanPath = (requestPath || '/').split('?')[0].toLowerCase();
+    return excludedPrefixes.some(prefix => cleanPath === prefix.toLowerCase() || cleanPath.startsWith(prefix.toLowerCase() + '/'));
 }
 
 function normalizeHttpErrorMessage(raw: string, statusCode: number): string {
@@ -199,3 +200,47 @@ export function createBotErrorPageMiddleware(options: BotErrorPageMiddlewareOpti
 }
 
 export const botErrorPageMiddleware = createBotErrorPageMiddleware();
+
+/** Only bot replies participate. The legacy listener and JSON data APIs have their own contracts. */
+export function botReplyMiddleware(req: Request, res: Response, next: NextFunction) {
+    const path = panelPath(req.path);
+    if (req.method !== 'POST' || req.app.locals.legacyTsugu || path === '/searchcomposition' ||
+        isExcludedPath(path, DEFAULT_EXCLUDED_PREFIXES)) return next();
+    if (req.get('X-Tsugu-Reply-Format') === 'msgpack') return botErrorPageMiddleware(req, res, next);
+
+    res.locals.replyPanelPath = path;
+    const send = res.send.bind(res);
+    res.send = function (body): Response {
+        const status = res.statusCode;
+        if (status === 401 || (status !== 200 && status < 400)) return send(body);
+
+        let items: TextReply[];
+        if (Buffer.isBuffer(body)) {
+            // msgpackr reads binary fields as subarray views. Pass the original
+            // packet through byte-for-byte if it contains any media.
+            let packet: unknown;
+            try {
+                packet = unpack(body.subarray());
+            } catch {
+                return send(body);
+            }
+            if (!Array.isArray(packet) || !packet.every(item => item?.type === 'text' && typeof item.text === 'string')) {
+                return send(body);
+            }
+            items = packet;
+        } else if (Array.isArray(body) && body.every(item => item?.type === 'string' && typeof item.string === 'string')) {
+            items = body.map(item => ({ type: 'text', text: item.string }));
+        } else if (status >= 400) {
+            // Express may pass the body of res.json() as an already-encoded string.
+            const message = status >= 500 || req.body === undefined ? '' : extractMessageFromErrorBody(body);
+            items = [{ type: 'text', text: normalizeHttpErrorMessage(message, status) }];
+        } else {
+            return send(body);
+        }
+
+        const panel = buildReplyPanel(path, req.body ?? {}, items, status, res.locals.skipErrorPage);
+        res.status(200).type('application/json');
+        return send(JSON.stringify(panel));
+    };
+    next();
+}

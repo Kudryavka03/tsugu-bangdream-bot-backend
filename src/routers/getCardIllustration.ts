@@ -23,7 +23,7 @@ router.post('/',
 
     const { cardId,fuzzySearchResult } = req.body;
     const cardText = cardId
-    if (cardText && fuzzySearchResult) res.send(listToBase64(['text 与 fuzzySearchResult 不能同时存在']))
+    if (cardText && fuzzySearchResult) return res.send(listToBase64(['text 与 fuzzySearchResult 不能同时存在']))
     try {
       // Ensure cardId is a valid number (no need to check isNaN again)
       const images = await commandGetCardIllustration(cardText || fuzzySearchResult);
