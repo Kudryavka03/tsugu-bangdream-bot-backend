@@ -41,9 +41,9 @@ async function setup(t, overrides = {}) {
         RemoteDBUrl: url, plateListenerHost: '127.0.0.1', plateListenerPort: 0,
         ...overrides, ...(overrides.calcBackendUrl && { calcBackendUrl: url + '/compute/' }),
     }))
-    async function run(name, input = '', user = player, authority = 1) {
+    async function run(name, input = '', user = player, authority = 1, extra = {}) {
         const session = { user: { tsugu: user, authority }, platform: 'test', userId: 'mock',
-            text: key => key, observeUser: async () => ({ tsugu: user }) }
+            text: key => key, observeUser: async () => ({ tsugu: user }), ...extra }
         const command = app.$commander.resolve(name)
         assert.ok(command, name)
         const argv = command.parse(input)
@@ -78,7 +78,7 @@ test('all original commands use the bound account, numeric servers and legacy JS
     await run('删除卡牌', 'all')
     assert.equal(requests.at(-1).path, '/teamBuildDetail/delCard')
     assert.equal(requests.at(-1).body.text, 'all')
-    await run('开始计算')
+    await run('开始计算', 'auto')
     assert.equal(requests.at(-1).path, '/calcResult')
     assert.equal(requests.at(-1).body.save, false)
     await run('查组队', '287 2', { mainServer: 0, userPlayerList: [] })
@@ -133,6 +133,168 @@ test('scope, authorities, old calcBackendUrl and new solver options are respecte
     assert.match(denied[0], /仅计算/)
     assert.equal(requests.at(-1).body.save, false)
     assert.ok(!('description' in requests.at(-1).body))
+})
+
+test('modes are only available under 开始计算 and never become standalone commands', async t => {
+    const { run, requests, app } = await setup(t)
+    for (const name of ['自动模式', '快速模式', '完整模式', '组队模式', '计算模式', 'auto', 'fast', 'full']) {
+        assert.equal(app.$commander.resolve(name), undefined)
+    }
+    const menu = (await run('开始计算')).join('')
+    for (const key of ['auto', 'fast', 'full']) assert.ok(menu.includes('开始计算 ' + key))
+    assert.equal(requests.length, 0)
+    for (const [key, preference] of [['auto', 'auto'], ['fast', 'fastApproximate'], ['full', 'strictExact']]) {
+        for (const input of [key + ' 287', '287 ' + key]) {
+            await run('开始计算', input)
+            const { path, body } = requests.at(-1)
+            assert.equal(path, '/calcResult')
+            assert.equal(body.eventId, 287)
+            assert.equal(body.solverPreference, preference)
+            assert.equal(body.save, false)
+        }
+    }
+    await run('开始计算', 'full -s 备注', player, 4)
+    assert.equal(requests.at(-1).body.save, false)
+    await run('开始计算', 'fast -e 332 -s 自动模式 备注', player, 5)
+    assert.equal(requests.at(-1).body.description, '自动模式 备注')
+    assert.equal(requests.at(-1).body.solverPreference, 'fastApproximate')
+    await run('开始计算', '-s full 方案', player, 5)
+    assert.equal(requests.at(-1).body.description, 'full 方案')
+    assert.equal(requests.at(-1).body.solverPreference, 'auto')
+    const count = requests.length
+    assert.match(await run('开始计算', 'fast full'), /只选择一种/)
+    assert.match(await run('开始计算', 'fast --solver exact'), /只选择一种/)
+    assert.match(await run('开始计算', 'speed'), /auto\|fast\|full/)
+    assert.equal(requests.length, count)
+})
+
+function qqSession() {
+    const sent = [], native = []
+    return {
+        sent, native, platform: 'qq', messageId: 'msg', userId: 'user', channelId: 'group',
+        bot: { checkPermission: () => false, internal: { sendMessage: async (_, data) => { native.push(data); return { id: 'reply' } } } },
+        send: async els => { sent.push(els); return ['image'] },
+    }
+}
+
+test('unbound team commands offer one personal binding card before any menu, calculation or write', async t => {
+    const { run, requests } = await setup(t, { qqButtons: 'team' })
+    const unbound = { mainServer: 3, userPlayerList: [] }
+    for (const [command, args, user, data] of [
+        ['组队计算', '', unbound, '绑定玩家'],
+        ['组队计算', '332 --server 日服', unbound, '绑定玩家 jp'],
+        ['开始计算', '', unbound, '绑定玩家'],
+        ['开始计算', 'fast --server tw', player, '绑定玩家 tw'],
+        ['开始计算', 'full -i 1', unbound, '绑定玩家'],
+        ['添加卡牌', '2164', unbound, '绑定玩家'],
+        ['组队PT', '', { ...player, mainServer: 2 }, '绑定玩家'],
+    ]) {
+        const qq = qqSession()
+        await run(command, args, user, 1, qq)
+        assert.equal(qq.sent.length, 0)
+        assert.equal(qq.native.length, 1)
+        const card = qq.native[0]
+        assert.match(card.markdown.content, /^\*\*请先绑定玩家\*\*\n[\s\S]*验证码[\s\S]*个人签名[\s\S]*只发送数字玩家 ID/)
+        const buttons = card.keyboard.content.rows.flatMap(row => row.buttons)
+        assert.equal(buttons.length, 1)
+        assert.equal(buttons[0].render_data.label, '绑定玩家')
+        assert.equal(buttons[0].action.data, data)
+        assert.deepEqual(buttons[0].action.permission, { type: 0, specify_user_ids: ['user'] })
+    }
+    const qq = qqSession()
+    assert.match(await run('开始计算', '-i 99', player, 1, qq), /序号/)
+    assert.match(await run('组队计算', '--server jp -i 1', player, 1, qq), /序号/)
+    assert.equal(qq.native.length, 0)
+    assert.deepEqual(requests, [])
+})
+
+test('binding prompts respect remote data, server overrides and disabled buttons', async t => {
+    const { run, requests, state } = await setup(t, { RemoteDBSwitch: true, qqButtons: 'off' })
+    const qq = qqSession()
+    state.remote = { status: 'success', data: { mainServer: 3, userPlayerList: [] } }
+    const help = await run('开始计算', 'auto --server jp', player, 1, qq)
+    assert.match(help, /^请先绑定玩家\n[\s\S]*发送「绑定玩家 jp」[\s\S]*验证码/)
+    state.remote = { status: 'fail', data: 'unavailable' }
+    assert.match(await run('组队计算', '', player, 1, qq), /读取玩家绑定失败/)
+    assert.deepEqual(requests.map(r => r.path), ['/user/getUserData', '/user/getUserData'])
+    assert.equal(qq.native.length + qq.sent.length, 0)
+})
+
+test('QQ shows mode buttons only after 开始计算 and preserves per-request settings', async t => {
+    const { run, requests } = await setup(t)
+    const qq = qqSession()
+    for (const [cmd, args] of [['组队计算','287 -i 2'], ['导入配置',''], ['添加卡牌','2164 -s 3'],
+        ['选择歌曲','801 ex'], ['一键升级',''], ['开始计算','fast']]) {
+        const reply = await run(cmd, args, player, 1, qq)
+        assert.equal(reply[1].type, 'img')
+    }
+    assert.equal(qq.native.length + qq.sent.length, 0)
+    const count = requests.length
+    await run('开始计算', '', player, 1, qq)
+    await run('开始计算', '287 -i 2 --server jp', player, 1, qq)
+    assert.equal(requests.length, count)
+    assert.equal(qq.native.length, 2)
+    assert.deepEqual(qq.native[0].keyboard.content.rows[0].buttons.map(b => b.action.data),
+        ['开始计算 auto', '开始计算 fast', '开始计算 full'])
+    const buttons = qq.native[1].keyboard.content.rows[0].buttons
+    assert.deepEqual(buttons.map(b => b.render_data.label), ['自动模式', '快速模式', '完整模式'])
+    for (const [i, button] of buttons.entries()) {
+        assert.deepEqual(button.action.permission, { type: 0, specify_user_ids: ['user'] })
+        const [name, ...args] = button.action.data.split(' ')
+        await run(name, args.join(' '))
+        assert.equal(requests.at(-1).body.solverPreference, ['auto', 'fastApproximate', 'strictExact'][i])
+        assert.equal(requests.at(-1).body.playerId, 222)
+        assert.equal(requests.at(-1).body.mainServer, 0)
+        assert.equal(requests.at(-1).body.eventId, 287)
+    }
+})
+
+test('only an invalid or missing team event offers an editable activity ID, including structured errors', async t => {
+    const { run, state } = await setup(t)
+    const qq = qqSession()
+    const invalid = '活动 335 为 mission_live，请选择组曲、对邦或挑战活动'
+    for (const message of ['活动不存在', invalid, '配置已更新。未选择活动，请发送 组队计算+活动id',
+        '请先发送「组队计算 活动ID」选择活动。', '错误：活动序号335类型为mission_live，请使用 组队计算+活动序号 设置正确的活动']) {
+        state.reply = [{ type: 'string', string: message }]
+        const count = qq.native.length
+        await run('组队计算', '', player, 1, qq)
+        assert.equal(qq.native.length, count + 1)
+        const card = qq.native.at(-1)
+        assert.match(card.markdown.content, /组队计算 332/)
+        const [button] = card.keyboard.content.rows[0].buttons
+        assert.equal(button.render_data.label, '设置组队计算的活动ID')
+        assert.equal(button.action.data, '组队计算 332')
+        assert.equal(button.action.enter, false)
+    }
+    state.reply = [{ type: 'string', string: invalid }, picture[1]]
+    const count = qq.native.length
+    assert.equal((await run('组队计算', '', player, 1, qq))[1].type, 'img')
+    state.reply = [{ type: 'string', string: '当前卡牌过少，无法进行组队' }]
+    await run('开始计算', 'auto', player, 1, qq)
+    assert.equal(qq.native.length, count)
+    state.status = 400
+    state.reply = { message: '活动不存在' }
+    qq.isDirect = true
+    qq.bot.internal.sendPrivateMessage = qq.bot.internal.sendMessage
+    await run('开始计算', 'full --text -i 2', player, 1, qq)
+    const edit = qq.native.at(-1).keyboard.content.rows[0].buttons[0]
+    assert.equal(edit.action.data, '组队计算 332 -i 2')
+    assert.equal(edit.action.enter, false)
+    assert.equal(qq.sent.length, 0)
+})
+
+test('QQ composition pagination keeps an omitted event ID separate from its plan number', async t => {
+    const { run, requests, state } = await setup(t)
+    state.reply = [{ type: 'string', string: '方案（1/3）' }, picture[1]]
+    let payload
+    const qq = { platform: 'qq', userId: 'user', channelId: 'group', messageId: 'm',
+        send: async () => ['image'], bot: { checkPermission: () => false, internal: {sendMessage: async (_, data) => { payload = data }} } }
+    await run('查组队', '', {mainServer:0, userPlayerList:[]}, 1, qq)
+    const [name, ...args] = payload.keyboard.content.rows[0].buttons[0].action.data.split(' ')
+    await run(name, args.join(' '))
+    assert.equal(requests.at(-1).body.mainServer, 0)
+    assert.equal(requests.at(-1).body.id, 2)
+    assert.ok(!('eventId' in requests.at(-1).body))
 })
 
 test('remote binding failures never write a local fallback profile, requests share HTTP pool', async t => {
@@ -195,15 +357,15 @@ test('noSpace, help, opt-out and backend failures work independently of the orig
     assert.match(await run('组队帮助'), /选择歌曲/)
     assert.deepEqual(requests, [])
     const commands = []
-    for (const content of ['组队计算287','添加卡牌2164','组队PT329','组队控分425']) {
+    for (const content of ['组队计算287','添加卡牌2164','组队PT329','组队控分425','开始计算fast','开始计算full','开始计算auto']) {
         for (const fn of middleware) {
             await fn({ content, execute: s => commands.push(s) }, () => {})
             if (commands.length && commands.at(-1).replace(' ', '') === content) break
         }
     }
-    assert.deepEqual(commands, ['组队计算 287', '添加卡牌 2164', '组队PT 329', '组队控分 425'])
+    assert.deepEqual(commands, ['组队计算 287', '添加卡牌 2164', '组队PT 329', '组队控分 425', '开始计算 fast', '开始计算 full', '开始计算 auto'])
     state.status = 429
-    assert.match(await run('开始计算'), /正忙/)
+    assert.match(await run('开始计算', 'auto'), /正忙/)
     state.status = 400
     state.reply = { status: 'error', message: '活动缺少支援加成' }
     assert.match(await run('组队PT'), /支援加成/)
@@ -211,5 +373,6 @@ test('noSpace, help, opt-out and backend failures work independently of the orig
     assert.match(await run('导入配置'), /图文格式/)
     const disabled = await setup(t, { teamBuilderEnabled: false })
     assert.equal(disabled.app.$commander.resolve('组队计算'), undefined)
+    assert.equal(disabled.app.$commander.resolve('自动模式'), undefined)
     assert.ok(disabled.app.$commander.resolve('控分'))
 })

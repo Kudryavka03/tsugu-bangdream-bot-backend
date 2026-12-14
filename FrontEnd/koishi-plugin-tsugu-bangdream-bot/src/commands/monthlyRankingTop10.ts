@@ -1,11 +1,12 @@
-import { Server } from "../types/Server";
-import { getReplyFromBackend } from "../api/getReplyFromBackend";
-import { Config } from '../config';
+import type { Session } from 'koishi'
+import type { Config } from '../index'
+import type { Server } from '../types/Server'
+import { queryTier } from './tierQuery'
 
-export async function commandMonthlyRankingTop10(config: Config, mainServer: Server, monthlyRankingId?: number | string): Promise<Array<Buffer | string>> {
-    return await getReplyFromBackend(`${config.backendUrl}/monthlyRankingTop10`, {
-        mainServer,
-        monthlyRankingId,
-        compress: config.compress,
-    });
+export async function commandMonthlyRankingTop10(
+    config: Config, mainServer: Server, monthlyRankingId?: number | string, session?: Session,
+) {
+    return queryTier(config, session, 'monthlyRankingTop10', {
+        mainServer, tier: 10, monthlyRankingId, compress: config.compress,
+    })
 }

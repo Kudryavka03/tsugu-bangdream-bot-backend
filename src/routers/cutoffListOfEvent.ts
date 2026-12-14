@@ -1,8 +1,9 @@
 import { drawCutoffListOfRecentEvent } from '@/view/cutoffListOfRecentEvent';
-import { Server, getServerByServerId } from '@/types/Server';
-import { getDefaultCutoffEventId } from '@/types/Event';
-import { listToBase64 } from '@/routers/utils';
-import { isServer } from '@/types/Server';
+import { Server, getServerByServerId, isServer } from '@/types/Server';
+import { getDefaultCutoffEventId, getResolvedEventTimeWindow } from '@/types/Event';
+import { checkCutoffEventIfNeedFallbackToUpperServer } from '@/types/Cutoff';
+import { serverNameFullList, tierListOfServer } from '@/config';
+import { createCutoffReply, type SuggestTier } from '@/routers/cutoffReply';
 import express from 'express';
 import { body } from 'express-validator';
 import { middleware } from '@/routers/middleware';
@@ -25,8 +26,11 @@ router.post(
         const { mainServer, tier, eventId, compress } = req.body;
 
         try {
-            const result = await commandcCutoffListOfRecentEvent(getServerByServerId(mainServer), tier, compress, eventId);
-            res.send(listToBase64(result));
+            const reply = createCutoffReply(req, res);
+            const result = await commandcCutoffListOfRecentEvent(
+                getServerByServerId(mainServer), tier, compress, eventId, reply.actions ? reply.suggest : undefined,
+            );
+            reply.send(result);
         } catch (e) {
             console.log(e);
             res.status(500).send({ status: 'failed', data: '内部错误' });
@@ -34,11 +38,23 @@ router.post(
     }
 );
 
-export async function commandcCutoffListOfRecentEvent(mainServer: Server, tier: number, compress: boolean, eventId?: number): Promise<Array<Buffer | string>> {
+export async function commandcCutoffListOfRecentEvent(
+    mainServer: Server, tier: number, compress: boolean, eventId?: number, suggest?: SuggestTier,
+): Promise<Array<Buffer | string>> {
 
     if (!eventId) {
         eventId = getDefaultCutoffEventId(mainServer)
         if (!eventId) return ['错误：没有可查询的活动']
+    }
+    if (suggest) {
+        eventId = Number(eventId);
+        tier = Number(tier);
+        const server = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer);
+        // History uses ordinary cutoff tiers only. T10 has a separate detail view.
+        const tiers = tierListOfServer[Server[server]];
+        if (!tiers.includes(tier) && getResolvedEventTimeWindow(eventId, server)) {
+            return suggest(tier, tiers, `${serverNameFullList[server]}历史活动`);
+        }
     }
     return drawCutoffListOfRecentEvent(eventId, tier, mainServer, compress)
 

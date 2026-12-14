@@ -1,22 +1,41 @@
 import express from 'express';
-import { body, validationResult } from 'express-validator';
+import { body } from 'express-validator';
 import { drawCardDetail } from '@/view/cardDetail';
 import { drawCardList } from '@/view/cardList';
 import { isInteger, listToBase64 } from '@/routers/utils';
-import { isServer, isServerList } from '@/types/Server';
+import { isServer, isServerList, Server } from '@/types/Server';
 import { fuzzySearch, FuzzySearchResult, isFuzzySearchResult } from '@/fuzzySearch';
-import { getServerByServerId, Server } from '@/types/Server';
 import { middleware } from '@/routers/middleware';
 import { Request, Response } from 'express';
 import { runForegroundQuery } from '@/view/queryListPriority';
-import mainAPI from '@/types/_Main';
-import { getCurrentEvent } from '@/types/Event';
+import { Event, getCurrentEvent } from '@/types/Event';
 import { getEventGachaAndCardList } from '@/view/eventDetail';
 import { globalDefaultServer, serverNameFullList } from '@/config';
 import { getCharacterIdsByBirthday } from '@/types/Character';
 import { parseCharacterBirthday } from './characterSearchInput';
 
 const router = express.Router();
+
+router.post(
+    '/event',
+    [
+        body('displayedServerList').isArray().bail().custom(isServerList),
+        body('mainServer').optional().custom(isServer),
+        body('eventId').isInt({ min: 1 }).bail().toInt().custom(Number.isSafeInteger),
+        body('useEasyBG').isBoolean().toBoolean(),
+        body('compress').optional().isBoolean().toBoolean(),
+    ],
+    middleware,
+    async (req, res, next) => {
+        const { displayedServerList, mainServer, eventId, useEasyBG, compress } = req.body;
+        try {
+            const result = await commandEventCards(displayedServerList, useEasyBG, compress, mainServer, true, eventId);
+            res.send(listToBase64(result));
+        } catch (error) {
+            next(error);
+        }
+    },
+);
 
 router.post(
     '/',
@@ -93,21 +112,40 @@ export async function commandCard(displayedServerList: Server[], input: string |
 }
 
 export async function commandCurrentEventCards(displayedServerList: Server[], useEasyBG: boolean, compress?: boolean, mainServer?: Server, after_training: boolean = true): Promise<Array<Buffer | string>> {
-    const server = mainServer ?? displayedServerList[0] ?? globalDefaultServer[0];
-    const event = getCurrentEvent(server);
+    return commandEventCards(displayedServerList, useEasyBG, compress, mainServer, after_training);
+}
+
+async function commandEventCards(
+    displayedServerList: Server[], useEasyBG: boolean, compress?: boolean,
+    mainServer?: Server, afterTraining = true, eventId?: number,
+): Promise<Array<Buffer | string>> {
+    const requested = mainServer ?? displayedServerList[0] ?? globalDefaultServer[0];
+    const event = eventId === undefined ? getCurrentEvent(requested) : new Event(eventId);
     if (!event) {
-        return [`错误: ${serverNameFullList[server]}没有已开始的活动`];
+        return [`错误: ${serverNameFullList[requested]}没有已开始的活动`];
     }
-    await event.initFull();
-    const { gachaCardList } = await getEventGachaAndCardList(event, server);
+    if (!event.isExist) return ['错误: 活动不存在'];
+    let server = requested;
+    // events/all.6 已包含各服排期和奖励卡牌，按编号查询时无需再下载单期详情。
+    if (eventId === undefined || !Array.isArray(event.rewardCards)) await event.initFull();
+    if (eventId !== undefined) {
+        const hasSchedule = (id: Server) => event.startAt[id] > 0 && event.endAt[id] >= event.startAt[id];
+        if (!hasSchedule(requested)) {
+            if (!hasSchedule(Server.jp)) return [`错误: 活动 ${eventId} 暂无可用排期`];
+            server = Server.jp;
+        }
+    }
+    const { gachaCardList } = await getEventGachaAndCardList(event, server, eventId !== undefined);
     const cardIds = [...new Set([...gachaCardList.map(card => card.cardId), ...(event.rewardCards ?? [])])];
     if (cardIds.length === 0) {
-        return [`${serverNameFullList[server]}当前活动没有卡池卡牌或奖励卡牌`];
+        const label = eventId === undefined ? '当前活动' : `活动 ${eventId}`;
+        return [`${serverNameFullList[server]}${label}没有卡池卡牌或奖励卡牌`];
     }
 
     const servers = [...new Set([server, ...displayedServerList])];
     // 精确匹配活动卡牌，沿用单结果详情、多结果列表的输出方式。
-    return await commandCard(servers, { cardId: cardIds, _all: [] }, useEasyBG, compress, after_training, server);
+    const result = await commandCard(servers, { cardId: cardIds, _all: [] }, useEasyBG, compress, afterTraining, server);
+    return server === requested ? result : [`${serverNameFullList[requested]}暂无活动 ${eventId} 的排期，以下为日服卡牌。\n`, ...result];
 }
 
 

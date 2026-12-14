@@ -1,10 +1,12 @@
-// @ts-nocheck
-import * as getReplyFromBackend_1 from "../api/getReplyFromBackend";
-export async function commandCutoffListOfRecentEvent(config, mainServer, tier, eventId) {
-    return await (0, getReplyFromBackend_1.getReplyFromBackend)(`${config.backendUrl}/cutoffListOfRecentEvent`, {
-        mainServer,
-        tier,
-        eventId,
-        compress: config.compress
-    });
+import type { Session } from 'koishi'
+import type { Config } from '../index'
+import type { Server } from '../types/Server'
+import { queryTier } from './tierQuery'
+
+export async function commandCutoffListOfRecentEvent(
+    config: Config, mainServer: Server, tier: number, eventId?: number, session?: Session,
+) {
+    return queryTier(config, session, 'cutoffListOfRecentEvent', {
+        mainServer, tier, eventId, compress: config.compress,
+    })
 }

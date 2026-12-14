@@ -2,7 +2,7 @@ import express from 'express';
 import { body } from 'express-validator';
 import { Request, Response } from 'express';
 import { middleware } from '@/routers/middleware';
-import { listToBase64 } from '@/routers/utils';
+import { createCutoffReply, type SetRankingHint } from '@/routers/cutoffReply';
 import { isServer, Server, getServerByServerId } from '@/types/Server';
 import { commandCutoffSong } from '@/routers/cutoffSong';
 
@@ -20,13 +20,15 @@ router.post(
     async (req: Request, res: Response) => {
         const { mainServer, eventId, songId, compress } = req.body;
         try {
+            const reply = createCutoffReply(req, res);
             const result = await commandSongTop10(
                 getServerByServerId(mainServer),
                 eventId == undefined ? undefined : Number(eventId),
                 songId == undefined ? undefined : Number(songId),
                 compress,
+                reply.setHint,
             );
-            res.send(listToBase64(result));
+            reply.send(result);
         }
         catch (e) {
             console.log(e);
@@ -40,8 +42,9 @@ export async function commandSongTop10(
     eventId?: number,
     songId?: number,
     compress: boolean = false,
+    setHint?: SetRankingHint,
 ): Promise<Array<Buffer | string>> {
-    return await commandCutoffSong(mainServer, 10, compress, eventId, songId);
+    return await commandCutoffSong(mainServer, 10, compress, eventId, songId, undefined, setHint);
 }
 
 export { router as songTop10Router };

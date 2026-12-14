@@ -3,6 +3,7 @@ import type { Config } from '../index';
 import { getReplyFromBackend } from '../api/getReplyFromBackend';
 import { Server } from '../types/Server';
 import { paresMessageList } from '../utils';
+import { getUser, unboundPlayerReply } from './user';
 
 const groupOnly = '结榜图指令仅限群聊使用。';
 const eventOption = '--event <eventId:posint> 指定国服活动 ID';
@@ -118,9 +119,14 @@ export function registerEventSettlementCommands(
             }
 
             if (playerId === undefined) {
-                const user = await observeUserTsugu(session).catch(() => undefined);
-                const primaryPlayer = user?.userPlayerList?.[user.userPlayerIndex ?? 0];
-                if (!primaryPlayer) return '请先绑定国服玩家，再设置「玩家默认ID」，或直接填写玩家 ID。';
+                const user: User['tsugu'] = await (config.RemoteDBSwitch ? getUser(session, config) : observeUserTsugu(session))
+                    .catch(() => undefined);
+                if (!Array.isArray(user?.userPlayerList)) return '读取玩家绑定失败，请稍后重试或直接填写玩家 ID。';
+                if (!user.userPlayerList.some(player => Number(player.server) === Server.cn)) {
+                    return unboundPlayerReply(config, session, '尚未绑定国服玩家。绑定后请设置「玩家默认ID」，也可直接填写国服玩家 ID。', Server.cn);
+                }
+                const primaryPlayer = user.userPlayerList[user.userPlayerIndex ?? 0];
+                if (!primaryPlayer) return '请先设置「玩家默认ID」或直接填写国服玩家 ID。';
                 if (Number(primaryPlayer.server) !== Server.cn) return '当前默认玩家 ID 不在国服，请切换「玩家默认ID」或填写国服玩家 ID。';
                 playerId = String(primaryPlayer.playerId);
             }

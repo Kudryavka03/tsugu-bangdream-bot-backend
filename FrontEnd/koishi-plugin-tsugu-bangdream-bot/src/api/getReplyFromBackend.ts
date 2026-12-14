@@ -4,6 +4,7 @@ import type { AxiosRequestConfig } from "axios";
 import * as koishi_1 from "koishi";
 import { unpack } from 'msgpackr'
 import { requestWithTiming } from './requestWithTiming';
+import { readReplyPanel } from './replyPanel';
 export const getReplyFromBackendLogger = new koishi_1.Logger('tsugu-getReplyFromBackend');
 export function base64ToList(basd64List): Array<string | Buffer> {
     const result = [];
@@ -77,11 +78,22 @@ export async function getReplyFromBackendOld(url, data) {
     const result = await sendPostRequest(url, data);
     return base64ToList(result);
 }
+export type RankingHint =
+  | { kind: 'song-event'; eventId: number; matchedEventId?: number }
+  | { kind: 'song-choices'; eventId: number; songs: { id: number; title: string }[] }
+  | { kind: 'medley'; eventId: number }
+  | { kind: 'monthly-empty' }
+export interface BackendReplyMetadata {
+  panel?: boolean
+  validTiers?: number[]
+  rankingHint?: RankingHint
+}
 export async function getTypedReplyFromBackend(
   url: string,
   data: unknown,
   headers?: AxiosRequestConfig['headers'],
-): Promise<BackendMessage[]> {
+  metadata?: BackendReplyMetadata,
+): Promise<BackendMessage[] | null> {
   const response = await requestWithTiming('POST', url, (client) => client.post<ArrayBuffer>(url, data, {
     headers,
     responseType: 'arraybuffer',
@@ -92,7 +104,17 @@ export async function getTypedReplyFromBackend(
     return [`错误: 后端返回状态码 ${response.status}`]
   }
 
-  const packet = unpack(Buffer.from(response.data)) as BackendReplyItem[]
+  const bytes = Buffer.from(response.data)
+  const contentType = response.headers?.['content-type']?.split(';')[0].trim().toLowerCase()
+  if (contentType === 'application/json') {
+    if (metadata) metadata.panel = true
+    return readReplyPanel(bytes)
+  }
+  const packet = unpack(bytes) as BackendReplyItem[]
+  if (metadata && packet.length === 1 && packet[0].type === 'text') {
+    if (Array.isArray(packet[0].validTiers)) metadata.validTiers = packet[0].validTiers
+    if (packet[0].rankingHint) metadata.rankingHint = packet[0].rankingHint
+  }
 
   return packet.map(item => {
     if (item.type === 'text') {
@@ -120,8 +142,10 @@ export async function getReplyFromBackend(
   url: string,
   data: unknown,
   headers?: AxiosRequestConfig['headers'],
+  metadata?: BackendReplyMetadata,
 ): Promise<Array<string | Buffer>> {
-  const list = await getTypedReplyFromBackend(url, data, headers)
+  const list = await getTypedReplyFromBackend(url, data, headers, metadata)
+  if (list === null) return []
   return list.map(item => typeof item === 'string' || Buffer.isBuffer(item) ? item : item.data)
 }
 export type BackendMessage =
@@ -133,6 +157,8 @@ type BackendReplyItem =
   | {
       type: 'text'
       text: string
+      validTiers?: number[]
+      rankingHint?: RankingHint
     }
   | {
       type: 'image'

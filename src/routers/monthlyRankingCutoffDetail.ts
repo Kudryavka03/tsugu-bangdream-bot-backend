@@ -2,10 +2,13 @@ import express, { Request, Response } from 'express';
 import { body } from 'express-validator';
 import { serverNameFullList } from '@/config';
 import { middleware } from '@/routers/middleware';
-import { listToBase64 } from '@/routers/utils';
+import { createCutoffReply, type SuggestTier } from '@/routers/cutoffReply';
 import {
     isMonthlyRankingIdInput,
+    isMonthlyRankingEventId,
     isMonthlyRankingServer,
+    isMonthlyRankingTier,
+    MONTHLY_TIER_LIST,
     resolveMonthlyRankingIdInput,
 } from '@/types/monthlyRankingPeriod';
 import { getPresentMonthlyRanking } from '@/types/MonthlyRanking';
@@ -27,8 +30,9 @@ router.post(
     async (req: Request, res: Response) => {
         const { mainServer, tier, monthlyRankingId, compress } = req.body;
         try {
-            const result = await commandMonthlyRankingCutoffDetail(getServerByServerId(mainServer), tier, compress, monthlyRankingId);
-            res.send(listToBase64(result));
+            const reply = createCutoffReply(req, res);
+            const result = await commandMonthlyRankingCutoffDetail(getServerByServerId(mainServer), tier, compress, monthlyRankingId, reply.suggest);
+            reply.sendMonthly(result);
         } catch (e) {
             console.log(e);
             res.status(500).send({ status: 'failed', data: '内部错误' });
@@ -41,11 +45,12 @@ export async function commandMonthlyRankingCutoffDetail(
     tier: number,
     compress: boolean,
     monthlyRankingId?: number | string,
+    suggest?: SuggestTier,
 ): Promise<Array<Buffer | string>> {
     if (!isMonthlyRankingServer(mainServer)) {
         return [`错误: ${serverNameFullList[mainServer]} 暂不支持月榜档线查询`];
     }
-    if (!tier) {
+    if (!tier && !suggest) {
         return ['请输入排名'];
     }
     const resolved = resolveMonthlyRankingIdInput(monthlyRankingId, mainServer);
@@ -60,6 +65,10 @@ export async function commandMonthlyRankingCutoffDetail(
             return [`错误: ${serverNameFullList[mainServer]} 当前没有可用月榜`];
         }
         resolvedId = presentMonthlyRanking.monthlyRankingId;
+    }
+    if (suggest && !isMonthlyRankingTier(Number(tier))) {
+        if (!isMonthlyRankingEventId(resolvedId)) return [`错误: ${serverNameFullList[mainServer]} 月榜不存在`];
+        return suggest(Number(tier), MONTHLY_TIER_LIST, `${serverNameFullList[mainServer]}月榜`);
     }
     if (Number(tier) === 10) {
         return await drawMonthlyRankingTop10(resolvedId, mainServer, compress ?? false, !isExplicit);

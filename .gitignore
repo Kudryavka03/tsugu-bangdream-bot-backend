@@ -70,3 +70,11 @@ tests/legacy-tsugu.test.js
 !/tests/team-profile.test.js
 !/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/teamBuilder.test.js
 !/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/teamResults.test.js
+!/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/qqActions.test.js
+!/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/qqCards.test.js
+!/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/qqStamp.test.js
+!/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/qqTiers.test.js
+!/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/replyPanel.test.js
+!/tests/tier-suggestion.test.js
+!/tests/history-tiers.test.js
+!/tests/search-event-cards.test.js

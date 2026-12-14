@@ -72,10 +72,10 @@ export function cardGrowth(options: GrowthOptions) {
 
 export function solverPreference(value = 'auto') {
     switch (value.toLowerCase()) {
-        case 'auto': case '自动': return 'auto'
-        case 'exact': case 'strictexact': case '精确': return 'strictExact'
-        case 'fast': case 'fastapproximate': case '快速': return 'fastApproximate'
-        default: throw new TeamError('求解方式请填 auto、exact 或 fast。')
+        case 'auto': case '自动': case '自动模式': return 'auto'
+        case 'full': case 'exact': case 'strictexact': case '精确': case '完整': case '完整模式': return 'strictExact'
+        case 'fast': case 'fastapproximate': case '快速': case '快速模式': return 'fastApproximate'
+        default: throw new TeamError('求解方式请填 auto、fast 或 full，例如「开始计算 fast」。')
     }
 }
 

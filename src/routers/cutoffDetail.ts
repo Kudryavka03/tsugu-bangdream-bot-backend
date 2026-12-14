@@ -1,8 +1,9 @@
 import { drawCutoffDetail, drawCutoffDetailWithCompare } from '@/view/cutoffDetail';
-import { Server, getServerByServerId } from '@/types/Server';
-import { getDefaultCutoffEventId } from '@/types/Event';
-import { listToBase64 } from '@/routers/utils';
-import { isServer } from '@/types/Server';
+import { Server, getServerByServerId, isServer } from '@/types/Server';
+import { Event, getDefaultCutoffEventId } from '@/types/Event';
+import { checkCutoffEventIfNeedFallbackToUpperServer } from '@/types/Cutoff';
+import { serverNameFullList, tierListOfServer } from '@/config';
+import { createCutoffReply, type SuggestTier } from '@/routers/cutoffReply';
 import { body } from 'express-validator';
 import express from 'express';
 import { drawCutoffEventTop, type CutoffEventTopOptions } from '@/view/cutoffEventTop';
@@ -28,11 +29,12 @@ router.post(
         const { mainServer, tier, eventId, compress, compare, memorial, latestPlayerData } = req.body;
 
         try {
+            const reply = createCutoffReply(req, res);
             const result = await commandCutoffDetail(getServerByServerId(mainServer), tier, compress, eventId, compare, {
                 memorial,
                 latestPlayerData,
-            });
-            res.send(listToBase64(result));
+            }, reply.suggest);
+            reply.send(result);
         } catch (e) {
             console.log(e);
             res.status(500).send({ status: 'failed', data: '内部错误' });
@@ -47,8 +49,9 @@ export async function commandCutoffDetail(
     eventId?: number,
     compare?: string,
     options: CutoffEventTopOptions = {},
+    suggest?: SuggestTier,
 ): Promise<Array<Buffer | string>> {
-    if (!tier) {
+    if (!tier && !suggest) {
         return ['请输入排名']
     }
     if (Number(tier) !== 10 && (options.memorial || options.latestPlayerData)) {
@@ -67,6 +70,16 @@ export async function commandCutoffDetail(
     }
     if (tier == 10) {
         return drawCutoffEventTop(Number(eventId), mainServer, compress, options);
+    }
+    if (suggest) {
+        // Comparisons use the requested server and cannot use the separate T10 view.
+        tier = Number(tier);
+        const server = compare ? mainServer : checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer);
+        const tiers = tierListOfServer[Server[server]];
+        if (!tiers.includes(tier)) {
+            if (!new Event(eventId).isExist) return ['错误: 活动不存在'];
+            return suggest(tier, compare ? tiers : [10, ...tiers], `${serverNameFullList[server]}活动`);
+        }
     }
     if (compare){
         return await drawCutoffDetailWithCompare(eventId, tier, mainServer, compress,compare)

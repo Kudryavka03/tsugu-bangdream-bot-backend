@@ -2,10 +2,13 @@ import express, { Request, Response } from 'express';
 import { body } from 'express-validator';
 import { serverNameFullList } from '@/config';
 import { middleware } from '@/routers/middleware';
-import { listToBase64 } from '@/routers/utils';
+import { createCutoffReply, type SuggestTier } from '@/routers/cutoffReply';
 import {
+    getMonthlyRankingTimeRange,
     isMonthlyRankingIdInput,
     isMonthlyRankingServer,
+    isMonthlyRankingTier,
+    MONTHLY_TIER_LIST,
     resolveMonthlyRankingIdInput,
 } from '@/types/monthlyRankingPeriod';
 import { getPresentMonthlyRanking } from '@/types/MonthlyRanking';
@@ -26,8 +29,11 @@ router.post(
     async (req: Request, res: Response) => {
         const { mainServer, tier, monthlyRankingId, compress } = req.body;
         try {
-            const result = await commandMonthlyRankingCutoffListOfRecentEvent(getServerByServerId(mainServer), tier, compress, monthlyRankingId);
-            res.send(listToBase64(result));
+            const reply = createCutoffReply(req, res);
+            const result = await commandMonthlyRankingCutoffListOfRecentEvent(
+                getServerByServerId(mainServer), tier, compress, monthlyRankingId, reply.actions ? reply.suggest : undefined,
+            );
+            reply.sendMonthly(result);
         } catch (e) {
             console.log(e);
             res.status(500).send({ status: 'failed', data: '内部错误' });
@@ -40,6 +46,7 @@ export async function commandMonthlyRankingCutoffListOfRecentEvent(
     tier: number,
     compress: boolean,
     monthlyRankingId?: number | string,
+    suggest?: SuggestTier,
 ): Promise<Array<Buffer | string>> {
     if (!isMonthlyRankingServer(mainServer)) {
         return [`错误: ${serverNameFullList[mainServer]} 暂不支持月榜档线查询`];
@@ -55,6 +62,9 @@ export async function commandMonthlyRankingCutoffListOfRecentEvent(
             return [`错误: ${serverNameFullList[mainServer]} 当前没有可用月榜`];
         }
         resolvedId = presentMonthlyRanking.monthlyRankingId;
+    }
+    if (suggest && !isMonthlyRankingTier(Number(tier)) && getMonthlyRankingTimeRange(mainServer, resolvedId)) {
+        return suggest(Number(tier), MONTHLY_TIER_LIST, `${serverNameFullList[mainServer]}历史月榜`);
     }
     return drawMonthlyRankingCutoffListOfRecentEvent(resolvedId, Number(tier), mainServer, compress);
 }

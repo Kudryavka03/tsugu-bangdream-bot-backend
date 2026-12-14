@@ -9,6 +9,7 @@ export async function commandEventVoice(config, session, text = '', mainServer, 
         text: text ?? '',
         compress: config.compress,
     });
+    if (list === null) return;
     if (!Array.isArray(list) || list.length === 0) {
         await session.send('该活动没有可播放的奖励表情或语音');
         return;

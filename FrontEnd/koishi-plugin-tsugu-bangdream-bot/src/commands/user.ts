@@ -7,6 +7,7 @@ import * as utils_1 from "./utils";
 import * as utils_2 from "../utils";
 import * as remoteDB_1 from "../api/remoteDB";
 import * as userDB_1 from "../database/userDB";
+import { qqButtonsEnabled, replyWithActions } from '../qqCards';
 export async function getUser(session, config) {
     let user;
     // 如果开启了远程数据库，则从远程数据库获取用户数据
@@ -46,7 +47,12 @@ export async function commandBindPlayer(config, session, server) {
         // 生成从10000到99999的随机数，且不包含64和89
         tempID = (0, utils_1.generateVerifyCode)();
     }
-    await session.send(`正在绑定来自 ${config_1.serverNameFullList[server]} 账号，请将你的\n评论(个性签名)\n或者\n你的当前使用的卡组的卡组名(乐队编队名称)\n改为以下数字后，直接发送你的玩家id\n${tempID}`);
+    await session.send([
+        `正在绑定${config_1.serverNameFullList[server]}玩家，本次验证码为`,
+        String(tempID),
+        '请在游戏里把个人签名（评论）或当前使用的乐队编队名称改成上面的验证码并保存。',
+        '然后回到本次对话，只发送你的数字玩家 ID。',
+    ].join('\n'));
     // 等待下一步录入
     const input = await session.prompt(config_1.bindingPlayerPromptWaitingTime);
     // 处理input，检测是否为数字
@@ -164,6 +170,26 @@ export async function commandUnbindPlayer(config, session, server, index) {
         }
     }
 }
+export function unboundPlayerReply(config, session, message: string, server?: Server_1.Server, scope: 'team' | 'query' = 'query') {
+    const title = '请先绑定玩家';
+    const command = server === undefined ? '绑定玩家' : `绑定玩家 ${Server_1.Server[server]}`;
+    const target = server === undefined ? '当前主服务器' : config_1.serverNameFullList[server];
+    const steps = [
+        '② 在游戏里，把个人签名或当前使用的乐队编队名称改成验证码并保存。',
+        '③ 回到本次对话，只发送数字玩家 ID，等待验证结果。',
+    ];
+    const guide = (first) => [message.trim(), '', first, ...steps].join('\n');
+    const fallback = title + '\n' + guide(`① 发送「${session.stripped?.prefix || ''}${command}」获取${target}的验证码，指令后不用加玩家 ID。`);
+    if (!qqButtonsEnabled(session, config, scope)) return fallback;
+    return replyWithActions(session, config, [], {
+        title,
+        description: guide(`① 点击下方「绑定玩家」发送指令，获取${target}的验证码。此时不用填玩家 ID。`),
+        rows: [[{ label: '绑定玩家', command }]],
+        personal: true,
+        fallback,
+    }, scope);
+}
+
 // 玩家状态
 export async function commandPlayerInfo(config, session, index) {
     let user;
@@ -173,23 +199,29 @@ export async function commandPlayerInfo(config, session, index) {
     catch (error) {
         return error.message;
     }
+    // A shortcut such as 日服玩家状态 supplies a server name in place of the index.
+    let server;
+    if (typeof index === 'string' && !/^\d+$/.test(index)) {
+        server = Server_1.getServerByName(index.toLowerCase());
+        if (!Server_1.isServer(server)) return '错误: 服务器名未能匹配任何服务器';
+        index = undefined;
+    }
     let playerInList;
     if (user.userPlayerList.length == 0) {
-        return '未绑定任何玩家';
+        return unboundPlayerReply(config, session, '未绑定任何玩家', server);
     }
     if (index != undefined) {
-        if (index > user.userPlayerList.length || index < 1) {
+        if (!Number.isSafeInteger(Number(index)) || index > user.userPlayerList.length || index < 1) {
             return '错误: 无效的绑定信息ID';
         }
         playerInList = user.userPlayerList[index - 1];
     }
     else {
-        try {
-            playerInList = (0, userDB_1.getUserPlayerByUser)(user, user.mainServer);
+        const target = server ?? user.mainServer;
+        if (!user.userPlayerList.some(player => player.server == target)) {
+            return unboundPlayerReply(config, session, `尚未绑定${config_1.serverNameFullList[target]}玩家`, server);
         }
-        catch (e) {
-            return e.message;
-        }
+        playerInList = (0, userDB_1.getUserPlayerByUser)(user, target);
     }
     const result = (0, utils_2.paresMessageList)(await (0, searchPlayer_1.commandSearchPlayer)(config, playerInList.playerId, playerInList.server));
     return result;
@@ -218,6 +250,7 @@ export async function commandPlayerList(config, session) {
     result += `当前主服务器: ${config_1.serverNameFullList[user.mainServer]}\n`;
     result += `默认显示服务器顺序: ${user.displayedServerList.map(s => config_1.serverNameFullList[s]).join(", ")}\n`;
     result += `默认镜像谱面: ${user.defaultMirrorChart ? '开启' : '关闭'}\n`;
+    if (!user.userPlayerList.length) return unboundPlayerReply(config, session, result);
     return result;
 }
 // 切换玩家绑定信息ID
@@ -229,6 +262,7 @@ export async function commandSwitchPlayerIndex(config, session, index) {
     catch (error) {
         return error.message;
     }
+    if (!user.userPlayerList.length) return unboundPlayerReply(config, session, '未绑定任何玩家');
     if (index < 1 || index > user.userPlayerList.length) {
         return '错误: 无效的绑定信息ID';
     }

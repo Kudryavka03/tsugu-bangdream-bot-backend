@@ -88,7 +88,8 @@ export async function uploadFileToSession(
     }
 }
 
-export async function sendSongAudioReply(session: any, list: BackendMessage[]) {
+export async function sendSongAudioReply(session: any, list: BackendMessage[] | null) {
+    if (list === null) return;
     if (!Array.isArray(list) || list.length === 0) {
         await session.send('错误: 未获取到歌曲内容');
         return;

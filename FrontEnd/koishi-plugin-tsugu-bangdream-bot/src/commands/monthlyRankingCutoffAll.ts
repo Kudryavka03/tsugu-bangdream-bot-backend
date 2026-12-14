@@ -1,13 +1,12 @@
+import type { Session } from 'koishi'
+import type { Config } from '../index'
+import type { Server } from '../types/Server'
+import { queryTier } from './tierQuery'
 
-import { Server, getServerByName } from "../types/Server"
-import { getReplyFromBackend } from "../api/getReplyFromBackend"
-
-import { Config } from '../config';
-
-export async function commandMonthlyRankingCutoffAll(config: Config, mainServer: Server, monthlyRankingId?: number | string): Promise<Array<Buffer | string>> {
-    return await getReplyFromBackend(`${config.backendUrl}/monthlyRankingCutoffAll`, {
-        mainServer,
-        monthlyRankingId,
-        compress: config.compress
+export async function commandMonthlyRankingCutoffAll(
+    config: Config, mainServer: Server, monthlyRankingId?: number | string, session?: Session,
+) {
+    return queryTier(config, session, 'monthlyRankingCutoffAll', {
+        mainServer, tier: 'all', monthlyRankingId, compress: config.compress,
     })
 }

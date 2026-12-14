@@ -9,3 +9,9 @@ export async function commandCard(config, displayedServerList, text = '', mainSe
         compress: config.compress
     });
 }
+
+export async function commandEventCards(config, displayedServerList, eventId, mainServer) {
+    return getReplyFromBackend_1.getReplyFromBackend(`${config.backendUrl}/searchCard/event`, {
+        displayedServerList, mainServer, eventId, useEasyBG: config.useEasyBG, compress: config.compress,
+    });
+}

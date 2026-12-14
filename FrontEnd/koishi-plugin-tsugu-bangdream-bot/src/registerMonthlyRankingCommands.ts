@@ -6,7 +6,9 @@ import * as monthlyRankingCutoffDetail_1 from "./commands/monthlyRankingCutoffDe
 import * as monthlyRankingCutoffAll_1 from "./commands/monthlyRankingCutoffAll";
 import * as monthlyRankingCutoffListOfRecent_1 from "./commands/monthlyRankingCutoffListOfRecent";
 import * as monthlyRankingTop10_1 from "./commands/monthlyRankingTop10";
-import { parseMonthlyRankingTargetArgs } from "./commands/monthlyRankingPeriod";
+import { parseMonthlyRankingMonthToken, parseMonthlyRankingTargetArgs } from "./commands/monthlyRankingPeriod";
+import { Server } from './types/Server';
+import { qqButtonsEnabled, replyWithActions } from './qqCards';
 // 依赖 Bestdori 月榜 top API，暂不可用
 // import * as monthlyRankingTopRateDetail_1 from "./commands/monthlyRankingTopRateDetail";
 // import * as monthlyRankingTopRateRanking_1 from "./commands/monthlyRankingTopRateRanking";
@@ -265,25 +267,42 @@ export function registerMonthlyRankingCommands(
         });
     */
 
-    registerCommand("mycx <tier:integer> [monthlyRankingId:string] [serverName:string]", "查询指定档位的月榜预测线", cmdConfig)
+    registerCommand("mycx [tier:string] [monthlyRankingId:string] [serverName:string]", "查询指定档位的月榜预测线", cmdConfig)
         .usage(`查询指定档位的月榜预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有月榜ID或月份的话, 活动为当前月榜\n支持传入月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
         .example('mycx 1000 :返回默认服务器当前月榜1000档位的档线与预测线')
         .example('mycx 100 2026.9 jp :返回日服2026年9月月榜100档位的档线与预测线')
         .example('mycx 10 2026.9 :返回默认服务器2026年9月月榜T10')
-        .action(async ({ session }, tier, monthlyRankingId, serverName) => {
-            if (tier == undefined) {
-                return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help mycx`;
+        .action(async ({ session }, tierText, monthlyRankingId, serverName) => {
+            const isAll = tierText?.toLowerCase() === 'all';
+            const tier = Number(tierText?.replace(/^t/i, ''));
+            const missingTier = !isAll && !/^t?-?\d+$/i.test(tierText);
+            if (missingTier && !qqButtonsEnabled(session, config)) return '请指定月榜档位，例如「mycx 1000」或「mycxall」。';
+            if (missingTier && (serverName != null || (tierText && parseMonthlyRankingMonthToken(tierText).kind === 'not_month' && monthlyRankingId != null))) {
+                return '请填写档位和可选的月份、服务器，例如「mycx 1000 2026.9 cn」。';
             }
+            if (!missingTier && !isAll && !Number.isSafeInteger(tier)) return '请输入有效的月榜档位。';
             const tsuguUserData = await observeUserTsugu(session);
-            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
+            const parsed = missingTier
+                ? await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, tierText, monthlyRankingId)
+                : await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
             if (!parsed.ok) {
                 return parsed.error;
             }
+            if (missingTier) {
+                const target = [parsed.monthlyRankingId, Server[parsed.mainServer]].filter(v => v != null).join(' ');
+                return replyWithActions(session, config, [], {
+                    title: '月榜查询', description: '请选择要查看的档位，也可以发送「mycx 1000」查询指定档位。',
+                    rows: [[{ label: '全部档位', command: `mycxall ${target}` }, { label: '月榜前十', command: `mycx 10 ${target}` }]],
+                });
+            }
+            if (isAll) {
+                return utils_1.paresMessageList(await monthlyRankingCutoffAll_1.commandMonthlyRankingCutoffAll(config, parsed.mainServer, parsed.monthlyRankingId, session));
+            }
             if (Number(tier) === 10) {
-                const list = await monthlyRankingTop10_1.commandMonthlyRankingTop10(config, parsed.mainServer, parsed.monthlyRankingId);
+                const list = await monthlyRankingTop10_1.commandMonthlyRankingTop10(config, parsed.mainServer, parsed.monthlyRankingId, session);
                 return utils_1.paresMessageList(list);
             }
-            const list = await monthlyRankingCutoffDetail_1.commandMonthlyRankingCutoffDetail(config, parsed.mainServer, tier, parsed.monthlyRankingId);
+            const list = await monthlyRankingCutoffDetail_1.commandMonthlyRankingCutoffDetail(config, parsed.mainServer, tier, parsed.monthlyRankingId, session);
             return utils_1.paresMessageList(list);
         });
 
@@ -301,7 +320,7 @@ export function registerMonthlyRankingCommands(
             if (!parsed.ok) {
                 return parsed.error;
             }
-            const list = await monthlyRankingTop10_1.commandMonthlyRankingTop10(config, parsed.mainServer, parsed.monthlyRankingId);
+            const list = await monthlyRankingTop10_1.commandMonthlyRankingTop10(config, parsed.mainServer, parsed.monthlyRankingId, session);
             return utils_1.paresMessageList(list);
         });
 
@@ -315,7 +334,7 @@ export function registerMonthlyRankingCommands(
             if (!parsed.ok) {
                 return parsed.error;
             }
-            const list = await monthlyRankingCutoffAll_1.commandMonthlyRankingCutoffAll(config, parsed.mainServer, parsed.monthlyRankingId);
+            const list = await monthlyRankingCutoffAll_1.commandMonthlyRankingCutoffAll(config, parsed.mainServer, parsed.monthlyRankingId, session);
             return utils_1.paresMessageList(list);
         });
 
@@ -332,7 +351,7 @@ export function registerMonthlyRankingCommands(
             if (!parsed.ok) {
                 return parsed.error;
             }
-            const list = await monthlyRankingCutoffListOfRecent_1.commandMonthlyRankingCutoffListOfRecent(config, parsed.mainServer, tier, parsed.monthlyRankingId);
+            const list = await monthlyRankingCutoffListOfRecent_1.commandMonthlyRankingCutoffListOfRecent(config, parsed.mainServer, tier, parsed.monthlyRankingId, session);
             return utils_1.paresMessageList(list);
         });
 }

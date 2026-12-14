@@ -2,7 +2,7 @@ import express from 'express';
 import { body } from 'express-validator';
 import { Request, Response } from 'express';
 import { middleware } from '@/routers/middleware';
-import { listToBase64 } from '@/routers/utils';
+import { createCutoffReply } from '@/routers/cutoffReply';
 import { isServer, Server, getServerByServerId } from '@/types/Server';
 import { getPresentMonthlyRanking } from '@/types/MonthlyRanking';
 import { drawMonthlyRankingTop10 } from '@/view/monthlyRankingTop10';
@@ -26,7 +26,7 @@ router.post(
                 monthlyRankingId,
                 compress,
             );
-            res.send(listToBase64(result));
+            createCutoffReply(req, res).sendMonthly(result);
         }
         catch (e) {
             console.log(e);

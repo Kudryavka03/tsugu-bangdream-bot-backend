@@ -1,13 +1,13 @@
 // @ts-nocheck
-import * as getReplyFromBackend_1 from "../api/getReplyFromBackend";
+import { queryTier } from './tierQuery';
 
 interface CutoffDetailOptions {
     memorial?: boolean;
     latestPlayerData?: boolean;
 }
 
-export async function commandCutoffDetail(config, mainServer, tier, eventId, compare, options: CutoffDetailOptions = {}) {
-    return await (0, getReplyFromBackend_1.getReplyFromBackend)(`${config.backendUrl}/cutoffDetail`, {
+export async function commandCutoffDetail(config, mainServer, tier, eventId, compare, options: CutoffDetailOptions = {}, session?) {
+    return queryTier(config, session, 'cutoffDetail', {
         mainServer,
         tier,
         eventId,

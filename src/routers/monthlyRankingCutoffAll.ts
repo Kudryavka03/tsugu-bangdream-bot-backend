@@ -2,7 +2,7 @@ import express, { Request, Response } from 'express';
 import { body } from 'express-validator';
 import { serverNameFullList } from '@/config';
 import { middleware } from '@/routers/middleware';
-import { listToBase64 } from '@/routers/utils';
+import { createCutoffReply } from '@/routers/cutoffReply';
 import {
     isMonthlyRankingIdInput,
     isMonthlyRankingServer,
@@ -26,7 +26,7 @@ router.post(
         const { mainServer, monthlyRankingId, compress } = req.body;
         try {
             const result = await commandMonthlyRankingCutoffAll(getServerByServerId(mainServer), compress, monthlyRankingId);
-            res.send(listToBase64(result));
+            createCutoffReply(req, res).sendMonthly(result);
         } catch (e) {
             console.log(e);
             res.status(500).send({ status: 'failed', data: '内部错误' });

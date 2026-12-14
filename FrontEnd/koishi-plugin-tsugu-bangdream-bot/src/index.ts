@@ -46,6 +46,9 @@ import { joinActivityTimeRangeArgs, resolveActivityTimeWindow, splitActivityTime
 import { registerMonthlyRankingCommands } from "./registerMonthlyRankingCommands";
 import { registerEventSettlementCommands } from "./commands/eventSettlement";
 import { registerTeamBuilderCommands, teamBuilderKeywords } from './commands/teamBuilder';
+import { controlScorePanel } from './commands/qqActions';
+import { qqButtonsEnabled, replyWithActions } from './qqCards';
+import { withPanelSender } from './api/replyPanel';
 import { plateListenerConfigSchema, registerPlateListener } from "./plateListener";
 import { cutoffLiveConfigSchema, registerCutoffLive, type CutoffLiveConfig } from "./cutoffLive";
 import { BandoriStationClient } from "./api/bandoriStation";
@@ -95,6 +98,7 @@ export interface Config extends TsuguHttpConfig, CutoffLiveConfig {
     bandoriStationDescriptionDedupSeconds: number;
     backendUrl: string;
     teamBuilderEnabled?: boolean;
+    qqButtons?: 'all' | 'team' | 'off';
     teamBuilderToken?: string;
     calcBackendUrl?: string;
     teamBuilderTimeoutMs?: number;
@@ -128,6 +132,11 @@ export const Config = koishi_1.Schema.intersect([
     }).description('Tsugu BangDream Bot 配置'),
     koishi_1.Schema.object({
         teamBuilderEnabled: koishi_1.Schema.boolean().default(true).description('注册组队计算、组曲选歌、PT 配队和方案查询指令。使用独立旧插件时可关闭。'),
+        qqButtons: koishi_1.Schema.union([
+            koishi_1.Schema.const('all').description('玩家绑定、组队、表情冲突、档线建议和翻页'),
+            koishi_1.Schema.const('team').description('仅组队和组队方案翻页'),
+            koishi_1.Schema.const('off').description('关闭按钮，保留文字指令'),
+        ]).default('all').description('QQ 群聊和私聊的纯文字按钮面板，需要机器人拥有自定义按钮权限。'),
         teamBuilderToken: koishi_1.Schema.string().role('secret').description('组队接口令牌。Tsugu 后端配置 TEAM_BUILDER_TOKEN 时填写相同的值。'),
         calcBackendUrl: koishi_1.Schema.string().description('可选的 Tsugu 计算接口地址，留空沿用 backendUrl。应指向提供 /calcResult 的 Tsugu 后端。'),
         teamBuilderTimeoutMs: koishi_1.Schema.natural().min(1).max(2_147_483_647).default(660000).description('等待组队计算结果的最长时间（毫秒）。'),
@@ -170,7 +179,9 @@ export function apply(ctx: Context, config: Config) {
         const command = typeof description === 'string'
             ? ctx.command(definition, description, options)
             : ctx.command(definition, description);
-        return command.action(({ next }) => httpPool.run(next), true);
+        return command.action(({ session, next }) => httpPool.run(() =>
+            withPanelSender(async panel => (await replyWithActions(session, config, [], panel)).length === 0, next)
+        ), true);
     };
 
     const { receivePlate, watchUpload } = registerPlateListener(ctx, config, cmdConfig, config.bandoriStationWebSocketEnabled ? {
@@ -258,7 +269,7 @@ export function apply(ctx: Context, config: Config) {
         if (config.noSpace) {
             // 优先匹配以查卡开头的较长命令。
             const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡名', '查卡', '查角色名', '查角色', '查语音', 'cyy', '查活动表情', '活动表情', '查表情', '查贴纸', 'cbq', '活动日历', '查日历', '查日程', '查活动名', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲名', '下载歌曲', '听歌曲', '听歌', '查曲', '查谱面', '查岗', 'm查岗', 'm前十车速', 'm分速表', 'm查稼动', 'm查睡眠', 'mycxall', 'mycx', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
-            keywords.unshift('ycxmusicall', 'gball', 'ycxmusic', 'gb10', 'cgb10', 'gb', 'cgb');
+            keywords.unshift('玩家状态列表', '查活动卡牌', 'ycxsongall', 'ycxsong', 'ycxmusicall', 'gball', 'ycxmusic', 'gb10', 'cgb10', 'gb', 'cgb');
             keywords.push('物量查曲');
             keywords.push('火罐抽取计算', '火罐抽取', '火罐计算', '抽火罐', '抽火');
             keywords.push('控分助手', '控分');
@@ -485,7 +496,9 @@ export function apply(ctx: Context, config: Config) {
         .action(async ({ session }, ...serverList) => {
         return await (0, user_1.commandSwitchDisplayedServerList)(config, session, serverList);
     });
-    registerCommand('玩家状态 [index:integer]', '查询自己的玩家状态', cmdConfig)
+    registerCommand('玩家状态 [index:string]', '按绑定序号或服务器查询自己的玩家状态', cmdConfig)
+        .example('玩家状态 2')
+        .example('日服玩家状态')
         .shortcut(/^(.+服)玩家状态$/, { args: ['$1'] })
         .userFields(['tsugu'])
         .action(async ({ session }, index) => {
@@ -562,7 +575,19 @@ export function apply(ctx: Context, config: Config) {
         const tsuguUserData = await observeUserTsugu(session);
         const displayedServerList = tsuguUserData.displayedServerList;
         const list = await (0, searchCard_1.commandCard)(config, displayedServerList, text, tsuguUserData.mainServer);
-        return ((0, utils_1.paresMessageList)(list));
+        return (0, utils_1.paresMessageList)(list);
+    });
+    registerCommand('查活动卡牌 <eventId:posint>', '查询指定活动的卡池和奖励卡牌', { ...cmdConfig, checkArgCount: true })
+        .option('serverName', '-s <serverName:string> 指定服务器')
+        .example('查活动卡牌 332')
+        .action(async ({ session, options }, eventId) => {
+        if (!Number.isSafeInteger(eventId) || eventId < 1) return '请填写活动 ID，例如「查活动卡牌 332」。';
+        const user = await observeUserTsugu(session);
+        const server = options.serverName
+            ? await fuzzySearch_1.serverNameFuzzySearchResult(config, options.serverName) : user.mainServer;
+        if (server === -1) return '错误: 服务器名未能匹配任何服务器';
+        const list = await searchCard_1.commandEventCards(config, user.displayedServerList, eventId, server);
+        return (0, utils_1.paresMessageList)(list);
     });
     registerCommand("查卡名 [word:text]", "以文字形式查询卡牌基础信息", cmdConfig)
         .usage('以文字形式返回卡牌基础信息（不包含昵称/别名），不输入参数时查询当前活动相关卡牌。')
@@ -1056,7 +1081,7 @@ export function apply(ctx: Context, config: Config) {
             mainServer = targetServer;
         }
         const list = await (0, controlScore_1.commandControlScore)(config, mainServer, parsed.value);
-        return (0, utils_1.paresMessageList)(list);
+        return replyWithActions(session, config, list, controlScorePanel(parsed.value, mainServer, list));
     });
     registerCommand("查卡池 <gachaId:integer>", "查卡池", cmdConfig)
         .usage('根据卡池ID查询卡池信息')
@@ -1069,7 +1094,7 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchGacha_1.commandGacha)(config, displayedServerList, gachaId);
         return (0, utils_1.paresMessageList)(list);
     });
-    registerCommand("ycx <tier:integer> [eventId:integer] [serverName]", "查询指定档位的预测线", cmdConfig)
+    registerCommand("ycx <tier:integer> [eventId:string] [serverName]", "查询指定档位的预测线", cmdConfig)
         .option('compare', '-c <compare:text> 与其他活动的同一档线进行对比 如ycx1000 -c 305t1000 307t2000 302')
         .option('memorial', '-m, --memorial 生成活动前十纪念图，使用无损 PNG')
         .option('latestPlayerData', '-u, --latest-player-data 查询最新玩家资料，仅限本期活动前十')
@@ -1083,6 +1108,15 @@ export function apply(ctx: Context, config: Config) {
             return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help ycx`;
         }
         const { compare, memorial, latestPlayerData } = options;
+        if (eventId !== undefined && !/^\d+$/.test(eventId)) {
+            if (serverName !== undefined) return '错误: 活动 ID 必须为正整数';
+            serverName = eventId;
+            eventId = undefined;
+        }
+        if (eventId !== undefined) {
+            eventId = Number(eventId);
+            if (!Number.isSafeInteger(eventId) || eventId < 1) return '错误: 活动 ID 必须为正整数';
+        }
         if (tier !== 10 && (memorial || latestPlayerData)) {
             return '纪念模式和最新玩家资料仅适用于 ycx 10。';
         }
@@ -1095,7 +1129,7 @@ export function apply(ctx: Context, config: Config) {
             }
             mainServer = serverFromServerNameFuzzySearch;
         }
-        const list = await (0, cutoffDetail_1.commandCutoffDetail)(config, mainServer, tier, eventId, compare, { memorial, latestPlayerData });
+        const list = await (0, cutoffDetail_1.commandCutoffDetail)(config, mainServer, tier, eventId, compare, { memorial, latestPlayerData }, session);
         return (0, utils_1.paresMessageList)(list);
     });
     registerCommand('盯线 <tier:string> <threshold:string> [serverName:string]', '当前活动档线超过警告值时提醒一次', { ...cmdConfig, checkArgCount: true })
@@ -1171,12 +1205,21 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, cutoffAll_1.commandCutoffAll)(config, mainServer, eventId);
         return (0, utils_1.paresMessageList)(list);
     });
-    registerCommand("lsycx <tier:integer> [eventId:integer] [serverName]", "查询指定档位的预测线", cmdConfig)
+    registerCommand("lsycx <tier:integer> [eventId:string] [serverName]", "查询指定档位的预测线", cmdConfig)
         .usage(`查询指定档位的预测线, 与最近的4期活动类型相同的活动的档线数据, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有活动ID的话, 活动为当前活动\n可用档线:\n${(0, utils_1.tierListOfServerToString)()}`)
         .example('lsycx 1000 :返回默认服务器当前活动的档线与预测线, 与最近的4期活动类型相同的活动的档线数据').example('lsycx 1000 177 jp:返回日服177号活动1000档位档线与最近的4期活动类型相同的活动的档线数据')
         .action(async ({ session }, tier, eventId, serverName) => {
         if (tier == undefined) {
             return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help lsycx`;
+        }
+        if (eventId !== undefined && !/^\d+$/.test(eventId)) {
+            if (serverName !== undefined) return '错误: 活动 ID 必须为正整数';
+            serverName = eventId;
+            eventId = undefined;
+        }
+        if (eventId !== undefined) {
+            eventId = Number(eventId);
+            if (!Number.isSafeInteger(eventId) || eventId < 1) return '错误: 活动 ID 必须为正整数';
         }
         const tsuguUserData = await observeUserTsugu(session);
         let mainServer = tsuguUserData.mainServer;
@@ -1187,17 +1230,21 @@ export function apply(ctx: Context, config: Config) {
             }
             mainServer = serverFromServerNameFuzzySearch;
         }
-        const list = await (0, cutoffListOfRecentEvent_1.commandCutoffListOfRecentEvent)(config, mainServer, tier, eventId);
+        const list = await (0, cutoffListOfRecentEvent_1.commandCutoffListOfRecentEvent)(config, mainServer, tier, eventId, session);
         return (0, utils_1.paresMessageList)(list);
     });
     registerCommand('歌榜 <tier:string> [...args:string]', '查询歌榜档位分数', cmdConfig)
-        .alias('查歌榜', 'gb', 'cgb', 'ycxmusic')
+        .alias('查歌榜', 'gb', 'cgb', 'ycxmusic', 'ycxsong')
         .alias('gball', { args: ['all'] })
         .alias('ycxmusicall', { args: ['all'] })
+        .alias('ycxsongall', { args: ['all'] })
         .option('song', '-s <songId:integer> 指定歌曲 ID')
         .option('event', '-e <eventId:integer> 指定活动 ID')
-        .usage('用 all 查询所有常用档位的档线、预测与 T1 占比，也可以直接输入 gball 或 ycxmusicall。档位后可依次填歌曲 ID、活动 ID 和服务器名。默认使用主服务器最近一期符合条件的歌榜活动。可用 -e 只指定活动，或用旧写法 [活动 ID] [服务器] -s <歌曲 ID>。\n可用档线：1、10、20、30、40、50、100、200、300、400、500、1000、2000、5000、10000、20000')
+        .usage('用 all 查询所有常用档位的实测档线与 T1 占比，也可以直接输入 gball 或 ycxmusicall。档位后可依次填歌曲 ID、活动 ID 和服务器名。默认使用主服务器最近一期符合条件的歌榜活动。可用 -e 只指定活动，或用旧写法 [活动 ID] [服务器] -s <歌曲 ID>。\n可用档线：1、10、20、30、40、50、100、200、300、400、500、1000、2000、5000、10000、20000')
         .example('gb all')
+        .example('gball -e 317')
+        .example('gb 100 -e 317')
+        .example('ycxsong 1000 767 320 cn')
         .example('gball 789 329 cn')
         .example('ycxmusic all cn -e 329')
         .example('ycxmusic 10 789')
@@ -1205,10 +1252,19 @@ export function apply(ctx: Context, config: Config) {
         .example('ycxmusic t10 767 320 cn')
         .example('gb t10 320 cn -s 767')
         .action(async ({ session, options }, tierText, ...args) => {
-        const validTiers = [1, 10, 20, 30, 40, 50, 100, 200, 300, 400, 500, 1000, 2000, 5000, 10000, 20000];
+        if (!tierText && qqButtonsEnabled(session, config)) {
+            if ([options.event, options.song].some(id => id !== undefined && (!Number.isSafeInteger(id) || id < 1))) {
+                return '歌曲和活动 ID 必须为正整数。';
+            }
+            const suffix = (options.event ? ' -e ' + options.event : '') + (options.song ? ' -s ' + options.song : '');
+            return replyWithActions(session, config, [], {
+                title: '歌榜查询', description: '请选择档位。按活动查歌榜可以发送「gball -e 317」。',
+                rows: [[{ label: '全部档位', command: 'gball' + suffix }, { label: '歌榜前十', command: 'gb 10' + suffix }]],
+            });
+        }
         const tier = tierText?.toLowerCase() === 'all' ? 'all' : Number(tierText?.replace(/^t/i, ''));
-        if (tier !== 'all' && !validTiers.includes(tier)) {
-            return `错误: 请输入 all 或以下档位之一: ${validTiers.join(', ')}`;
+        if (tier !== 'all' && (!/^t?-?\d+$/i.test(tierText) || !Number.isSafeInteger(tier))) {
+            return '错误: 请填写数字档位或 all，例如「ycxsong 1000」。';
         }
 
         const serverName = args.length && !/^\d+$/.test(args.at(-1)) ? args.pop() : undefined;
@@ -1242,11 +1298,12 @@ export function apply(ctx: Context, config: Config) {
             }
             mainServer = serverFromServerNameFuzzySearch;
         }
+        const context = { explicitServer: !!serverName, explicitSong: options.song !== undefined };
         if (tier === 10 && songId !== undefined) {
-            const list = await (0, songTop10_1.commandSongTop10)(config, mainServer, eventId, songId);
+            const list = await (0, songTop10_1.commandSongTop10)(config, mainServer, eventId, songId, session, context);
             return (0, utils_1.paresMessageList)(list);
         }
-        const list = await (0, cutoffSong_1.commandCutoffSong)(config, mainServer, tier, eventId, songId);
+        const list = await (0, cutoffSong_1.commandCutoffSong)(config, mainServer, tier, eventId, songId, session, context);
         return (0, utils_1.paresMessageList)(list);
     });
     registerCommand("歌榜T10 [eventId] [serverName]", "查询歌榜T10", cmdConfig)
@@ -1269,7 +1326,7 @@ export function apply(ctx: Context, config: Config) {
                 }
                 mainServer = serverFromServerNameFuzzySearch;
             }
-            const list = await (0, songTop10_1.commandSongTop10)(config, mainServer, eventId == undefined ? undefined : Number(eventId), options.song);
+            const list = await (0, songTop10_1.commandSongTop10)(config, mainServer, eventId == undefined ? undefined : Number(eventId), options.song, session, { explicitServer: !!serverName, explicitSong: options.song !== undefined });
             return (0, utils_1.paresMessageList)(list);
         });
     registerCommand('抽卡模拟 [times:integer] [gachaId:integer]', cmdConfig)

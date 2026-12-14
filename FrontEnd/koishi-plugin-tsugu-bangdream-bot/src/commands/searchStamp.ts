@@ -1,6 +1,8 @@
-import { h } from 'koishi';
+import { h, type Session } from 'koishi';
 import type { Config } from '../index';
-import type { Server } from '../types/Server';
+import { getServerByName, isServer, Server } from '../types/Server';
+import { qqButtonsEnabled, replyWithActions } from '../qqCards';
+import type { QQPanel } from './qqActions';
 import { serverNameFuzzySearchResult } from '../api/fuzzySearch';
 import { getTypedReplyFromBackend, type BackendMessage } from '../api/getReplyFromBackend';
 import { paresMessageList } from '../utils';
@@ -103,7 +105,7 @@ export async function sendStampReply(session: { send: (content: any) => Promise<
 
 export async function commandSearchStamp(
     config: Config,
-    session: { send: (content: any) => Promise<any> },
+    session: Session,
     text: string,
     mainServer: Server,
     displayedServerList?: Server[],
@@ -114,7 +116,7 @@ export async function commandSearchStamp(
 
 export async function commandSearchEventStamp(
     config: Config,
-    session: { send: (content: any) => Promise<any> },
+    session: Session,
     text: string,
     mainServer: Server,
     displayedServerList?: Server[],
@@ -123,9 +125,41 @@ export async function commandSearchEventStamp(
     return postStampSearch(config, session, '/searchEventStamp', text, mainServer, displayedServerList, serverOverride);
 }
 
+// Only replace the overlap hint produced by appendOverlapHintBeforeAudio.
+// A numeric query alone may have matched just a stamp or just an event.
+async function stampOverlapPanel(
+    config: Config, list: BackendMessage[], text: string, serverOverride?: Server,
+): Promise<QQPanel | undefined> {
+    if (!Buffer.isBuffer(list?.[0]) || typeof list[1] !== 'string') return;
+    const hint = list[1];
+    const overlap = /^提示: 编号 ([1-9]\d{0,2}) 同时对应(?:活动「([\s\S]+)」| \1 号活动)，如需查询活动奖励表情请使用：查活动表情 \1$/u.exec(hint);
+    if (!overlap) return;
+
+    const id = overlap[1];
+    const tokens = text.trim().split(/[\s（）()]+/u).filter(Boolean);
+    if (!tokens.includes(id)) return;
+    const inlineServer = tokens.find(token => token !== id);
+    if (inlineServer && serverOverride === undefined) {
+        serverOverride = getServerByName(inlineServer.toLowerCase())
+            ?? await serverNameFuzzySearchResult(config, inlineServer).catch(() => -1);
+    }
+    if (serverOverride !== undefined && !isServer(serverOverride)) return;
+    const target = serverOverride === undefined ? id : `${id} -s ${Server[serverOverride]}`;
+    const eventTitle = overlap[2]?.replace(/[\r\n]+/g, ' ').replace(/[\\`*_\[\]<>@~]/g, '\\$&');
+    return {
+        title: `编号 ${id} 同时对应表情和活动`,
+        description: `已发送表情原图。也可以查看${eventTitle ? `活动「${eventTitle}」` : '这期活动'}的奖励表情和卡牌。`,
+        rows: [[
+            { label: '查活动表情', command: `查活动表情 ${target}` },
+            { label: '查活动卡牌', command: `查活动卡牌 ${target}` },
+        ]],
+        fallback: hint,
+    };
+}
+
 async function postStampSearch(
     config: Config,
-    session: { send: (content: any) => Promise<any> },
+    session: Session & { seq?: number },
     endpoint: '/searchStamp' | '/searchEventStamp',
     text: string,
     mainServer: Server,
@@ -143,5 +177,16 @@ async function postStampSearch(
     }
 
     const list = await getTypedReplyFromBackend(`${config.backendUrl}${endpoint}`, payload);
-    await sendStampReply(session, list);
+    if (list === null) return;
+    const panel = endpoint === '/searchStamp' && qqButtonsEnabled(session, config)
+        ? await stampOverlapPanel(config, list, text, serverOverride) : undefined;
+    if (!panel) return sendStampReply(session, list);
+
+    // The overlap reply contains one image, the hint and optionally a separate voice message.
+    const media = [list[0], ...list.slice(2)];
+    const nextSeq = (session.seq || 0) + media.length;
+    await sendStampReply(session, media);
+    session.seq = Math.max(session.seq || 0, nextSeq);
+    const fallback = await replyWithActions(session, config, [], panel);
+    if (fallback.length) await session.send(fallback);
 }
