@@ -32,7 +32,6 @@ export interface SongTopSnapshotData {
 interface SongT1History {
     points: SongCutoffPoint[];
     latestCorrection?: SongTopCorrection;
-    forecastStartAt?: number;
 }
 
 function collectSongSnapshots(points: readonly TrackerTopDataPoint[], startAt: number, now: number) {
@@ -187,7 +186,6 @@ export async function getSongT1History(
     const snapshots = collectSongSnapshots(data.points ?? [], reviewStart, now ?? Date.now());
     const levels = getPlayerLevels(data.users ?? []);
     let latestCorrection: SongTopCorrection | undefined;
-    let hasCorrection = false;
     const corrected = points.map((point, index) => {
         const time = normalizeTimestamp(point.time);
         const snapshot = snapshots.get(time);
@@ -195,9 +193,8 @@ export async function getSongT1History(
         const correction = evaluateSongSnapshot(time, rankSongSnapshot(snapshot), levels, startAt, endAt);
         // 仅替换与档线同一时刻且榜首分数一致的快照，避免覆盖已更新的档线。
         if (!correction || correction.originalT1Score !== point.ep) return point;
-        hasCorrection = true;
         if (index === points.length - 1) latestCorrection = correction;
         return { ...point, ep: correction.effectiveT1Score };
     });
-    return { points: corrected, latestCorrection, forecastStartAt: hasCorrection ? reviewStart : undefined };
+    return { points: corrected, latestCorrection };
 }
