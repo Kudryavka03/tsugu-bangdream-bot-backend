@@ -180,14 +180,15 @@ function qqSession() {
 test('unbound team commands offer one personal binding card before any menu, calculation or write', async t => {
     const { run, requests } = await setup(t, { qqButtons: 'team' })
     const unbound = { mainServer: 3, userPlayerList: [] }
-    for (const [command, args, user, data] of [
-        ['组队计算', '', unbound, '绑定玩家'],
-        ['组队计算', '332 --server 日服', unbound, '绑定玩家 jp'],
-        ['开始计算', '', unbound, '绑定玩家'],
-        ['开始计算', 'fast --server tw', player, '绑定玩家 tw'],
-        ['开始计算', 'full -i 1', unbound, '绑定玩家'],
-        ['添加卡牌', '2164', unbound, '绑定玩家'],
-        ['组队PT', '', { ...player, mainServer: 2 }, '绑定玩家'],
+    for (const [command, args, user] of [
+        ['组队计算', '', unbound],
+        ['组队计算', '332 --server 日服', unbound],
+        ['开始计算', '', unbound],
+        ['开始计算', 'fast --server tw', player],
+        ['开始计算', 'full -i 1', unbound],
+        ['添加卡牌', '2164', unbound],
+        ['组队PT', '', { ...player, mainServer: 2 }],
+        ['组队计算', '', { userPlayerList: [] }],
     ]) {
         const qq = qqSession()
         await run(command, args, user, 1, qq)
@@ -195,11 +196,11 @@ test('unbound team commands offer one personal binding card before any menu, cal
         assert.equal(qq.native.length, 1)
         const card = qq.native[0]
         assert.match(card.markdown.content, /^\*\*请先绑定玩家\*\*\n[\s\S]*验证码[\s\S]*个人签名[\s\S]*只发送数字玩家 ID/)
-        const buttons = card.keyboard.content.rows.flatMap(row => row.buttons)
-        assert.equal(buttons.length, 1)
-        assert.equal(buttons[0].render_data.label, '绑定玩家')
-        assert.equal(buttons[0].action.data, data)
-        assert.deepEqual(buttons[0].action.permission, { type: 0, specify_user_ids: ['user'] })
+        const rows = card.keyboard.content.rows.map(row => row.buttons)
+        assert.deepEqual(rows.map(row => row.map(b => b.action.data)), [['绑定玩家 jp', '绑定玩家 en'], ['绑定玩家 cn']])
+        for (const button of rows.flat()) {
+            assert.deepEqual(button.action.permission, { type: 0, specify_user_ids: ['user'] })
+        }
     }
     const qq = qqSession()
     assert.match(await run('开始计算', '-i 99', player, 1, qq), /序号/)

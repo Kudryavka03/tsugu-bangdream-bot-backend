@@ -118,7 +118,117 @@ test('ordinary lookups return just the result, including event cards, while cont
     assert.equal(s.api[0].data.keyboard.content.rows[0].buttons[0].action.data, '控分 500 加成120 活动287 jp 第2页')
 })
 
-test('unbound player status embeds binding instructions and a personal button in a single message', async t => {
+function assertBindingRows(keyboard, servers, prefix = '') {
+    const names = { cn: '国服', jp: '日服', en: '国际服' }
+    const rows = keyboard.content.rows.map(row => row.buttons)
+    assert.deepEqual(rows.map(row => row.map(btn => btn.render_data.label)),
+        servers.map(row => row.map(id => '绑定' + names[id] + '账号')))
+    assert.deepEqual(rows.map(row => row.map(btn => btn.action.data)),
+        servers.map(row => row.map(id => prefix + '绑定玩家 ' + id)))
+    for (const btn of rows.flat()) {
+        assert.deepEqual(btn.action.permission, { type: 0, specify_user_ids: ['openid-member'] })
+    }
+}
+
+test('bare binding selects the account server before requesting any verification code', async t => {
+    const app = new App()
+    t.after(() => app.stop())
+    apply(app, Config({ httpKeepWarm: false, plateListenerHost: '127.0.0.1', plateListenerPort: 0 }))
+    const cmd = app.$commander.resolve('绑定玩家')
+    const prompt = t.mock.fn(async () => undefined)
+    for (const [mainServer, top, bottom] of [
+        [3, ['jp', 'en'], 'cn'], [0, ['cn', 'en'], 'jp'], [1, ['cn', 'jp'], 'en'],
+        [2, ['jp', 'en'], 'cn'], [undefined, ['jp', 'en'], 'cn'], ['jp', ['cn', 'en'], 'jp'],
+    ]) {
+        const s = session({ user: { authority: 1, tsugu: { mainServer, userPlayerList: [{ server: 3, playerId: 22 }] } },
+            stripped: { prefix: '/' }, prompt })
+        await cmd.execute({ ...cmd.parse(''), session: s })
+        assert.equal(s.api.length, 1)
+        assert.equal(s.sent.length, 0)
+        assertBindingRows(s.api[0].data.keyboard, [top, [bottom]], '/')
+        assert.match(s.api[0].data.markdown.content, /无需切换主服务器/)
+    }
+    assert.equal(prompt.mock.callCount(), 0)
+    for (const [server, name] of [['jp', '日服'], ['en', '国际服'], ['cn', '国服']]) {
+        const s = session({ user: { authority: 1, tsugu: { mainServer: 3 } }, prompt })
+        await cmd.execute({ ...cmd.parse(server), session: s })
+        assert.equal(s.api.length, 0)
+        assert.equal(s.sent.length, 1)
+        assert.ok(s.sent[0].startsWith('正在绑定' + name + '玩家'))
+        assert.match(s.sent[0], /验证码[\s\S]*\d{5}[\s\S]*个人签名[\s\S]*玩家 ID/)
+        assert.equal(s.user.tsugu.mainServer, 3)
+    }
+    assert.equal(prompt.mock.callCount(), 3)
+})
+
+test('remote binding uses the saved primary server and waits for a specific server before verification', async t => {
+    const app = new App()
+    t.after(() => app.stop())
+    apply(app, Config({ RemoteDBSwitch: true, httpKeepWarm: false, plateListenerHost: '127.0.0.1', plateListenerPort: 0 }))
+    const remote = require('../lib/api/remoteDB')
+    const profile = { mainServer: 0, userPlayerList: [] }
+    const read = t.mock.method(remote, 'getRemoteDBUserData', async () => ({ status: 'success', data: profile }))
+    const code = t.mock.method(remote, 'bindPlayerRequest', async () => ({ status: 'success', data: { verifyCode: 12345 } }))
+    const verify = t.mock.method(remote, 'bindPlayerVerify', async () => ({ status: 'success' }))
+    const lookup = t.mock.method(backend, 'getReplyFromBackend', async () => [picture])
+    const cmd = app.$commander.resolve('绑定玩家')
+    const s = session({ user: { authority: 1, tsugu: { mainServer: 3 } }, prompt: async () => '54321' })
+    const run = (input) => cmd.execute({ ...cmd.parse(input), session: s })
+    await run('')
+    assertBindingRows(s.api[0].data.keyboard, [['cn', 'en'], ['jp']])
+    assert.equal(read.mock.callCount(), 1)
+    assert.equal(code.mock.callCount(), 0)
+    assert.equal(verify.mock.callCount(), 0)
+    const answer = await run('en')
+    assert.equal(code.mock.callCount(), 1)
+    assert.equal(verify.mock.callCount(), 1)
+    assert.deepEqual(verify.mock.calls[0].arguments.slice(-3), [1, 54321, 'bind'])
+    assert.equal(profile.mainServer, 0)
+    assert.equal(lookup.mock.callCount(), 1)
+    assert.equal(answer[0].type, 'img')
+})
+
+test('a mismatched code offers only the original user a retry on the selected server', async t => {
+    const { commandBindPlayer } = require('../lib/commands/user')
+    const remote = require('../lib/api/remoteDB')
+    const user = { tsugu: { mainServer: 3, userPlayerList: [] } }
+    const message = '错误: \n评论为: "Holiday!!", \n卡组名为: "332", \n都与验证码不匹配'
+    t.mock.method(remote, 'getRemoteDBUserData', async () => ({ status: 'success', data: user.tsugu }))
+    const code = t.mock.method(remote, 'bindPlayerRequest', async () => ({ status: 'success', data: { verifyCode: 12345 } }))
+    const verify = t.mock.method(remote, 'bindPlayerVerify', async () => ({ status: 'fail', data: message }))
+    t.mock.method(require('../lib/types/Player').Player.prototype, 'initFull', async function () {
+        this.isExist = true
+        this.profile = { introduction: 'Holiday!!', mainUserDeck: { deckName: '332' } }
+    })
+    for (const RemoteDBSwitch of [false, true]) {
+        const reply = session({ messageId: 'player-id-message', stripped: { content: '54321' } })
+        const start = session({ user, stripped: { prefix: '/' }, prompt: callback => callback(reply) })
+        const result = await commandBindPlayer({ RemoteDBSwitch }, start, 0)
+        assert.deepEqual(result, [])
+        assert.equal(start.api.length, 0)
+        assert.equal(reply.api.length, 1)
+        const { markdown, keyboard, msg_id } = reply.api[0].data
+        assert.equal(msg_id, 'player-id-message')
+        assert.match(markdown.content, /日服[\s\S]*Holiday!![\s\S]*332[\s\S]*都与验证码不匹配/)
+        const buttons = keyboard.content.rows.flatMap(row => row.buttons)
+        assert.equal(buttons.length, 1)
+        assert.equal(buttons[0].render_data.label, '重新绑定')
+        assert.equal(buttons[0].action.data, '/绑定玩家 jp')
+        assert.deepEqual(buttons[0].action.permission, { type: 0, specify_user_ids: ['openid-member'] })
+    }
+    assert.equal(code.mock.callCount(), 1)
+    assert.equal(verify.mock.callCount(), 1)
+    assert.deepEqual(user.tsugu.userPlayerList, [])
+    const plain = session({ user, prompt: async () => '54321' })
+    const text = await commandBindPlayer({ qqButtons: 'off' }, plain, 1)
+    assert.match(text, /都与验证码不匹配[\s\S]*绑定玩家 en/)
+    assert.equal(plain.api.length, 0)
+    verify.mock.mockImplementation(async () => ({ status: 'fail', data: '错误: 玩家不存在' }))
+    assert.equal(await commandBindPlayer({ RemoteDBSwitch: true }, plain, 1), '错误: 玩家不存在')
+    assert.equal(plain.api.length, 0)
+})
+
+test('unbound player status embeds the same personal server choices in a single message', async t => {
     const app = new App()
     t.after(() => app.stop())
     apply(app, Config({ backendUrl: 'http://backend.test', httpKeepWarm: false, plateListenerHost: '127.0.0.1', plateListenerPort: 0 }))
@@ -130,9 +240,8 @@ test('unbound player status embeds binding instructions and a personal button in
         assert.equal(argv.error, '')
         return cmd.execute({ ...argv, session: s })
     }
-    for (const [name, input, action] of [
-        ['玩家状态', '', '绑定玩家'], ['玩家状态', '日服', '绑定玩家 jp'], ['玩家状态列表', '', '绑定玩家'],
-        ['玩家默认ID', '1', '绑定玩家'],
+    for (const [name, input] of [
+        ['玩家状态', ''], ['玩家状态', '日服'], ['玩家状态列表', ''], ['玩家默认ID', '1'],
     ]) {
         const s = session({ user })
         await run(s, input, name)
@@ -143,21 +252,12 @@ test('unbound player status embeds binding instructions and a personal button in
         for (const term of ['未绑定任何玩家', '验证码', '个人签名', '乐队编队名称', '只发送数字玩家 ID']) {
             assert.ok(markdown.content.includes(term), term)
         }
-        const buttons = keyboard.content.rows[0].buttons
-        assert.equal(buttons.length, 1)
-        assert.equal(buttons[0].render_data.label, '绑定玩家')
-        assert.equal(buttons[0].action.data, action)
-        assert.deepEqual(buttons[0].action.permission, { type: 0, specify_user_ids: ['openid-member'] })
+        assertBindingRows(keyboard, [['jp', 'en'], ['cn']])
     }
     const fallback = await run(session({ user, platform: 'onebot', stripped: { prefix: '/' } }))
-    assert.match(fallback, /^请先绑定玩家\n未绑定任何玩家[\s\S]*「\/绑定玩家」[\s\S]*只发送数字玩家 ID/)
+    assert.match(fallback, /^请先绑定玩家\n未绑定任何玩家[\s\S]*「\/绑定玩家 jp」[\s\S]*「\/绑定玩家 en」[\s\S]*「\/绑定玩家 cn」[\s\S]*只发送数字玩家 ID/)
     const denied = await run(session({ user, bot: { checkPermission: () => false } }))
-    assert.match(denied.join(''), /发送「绑定玩家」/)
-    const binding = session({ user, prompt: async () => undefined })
-    await run(binding, '', '绑定玩家')
-    assert.equal(binding.sent.length, 1)
-    assert.match(binding.sent[0], /国服[\s\S]*验证码[\s\S]*\d{5}[\s\S]*个人签名[\s\S]*玩家 ID/)
-    assert.equal(binding.api.length, 0)
+    assert.match(denied.join(''), /发送「绑定玩家 jp」/)
     assert.equal(lookup.mock.callCount(), 0)
     user.tsugu.userPlayerList.push({ server: 0, playerId: 12345 })
     const other = session({ user })
@@ -183,7 +283,7 @@ test('settlement offers a CN binding only when needed and still accepts an expli
     await run(s)
     const { markdown, keyboard } = s.api[0].data
     assert.match(markdown.content, /^\*\*请先绑定玩家\*\*\n[\s\S]*国服[\s\S]*直接填写/)
-    assert.equal(keyboard.content.rows[0].buttons[0].action.data, '绑定玩家 cn')
+    assertBindingRows(keyboard, [['cn']])
     assert.equal(lookup.mock.callCount(), 0)
     await run(s, '12345678 100 500000')
     assert.equal(lookup.mock.calls[0].arguments[1].playerId, '12345678')

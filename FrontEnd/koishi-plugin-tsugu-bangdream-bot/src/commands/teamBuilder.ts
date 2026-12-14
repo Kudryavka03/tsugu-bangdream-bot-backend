@@ -1,6 +1,6 @@
 import type { Command, Context, Session, User } from 'koishi'
 import type { Config } from '../index'
-import { getUser, unboundPlayerReply } from './user'
+import { bindingPrompt, getUser } from './user'
 import { getUserPlayerByUser } from '../database/userDB'
 import { getFuzzySearchResult, serverNameFuzzySearchResult } from '../api/fuzzySearch'
 import { getServerByName, isServer, Server } from '../types/Server'
@@ -68,7 +68,7 @@ interface AccountOptions {
 }
 
 class BindingRequired extends TeamError {
-    constructor(message: string, readonly server?: Server) {
+    constructor(message: string, readonly mainServer: Server) {
         super(message)
     }
 }
@@ -126,12 +126,15 @@ async function account(config: Config, session: Session<'tsugu'>, options: Accou
     } else if (index !== undefined && user?.userPlayerList?.length) {
         mainServer = Number(user?.userPlayerList?.[index]?.server)
     }
+    if (!publicQuery && Array.isArray(user?.userPlayerList) && !user.userPlayerList.length) {
+        const message = options.server === undefined ? '未绑定任何玩家' : `尚未绑定${serverNameFullList[mainServer]}玩家`
+        throw new BindingRequired(message, user.mainServer)
+    }
     if (!isServer(mainServer)) throw new TeamError('无法确定服务器，请用「玩家状态列表」检查绑定序号。')
     if (publicQuery) return { mainServer }
     if (!Array.isArray(user?.userPlayerList)) throw new TeamError('读取玩家绑定失败，请检查用户数据库连接。')
-    if (!user.userPlayerList.length || (index === undefined && !user.userPlayerList.some(p => Number(p.server) === mainServer))) {
-        const message = user.userPlayerList.length ? `尚未绑定${serverNameFullList[mainServer]}玩家` : '未绑定任何玩家'
-        throw new BindingRequired(message, options.server === undefined ? undefined : mainServer)
+    if (index === undefined && !user.userPlayerList.some(p => Number(p.server) === mainServer)) {
+        throw new BindingRequired(`尚未绑定${serverNameFullList[mainServer]}玩家`, user.mainServer)
     }
     const player = getUserPlayerByUser(user, mainServer, index)
     const playerId = Number(player?.playerId)
@@ -170,7 +173,7 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
             player = await account(config, session, options, publicQuery)
             reply = await action(player)
         } catch (error) {
-            if (error instanceof BindingRequired) return unboundPlayerReply(config, session, error.message, error.server, 'team')
+            if (error instanceof BindingRequired) return bindingPrompt(config, session, error.mainServer, error.message, 'team')
             if (!(error instanceof TeamError)) throw error
             if (!player) return error.message
             reply = error.message

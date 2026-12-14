@@ -22,10 +22,10 @@ export async function replyWithActions(
     list: (string | Buffer)[],
     panel?: QQPanel,
     scope: 'team' | 'query' = 'query',
+    prefix = session.stripped?.prefix || '',
 ) {
     const plain = () => list.length ? paresMessageList(list) : [panel?.description ?? '']
     if (!panel?.rows.length || (list.length && !list.some(Buffer.isBuffer))) return plain()
-    const prefix = session.stripped?.prefix || ''
     const manual = () => [panel.rows.flat().map(btn => `「${prefix}${btn.command}」`).join('  ')]
     const textPanel = () => panel.fallback ? [panel.fallback] : [panel.description, '\n', ...manual()]
     const fallback = () => list.length ? plain() : textPanel()

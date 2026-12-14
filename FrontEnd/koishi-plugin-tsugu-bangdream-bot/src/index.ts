@@ -1,6 +1,6 @@
 // @ts-nocheck
 import type { Context } from "koishi";
-import type { Server } from "./types/Server";
+import { getServerByName, isServer, type Server } from "./types/Server";
 import * as koishi_1 from "koishi";
 import * as searchCard_1 from "./commands/searchCard";
 import * as searchEvent_1 from "./commands/searchEvent";
@@ -435,19 +435,16 @@ export function apply(ctx: Context, config: Config) {
         return await (0, user_1.commandSwitchDefaultMirrorChart)(config, session, parsed);
     });
     registerCommand('绑定玩家 [serverName:text]', '绑定玩家信息', cmdConfig)
-        .usage('开始玩家数据绑定流程, 请不要在"绑定玩家"指令后添加玩家ID。省略服务器名时, 默认为绑定到你当前的主服务器。请在获得临时验证数字后, 将玩家签名改为该数字, 并回复你的玩家ID')
+        .usage('发送「绑定玩家」选择游戏账号所在的服务器，也可直接发送「绑定玩家 jp」等指令。无需切换主服务器。收到验证码前不用填写玩家 ID。')
+        .example('绑定玩家 jp')
         .userFields(['tsugu'])
         .action(async ({ session }, serverName) => {
-        const tsuguUserData = await observeUserTsugu(session);
-        let mainServer = tsuguUserData.mainServer;
-        if (serverName) {
-            const serverFromServerNameFuzzySearch = await (0, fuzzySearch_1.serverNameFuzzySearchResult)(config, serverName);
-            if (serverFromServerNameFuzzySearch == -1) {
-                return '错误: 服务器名未能匹配任何服务器';
-            }
-            mainServer = serverFromServerNameFuzzySearch;
-        }
-        return await (0, user_1.commandBindPlayer)(config, session, mainServer);
+        const name = serverName?.trim().toLowerCase();
+        if (!name) return user_1.commandBindPlayer(config, session);
+        let server = getServerByName(name);
+        if (!isServer(server)) server = await fuzzySearch_1.serverNameFuzzySearchResult(config, name);
+        if (!isServer(server)) return '错误: 服务器名未能匹配任何服务器';
+        return user_1.commandBindPlayer(config, session, server);
     });
     registerCommand('解除绑定 [serverName:text]', '解除当前服务器的玩家绑定', cmdConfig)
         .alias('解绑玩家')

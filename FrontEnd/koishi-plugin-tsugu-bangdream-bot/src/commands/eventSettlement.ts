@@ -3,7 +3,7 @@ import type { Config } from '../index';
 import { getReplyFromBackend } from '../api/getReplyFromBackend';
 import { Server } from '../types/Server';
 import { paresMessageList } from '../utils';
-import { getUser, unboundPlayerReply } from './user';
+import { bindingPrompt, getUser } from './user';
 
 const groupOnly = '结榜图指令仅限群聊使用。';
 const eventOption = '--event <eventId:posint> 指定国服活动 ID';
@@ -123,7 +123,7 @@ export function registerEventSettlementCommands(
                     .catch(() => undefined);
                 if (!Array.isArray(user?.userPlayerList)) return '读取玩家绑定失败，请稍后重试或直接填写玩家 ID。';
                 if (!user.userPlayerList.some(player => Number(player.server) === Server.cn)) {
-                    return unboundPlayerReply(config, session, '尚未绑定国服玩家。绑定后请设置「玩家默认ID」，也可直接填写国服玩家 ID。', Server.cn);
+                    return bindingPrompt(config, session, user.mainServer, '尚未绑定国服玩家。绑定后请设置「玩家默认ID」，也可直接填写国服玩家 ID。', 'settlement');
                 }
                 const primaryPlayer = user.userPlayerList[user.userPlayerIndex ?? 0];
                 if (!primaryPlayer) return '请先设置「玩家默认ID」或直接填写国服玩家 ID。';

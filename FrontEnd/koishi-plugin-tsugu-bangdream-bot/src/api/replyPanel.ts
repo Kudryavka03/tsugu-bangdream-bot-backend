@@ -16,7 +16,7 @@ function validButton(button: QQAction): boolean {
         (button.prefillOnly === undefined || typeof button.prefillOnly === 'boolean')
 }
 
-function markdown(text: string) {
+export function escapeQQMarkdown(text: string) {
     return text.replace(/[\\\x60*_\[\]<>@~]/g, '\\$&')
 }
 
@@ -39,6 +39,6 @@ export async function readReplyPanel(bytes: Buffer): Promise<string[] | null> {
     }
     if (!rows.length) return [description || fallback]
     const send = panelSender.getStore()
-    if (send && await send({ title: markdown(title), description: markdown(description), rows, fallback })) return null
+    if (send && await send({ title: escapeQQMarkdown(title), description: escapeQQMarkdown(description), rows, fallback })) return null
     return [fallback]
 }

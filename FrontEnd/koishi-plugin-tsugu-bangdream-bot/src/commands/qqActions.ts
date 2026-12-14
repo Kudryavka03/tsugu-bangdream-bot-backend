@@ -1,4 +1,4 @@
-import { Server } from '../config'
+import { Server, serverNameFullList } from '../config'
 import type { ControlScoreInput } from './controlScore'
 
 export interface QQAction {
@@ -13,6 +13,18 @@ export interface QQPanel {
     rows: QQAction[][]
     personal?: boolean
     fallback?: string
+}
+
+export function bindingRows(mainServer?: Server | string, cnOnly = false): QQAction[][] {
+    const button = (server: Server) => ({
+        label: `绑定${serverNameFullList[server]}账号`,
+        command: `绑定玩家 ${Server[server]}`,
+    })
+    if (cnOnly) return [[button(Server.cn)]]
+    const servers = [Server.cn, Server.jp, Server.en]
+    const key = String(mainServer).trim().toLowerCase()
+    const primary = servers.find(id => String(id) === key || Server[id] === key) ?? Server.cn
+    return [servers.filter(id => id !== primary).map(button), [button(primary)]]
 }
 
 // Use the page actually rendered by the backend, which may clamp a requested page.

@@ -8,6 +8,8 @@ import * as utils_2 from "../utils";
 import * as remoteDB_1 from "../api/remoteDB";
 import * as userDB_1 from "../database/userDB";
 import { qqButtonsEnabled, replyWithActions } from '../qqCards';
+import { bindingRows } from './qqActions';
+import { escapeQQMarkdown } from '../api/replyPanel';
 export async function getUser(session, config) {
     let user;
     // 如果开启了远程数据库，则从远程数据库获取用户数据
@@ -19,13 +21,25 @@ export async function getUser(session, config) {
         user = tempData.data;
     }
     else {
-        user = session.user.tsugu;
+        user = session.user?.tsugu ?? (await session.observeUser(['tsugu'])).tsugu;
     }
     return user;
 }
+function bindingMismatch(config, session, server: Server_1.Server, prefix: string, message: string) {
+    const command = `绑定玩家 ${Server_1.Server[server]}`;
+    const fallback = `${message}\n发送「${prefix}${command}」重新获取验证码。`;
+    if (!qqButtonsEnabled(session, config)) return fallback;
+    return replyWithActions(session, config, [], {
+        title: `绑定${config_1.serverNameFullList[server]}账号失败`,
+        description: escapeQQMarkdown(message.replace(/^错误[:：]\s*/, '')),
+        rows: [[{ label: '重新绑定', command }]],
+        personal: true,
+        fallback,
+    }, 'query', prefix);
+}
+
 // 绑定玩家
-export async function commandBindPlayer(config, session, server) {
-    const backendUrl = config.backendUrl;
+export async function commandBindPlayer(config, session, server?: Server_1.Server) {
     let user;
     try {
         user = await getUser(session, config);
@@ -33,6 +47,7 @@ export async function commandBindPlayer(config, session, server) {
     catch (error) {
         return error.message;
     }
+    if (server === undefined) return bindingPrompt(config, session, user.mainServer);
     // 生成验证码
     let tempID;
     // 如果使用远程服务器，则从远程服务器获取验证码
@@ -53,8 +68,16 @@ export async function commandBindPlayer(config, session, server) {
         '请在游戏里把个人签名（评论）或当前使用的乐队编队名称改成上面的验证码并保存。',
         '然后回到本次对话，只发送你的数字玩家 ID。',
     ].join('\n'));
-    // 等待下一步录入
-    const input = await session.prompt(config_1.bindingPlayerPromptWaitingTime);
+    // 用玩家 ID 消息回复重试按钮，保留原指令的前缀。
+    const prefix = session.stripped?.prefix || '';
+    let replySession = session;
+    const timeout = config_1.bindingPlayerPromptWaitingTime;
+    const input = qqButtonsEnabled(session, config)
+        ? await session.prompt(reply => {
+            replySession = reply;
+            return reply.stripped.content;
+        }, { timeout })
+        : await session.prompt(timeout);
     // 处理input，检测是否为数字
     let playerId;
     // prompt超时
@@ -69,6 +92,9 @@ export async function commandBindPlayer(config, session, server) {
     if (config.RemoteDBSwitch) {
         const tempData = await (0, remoteDB_1.bindPlayerVerify)(config.RemoteDBUrl, session.platform, session.userId, server, playerId, 'bind');
         if (tempData.status != 'success') {
+            if (typeof tempData.data === 'string' && tempData.data.trimEnd().endsWith('都与验证码不匹配')) {
+                return bindingMismatch(config, replySession, server, prefix, tempData.data);
+            }
             return tempData.data;
         }
         else {
@@ -104,7 +130,8 @@ export async function commandBindPlayer(config, session, server) {
             return result;
         }
         else {
-            return `错误: \n评论为: "${player.profile.introduction}", \n卡组名为: "${player.profile.mainUserDeck.deckName}", \n都与验证码不匹配`;
+            const message = `错误: \n评论为: "${player.profile.introduction}", \n卡组名为: "${player.profile.mainUserDeck.deckName}", \n都与验证码不匹配`;
+            return bindingMismatch(config, replySession, server, prefix, message);
         }
     }
 }
@@ -170,21 +197,26 @@ export async function commandUnbindPlayer(config, session, server, index) {
         }
     }
 }
-export function unboundPlayerReply(config, session, message: string, server?: Server_1.Server, scope: 'team' | 'query' = 'query') {
-    const title = '请先绑定玩家';
-    const command = server === undefined ? '绑定玩家' : `绑定玩家 ${Server_1.Server[server]}`;
-    const target = server === undefined ? '当前主服务器' : config_1.serverNameFullList[server];
+export function bindingPrompt(config, session, mainServer: Server_1.Server, message = '', context: 'query' | 'team' | 'settlement' = 'query') {
+    const title = message ? '请先绑定玩家' : '绑定玩家';
+    const scope = context === 'team' ? 'team' : 'query';
+    const cnOnly = context === 'settlement';
+    const rows = bindingRows(mainServer, cnOnly);
+    const prefix = session.stripped?.prefix || '';
+    const commands = rows.flat().map(({ label, command }) => `${label}请发送「${prefix}${command}」`);
     const steps = [
         '② 在游戏里，把个人签名或当前使用的乐队编队名称改成验证码并保存。',
         '③ 回到本次对话，只发送数字玩家 ID，等待验证结果。',
     ];
-    const guide = (first) => [message.trim(), '', first, ...steps].join('\n');
-    const fallback = title + '\n' + guide(`① 发送「${session.stripped?.prefix || ''}${command}」获取${target}的验证码，指令后不用加玩家 ID。`);
+    const guide = (first: string) => [...(message ? [message.trim(), ''] : []), first, ...steps].join('\n');
+    const fallback = title + '\n' + guide(['① 发送对应指令获取验证码，无需切换主服务器，也不用填写玩家 ID。', ...commands].join('\n'));
     if (!qqButtonsEnabled(session, config, scope)) return fallback;
     return replyWithActions(session, config, [], {
         title,
-        description: guide(`① 点击下方「绑定玩家」发送指令，获取${target}的验证码。此时不用填玩家 ID。`),
-        rows: [[{ label: '绑定玩家', command }]],
+        description: guide(cnOnly
+            ? '① 点击「绑定国服账号」发送指令，获取验证码。此时不用填玩家 ID。'
+            : '① 选择游戏账号所在的服务器，发送指令获取验证码。无需切换主服务器，也不用填写玩家 ID。'),
+        rows,
         personal: true,
         fallback,
     }, scope);
@@ -208,7 +240,8 @@ export async function commandPlayerInfo(config, session, index) {
     }
     let playerInList;
     if (user.userPlayerList.length == 0) {
-        return unboundPlayerReply(config, session, '未绑定任何玩家', server);
+        const message = server === undefined ? '未绑定任何玩家' : `未绑定任何玩家。本次查询使用${config_1.serverNameFullList[server]}账号。`;
+        return bindingPrompt(config, session, user.mainServer, message);
     }
     if (index != undefined) {
         if (!Number.isSafeInteger(Number(index)) || index > user.userPlayerList.length || index < 1) {
@@ -219,7 +252,7 @@ export async function commandPlayerInfo(config, session, index) {
     else {
         const target = server ?? user.mainServer;
         if (!user.userPlayerList.some(player => player.server == target)) {
-            return unboundPlayerReply(config, session, `尚未绑定${config_1.serverNameFullList[target]}玩家`, server);
+            return bindingPrompt(config, session, user.mainServer, `尚未绑定${config_1.serverNameFullList[target]}玩家`);
         }
         playerInList = (0, userDB_1.getUserPlayerByUser)(user, target);
     }
@@ -247,10 +280,10 @@ export async function commandPlayerList(config, session) {
         }
         result += `当前默认玩家绑定信息ID: ${user.userPlayerIndex + 1}\n`;
     }
-    result += `当前主服务器: ${config_1.serverNameFullList[user.mainServer]}\n`;
-    result += `默认显示服务器顺序: ${user.displayedServerList.map(s => config_1.serverNameFullList[s]).join(", ")}\n`;
+    result += `当前主服务器: ${config_1.serverNameFullList[user.mainServer] ?? '未设置'}\n`;
+    result += `默认显示服务器顺序: ${(user.displayedServerList ?? config_1.globalDefaultServer).map(s => config_1.serverNameFullList[s]).join(", ")}\n`;
     result += `默认镜像谱面: ${user.defaultMirrorChart ? '开启' : '关闭'}\n`;
-    if (!user.userPlayerList.length) return unboundPlayerReply(config, session, result);
+    if (!user.userPlayerList.length) return bindingPrompt(config, session, user.mainServer, result);
     return result;
 }
 // 切换玩家绑定信息ID
@@ -262,7 +295,7 @@ export async function commandSwitchPlayerIndex(config, session, index) {
     catch (error) {
         return error.message;
     }
-    if (!user.userPlayerList.length) return unboundPlayerReply(config, session, '未绑定任何玩家');
+    if (!user.userPlayerList.length) return bindingPrompt(config, session, user.mainServer, '未绑定任何玩家');
     if (index < 1 || index > user.userPlayerList.length) {
         return '错误: 无效的绑定信息ID';
     }
