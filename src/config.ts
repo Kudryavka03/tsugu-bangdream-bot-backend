@@ -31,7 +31,7 @@ export const BestdoriapiPath = { //Bestdori网站的列表api路径
     'stamps': '/api/stamps/all.2.json',
     'deco': '/api/deco/pins.all.3.json'
 }
-export const bindingPlayerPromptWaitingTime: number = 5 * 60 * 10000
+export const bindingPlayerPromptWaitingTime = 10 * 60 * 1000
 var prod = false
 export const Bestdoriurl: string = prod?'https://bestdori.com':'https://bestdori.com'; //Bestdori网站的url，BD跟车站应该都是在香港的，部署在香港访问更快。原URL https://bestdori.com
 export const BandoriStationurl: string = 'https://api.bandoristation.com/'; //BandoriStation网站的url

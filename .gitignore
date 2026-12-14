@@ -78,3 +78,4 @@ tests/legacy-tsugu.test.js
 !/tests/tier-suggestion.test.js
 !/tests/history-tiers.test.js
 !/tests/search-event-cards.test.js
+!/tests/binding-retry.test.js

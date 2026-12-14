@@ -45,31 +45,27 @@ export async function changeUserData(RemoteDBUrl, platform, userId, update) {
         return parseError(e);
     }
 }
-export async function bindPlayerRequest(RemoteDBUrl, platform, userId) {
+async function bindingRequest(url: string, payload: object) {
     try {
-        const url = `${RemoteDBUrl}/user/bindPlayerRequest`;
-        const postData = { platform, userId };
-        const result = await requestWithTiming('POST', url, (client) => client.post(url, postData), remoteDBLogger, postData);
-        if (!statusCodeList.includes(result.status)) {
-            throw new Error();
-        }
+        // Preserve verification error codes without logging IDs or the challenge.
+        const result = await requestWithTiming('POST', url, client => client.post(url, payload, {
+            validateStatus: status => statusCodeList.includes(status),
+        }), remoteDBLogger);
         return result.data;
     }
     catch (e) {
-        return parseError(e);
+        return { status: 'fail', data: e.response?.data?.data || '错误: 远程服务器未知错误\n或无法连接至服务器' };
     }
 }
-export async function bindPlayerVerify(RemoteDBUrl, platform, userId, server, playerId, bindingAction) {
-    try {
-        const url = `${RemoteDBUrl}/user/bindPlayerVerification`;
-        const postData = { platform, userId, server, playerId, bindingAction };
-        const result = await requestWithTiming('POST', url, (client) => client.post(url, postData), remoteDBLogger, postData);
-        if (!statusCodeList.includes(result.status)) {
-            throw new Error();
-        }
-        return result.data;
-    }
-    catch (e) {
-        return parseError(e);
-    }
+
+export function bindPlayerRequest(RemoteDBUrl, platform, userId, bindingAction?: 'bind' | 'unbind') {
+    return bindingRequest(`${RemoteDBUrl}/user/bindPlayerRequest`, { platform, userId, bindingAction });
+}
+
+export function bindPlayerVerify(RemoteDBUrl, platform, userId, server, playerId, bindingAction, bindingId?: string) {
+    return bindingRequest(`${RemoteDBUrl}/user/bindPlayerVerification`, { platform, userId, server, playerId, bindingAction, bindingId });
+}
+
+export function cancelPlayerBinding(RemoteDBUrl, platform, userId, bindingId: string) {
+    return bindingRequest(`${RemoteDBUrl}/user/cancelPlayerBinding`, { platform, userId, bindingId });
 }

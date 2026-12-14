@@ -9,6 +9,9 @@ import * as Server_1 from "./Server";
 - mode=3 放入队列持续等待新鲜数据
 */
 export class Player {
+    isExist: boolean;
+    initError: boolean;
+    profile: { introduction?: string; mainUserDeck?: { deckName?: string } };
     constructor(playerId, server) {
         this.isExist = false;
         this.initError = false;
@@ -24,12 +27,14 @@ export class Player {
         try {
             var playerData = await (0, getApi_1.callAPIAndCacheResponse)(`${config_1.Bestdoriurl}/api/player/${Server_1.Server[this.server]}/${this.playerId}?mode=${mode}`, cacheTime);
         }
-        catch {
+        catch (error) {
             this.isExist = false;
-            this.initError = true;
+            const response = error?.response;
+            this.initError = !(response?.status === 404 || response?.data?.result === false ||
+                response?.data?.error?.code === 'BANDORI_PLAYER_NOT_FOUND');
             return;
         }
-        if (!playerData["result"] || playerData['data']['profile'] == null) {
+        if (!playerData?.result || playerData.data?.profile == null) {
             this.isExist = false;
             return;
         }

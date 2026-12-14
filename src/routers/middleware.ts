@@ -15,7 +15,8 @@ export const jsonRequestBodyMiddleware: RequestHandler[] = [
         if (requestsWithJsonBody.delete(req)) {
             let body: string;
             try {
-                body = JSON.stringify(req.body, (key, value) => key === 'bandoriStationToken' ? '[REDACTED]' : value);
+                body = JSON.stringify(req.body, (key, value) =>
+                    key === 'bandoriStationToken' || key === 'bindingId' ? '[REDACTED]' : value);
             } catch {
                 body = '[Unserializable JSON]';
             }

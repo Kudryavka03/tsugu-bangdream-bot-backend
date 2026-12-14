@@ -1,15 +1,13 @@
 // @ts-nocheck
 import * as Server_1 from "../types/Server";
-import * as Player_1 from "../types/Player";
 import * as config_1 from "../config";
 import * as searchPlayer_1 from "./searchPlayer";
-import * as utils_1 from "./utils";
 import * as utils_2 from "../utils";
 import * as remoteDB_1 from "../api/remoteDB";
 import * as userDB_1 from "../database/userDB";
 import { qqButtonsEnabled, replyWithActions } from '../qqCards';
 import { bindingRows } from './qqActions';
-import { escapeQQMarkdown } from '../api/replyPanel';
+import { startBinding } from './playerBinding';
 export async function getUser(session, config) {
     let user;
     // 如果开启了远程数据库，则从远程数据库获取用户数据
@@ -25,115 +23,17 @@ export async function getUser(session, config) {
     }
     return user;
 }
-function bindingMismatch(config, session, server: Server_1.Server, prefix: string, message: string) {
-    const command = `绑定玩家 ${Server_1.Server[server]}`;
-    const fallback = `${message}\n发送「${prefix}${command}」重新获取验证码。`;
-    if (!qqButtonsEnabled(session, config)) return fallback;
-    return replyWithActions(session, config, [], {
-        title: `绑定${config_1.serverNameFullList[server]}账号失败`,
-        description: escapeQQMarkdown(message.replace(/^错误[:：]\s*/, '')),
-        rows: [[{ label: '重新绑定', command }]],
-        personal: true,
-        fallback,
-    }, 'query', prefix);
-}
 
-// 绑定玩家
+// 裸指令只显示选服菜单，选定服务器后才申请验证码。
 export async function commandBindPlayer(config, session, server?: Server_1.Server) {
     let user;
     try {
         user = await getUser(session, config);
-    }
-    catch (error) {
+    } catch (error) {
         return error.message;
     }
     if (server === undefined) return bindingPrompt(config, session, user.mainServer);
-    // 生成验证码
-    let tempID;
-    // 如果使用远程服务器，则从远程服务器获取验证码
-    if (config.RemoteDBSwitch) {
-        const tempData = await (0, remoteDB_1.bindPlayerRequest)(config.RemoteDBUrl, session.platform, session.userId);
-        if (tempData.status != 'success') {
-            return tempData.data;
-        }
-        tempID = tempData.data.verifyCode;
-    }
-    else {
-        // 生成从10000到99999的随机数，且不包含64和89
-        tempID = (0, utils_1.generateVerifyCode)();
-    }
-    await session.send([
-        `正在绑定${config_1.serverNameFullList[server]}玩家，本次验证码为`,
-        String(tempID),
-        '请在游戏里把个人签名（评论）或当前使用的乐队编队名称改成上面的验证码并保存。',
-        '然后回到本次对话，只发送你的数字玩家 ID。',
-    ].join('\n'));
-    // 用玩家 ID 消息回复重试按钮，保留原指令的前缀。
-    const prefix = session.stripped?.prefix || '';
-    let replySession = session;
-    const timeout = config_1.bindingPlayerPromptWaitingTime;
-    const input = qqButtonsEnabled(session, config)
-        ? await session.prompt(reply => {
-            replySession = reply;
-            return reply.stripped.content;
-        }, { timeout })
-        : await session.prompt(timeout);
-    // 处理input，检测是否为数字
-    let playerId;
-    // prompt超时
-    if (!input) {
-        return '错误: 等待超时';
-    }
-    playerId = parseInt(input);
-    if (Number.isNaN(playerId)) {
-        return '错误: 无效的玩家id';
-    }
-    // 验证玩家信息，如果使用远程服务器，则从远程服务器获取验证码
-    if (config.RemoteDBSwitch) {
-        const tempData = await (0, remoteDB_1.bindPlayerVerify)(config.RemoteDBUrl, session.platform, session.userId, server, playerId, 'bind');
-        if (tempData.status != 'success') {
-            if (typeof tempData.data === 'string' && tempData.data.trimEnd().endsWith('都与验证码不匹配')) {
-                return bindingMismatch(config, replySession, server, prefix, tempData.data);
-            }
-            return tempData.data;
-        }
-        else {
-            // 修改玩家绑定信息
-            // 清除验证码，将绑定状态设为 Success
-            session.send(`绑定 ${config_1.serverNameFullList[server]} 玩家 ${playerId} 成功, 正在生成玩家状态图片`);
-            user.platform = session.platform;
-            user.userId = session.userId;
-            const result = (0, utils_2.paresMessageList)(await (0, searchPlayer_1.commandSearchPlayer)(config, playerId, server));
-            return result;
-        }
-    }
-    else {
-        const player = new Player_1.Player(playerId, server);
-        await session.send(`正在验证玩家信息${playerId}，请稍后...`);
-        await player.initFull();
-        if (player.initError) {
-            return '错误: 请求api超时, 请稍后重试';
-        }
-        else if (!player.isExist) {
-            return `错误: 不存在玩家${playerId}`;
-        }
-        else if (player.profile.mainUserDeck.deckName == tempID.toString() || player.profile.introduction == tempID.toString()) {
-            const userPlayerInList = { playerId, server };
-            try {
-                await (0, userDB_1.updateUserPlayerList)(session, 'bind', userPlayerInList, true);
-            }
-            catch (e) {
-                return e.message;
-            }
-            session.send(`绑定 ${config_1.serverNameFullList[server]} 玩家ID: ${playerId} 成功, 正在生成玩家状态图片`);
-            const result = (0, utils_2.paresMessageList)(await (0, searchPlayer_1.commandSearchPlayer)(config, playerId, server));
-            return result;
-        }
-        else {
-            const message = `错误: \n评论为: "${player.profile.introduction}", \n卡组名为: "${player.profile.mainUserDeck.deckName}", \n都与验证码不匹配`;
-            return bindingMismatch(config, replySession, server, prefix, message);
-        }
-    }
+    return startBinding(config, session, server);
 }
 // 解绑玩家，如果使用远程服务器，需要验证
 export async function commandUnbindPlayer(config, session, server, index) {

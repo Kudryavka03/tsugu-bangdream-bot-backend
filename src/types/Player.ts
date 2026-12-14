@@ -46,6 +46,7 @@ export class Player {
     playerId: number;
     isExist: boolean = false;
     initError: boolean = false;
+    notFound = false;
     cache: boolean;
     time: number;
     profile: {
@@ -237,6 +238,7 @@ export class Player {
         }
 
         let normalized: { cache: boolean; time: number; profile: any } | null = null;
+        let notFound = false;
         for (let i = 0; i < candidates.length; i++) {
             const dataSrc = candidates[i];
             const hasFallback = i < candidates.length - 1;
@@ -246,15 +248,21 @@ export class Player {
                 if (normalized) {
                     break;
                 }
+                const response = playerData as { result?: boolean; data?: { profile?: unknown }; error?: { code?: string } };
+                notFound ||= response?.result === false || response?.error?.code === 'BANDORI_PLAYER_NOT_FOUND'
+                    || (response?.result === true && response.data?.profile === null);
                 if (hasFallback) {
                     logger('Player', `Player data source returned empty/invalid payload (${dataSrc}), falling back`);
                 }
             } catch (err: any) {
+                notFound ||= err?.response?.status === 404 || err?.response?.data?.result === false
+                    || err?.response?.data?.error?.code === 'BANDORI_PLAYER_NOT_FOUND';
                 if (hasFallback) {
                     logger('Player', `Player data source failed (${dataSrc}): ${err?.message || err}, falling back`);
                 }
             }
         }
+        this.notFound = !normalized && notFound;
         if (!normalized) {
             this.isExist = false;
             this.initError = true;

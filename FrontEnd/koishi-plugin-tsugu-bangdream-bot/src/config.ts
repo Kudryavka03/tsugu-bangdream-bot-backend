@@ -5,7 +5,7 @@ export const assetsRootPath = path.join(projectRoot, '/assets');
 export const configPath = path.join(projectRoot, '/config');
 export const carKeywordPath = path.join(configPath, '/car_keyword.json');
 export const cacheRootPath = path.join(projectRoot, '/cache');
-export const bindingPlayerPromptWaitingTime = 5 * 60 * 10000; //绑定玩家的等待时间
+export const bindingPlayerPromptWaitingTime = 10 * 60 * 1000;
 export const Bestdoriurl = 'https://bestdori.com'; //Bestdori网站的url
 export const BandoriStationurl = 'https://api.bandoristation.com/'; //BandoriStation网站的url
 export enum Server {

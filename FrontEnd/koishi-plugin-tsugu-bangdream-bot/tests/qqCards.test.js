@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { App } = require('koishi')
+const { App, Argv } = require('koishi')
 const { apply, Config } = require('../lib')
 const { replyWithActions } = require('../lib/qqCards')
 const backend = require('../lib/api/getReplyFromBackend')
@@ -182,50 +182,170 @@ test('remote binding uses the saved primary server and waits for a specific serv
     const answer = await run('en')
     assert.equal(code.mock.callCount(), 1)
     assert.equal(verify.mock.callCount(), 1)
-    assert.deepEqual(verify.mock.calls[0].arguments.slice(-3), [1, 54321, 'bind'])
+    assert.deepEqual(verify.mock.calls[0].arguments.slice(3, 6), [1, 54321, 'bind'])
     assert.equal(profile.mainServer, 0)
     assert.equal(lookup.mock.callCount(), 1)
     assert.equal(answer[0].type, 'img')
 })
 
-test('a mismatched code offers only the original user a retry on the selected server', async t => {
-    const { commandBindPlayer } = require('../lib/commands/user')
-    const remote = require('../lib/api/remoteDB')
-    const user = { tsugu: { mainServer: 3, userPlayerList: [] } }
-    const message = '错误: \n评论为: "Holiday!!", \n卡组名为: "332", \n都与验证码不匹配'
-    t.mock.method(remote, 'getRemoteDBUserData', async () => ({ status: 'success', data: user.tsugu }))
-    const code = t.mock.method(remote, 'bindPlayerRequest', async () => ({ status: 'success', data: { verifyCode: 12345 } }))
-    const verify = t.mock.method(remote, 'bindPlayerVerify', async () => ({ status: 'fail', data: message }))
+const mismatch = '错误: \n评论为: "Holiday!!", \n卡组名为: "332", \n都与验证码不匹配'
+const tenMinutes = 10 * 60 * 1000
+
+function bindingFlow(t, options = {}) {
+    const app = new App()
+    t.after(() => app.stop())
+    apply(app, Config({ httpKeepWarm: false, plateListenerHost: '127.0.0.1', plateListenerPort: 0, ...options }))
+    const user = { authority: 1, tsugu: { mainServer: 3, userPlayerList: [] } }
+    const code = t.mock.method(require('../lib/commands/utils'), 'generateVerifyCode', () => 12345)
+    const lookup = t.mock.method(backend, 'getReplyFromBackend', async () => [picture])
+    const profiles = []
+    const state = { missing: false, matched: false }
     t.mock.method(require('../lib/types/Player').Player.prototype, 'initFull', async function () {
-        this.isExist = true
-        this.profile = { introduction: 'Holiday!!', mainUserDeck: { deckName: '332' } }
+        profiles.push([this.server, this.playerId])
+        this.isExist = !state.missing
+        this.profile = { introduction: state.matched ? '12345' : 'Holiday!!', mainUserDeck: { deckName: '332' } }
     })
-    for (const RemoteDBSwitch of [false, true]) {
-        const reply = session({ messageId: 'player-id-message', stripped: { content: '54321' } })
-        const start = session({ user, stripped: { prefix: '/' }, prompt: callback => callback(reply) })
-        const result = await commandBindPlayer({ RemoteDBSwitch }, start, 0)
-        assert.deepEqual(result, [])
-        assert.equal(start.api.length, 0)
-        assert.equal(reply.api.length, 1)
-        const { markdown, keyboard, msg_id } = reply.api[0].data
-        assert.equal(msg_id, 'player-id-message')
-        assert.match(markdown.content, /日服[\s\S]*Holiday!![\s\S]*332[\s\S]*都与验证码不匹配/)
-        const buttons = keyboard.content.rows.flatMap(row => row.buttons)
-        assert.equal(buttons.length, 1)
-        assert.equal(buttons[0].render_data.label, '重新绑定')
-        assert.equal(buttons[0].action.data, '/绑定玩家 jp')
-        assert.deepEqual(buttons[0].action.permission, { type: 0, specify_user_ids: ['openid-member'] })
+    async function run(line, id, extra = {}) {
+        const prefix = line.startsWith('/') ? '/' : ''
+        const s = session({ user, selfId: 'bot', stripped: { prefix }, resolve: x => x, text: x => x, ...extra })
+        s.bot.selfId = 'bot'
+        const input = session({ user, selfId: 'bot', messageId: 'player-id-message', stripped: { content: id } })
+        input.bot.selfId = 'bot'
+        s.prompt = async callback => {
+            assert.ok(id, 'unexpected request for another player ID')
+            return typeof callback === 'function' ? callback(input) : id
+        }
+        const argv = Argv.parse(line.slice(prefix.length))
+        argv.session = s
+        const command = app.$commander.resolveCommand(argv)
+        assert.ok(command, line)
+        assert.equal(argv.error, '')
+        const reply = await command.execute({ ...argv, session: s })
+        const panels = [...s.api, ...input.api]
+        assert.ok(panels.length <= 1)
+        const data = panels[0]?.data
+        const rows = data?.keyboard.content.rows.map(row => row.buttons) ?? []
+        for (const btn of rows.flat()) {
+            assert.deepEqual(btn.action.permission, { type: 0, specify_user_ids: ['openid-member'] })
+            assert.ok(btn.action.data.startsWith(prefix))
+            assert.doesNotMatch(btn.action.data, /\b(?:12345|54321)\b/)
+        }
+        return {
+            reply, data, labels: rows.map(row => row.map(btn => btn.render_data.label)),
+            click: (label, nextId, actor) => {
+                const button = rows.flat().find(btn => btn.render_data.label === label)
+                assert.ok(button, label)
+                return run(button.action.data, nextId, actor)
+            },
+        }
     }
+    return { user, state, code, profiles, lookup, run }
+}
+
+test('missing ID offers two other servers and re-entry, keeping the same verification code', async t => {
+    const { run, user, state, code, profiles, lookup } = bindingFlow(t)
+    state.missing = true
+    const missing = await run('/绑定玩家 jp', '54321')
+    assert.deepEqual(missing.labels, [['绑定国服账号', '绑定国际服账号'], ['重新输入ID']])
+    const switched = await missing.click('绑定国际服账号')
+    assert.deepEqual(switched.labels, [['绑定国服账号', '绑定日服账号'], ['重新输入ID']])
+    state.missing = false
+    state.matched = true
+    const success = await switched.click('重新输入ID', '76543')
+    assert.equal(success.reply[0].type, 'img')
+    assert.deepEqual(profiles, [[0, 54321], [1, 54321], [1, 76543]])
+    assert.deepEqual(user.tsugu.userPlayerList, [{ server: 1, playerId: 76543 }])
+    assert.equal(user.tsugu.mainServer, 3)
     assert.equal(code.mock.callCount(), 1)
-    assert.equal(verify.mock.callCount(), 1)
+    assert.equal(lookup.mock.callCount(), 1)
+})
+
+test('invalid re-entry and stale buttons cannot reuse the previous player ID', async t => {
+    const { run, state, profiles, code } = bindingFlow(t)
+    state.missing = true
+    const missing = await run('/绑定玩家 cn', '54321')
+    const invalid = await missing.click('重新输入ID', '123abc')
+    assert.deepEqual(invalid.labels, [['重新输入ID', '取消绑定']])
+    await missing.click('绑定日服账号')
+    assert.deepEqual(profiles, [[3, 54321]])
+    await invalid.click('取消绑定')
+    const cancelled = await invalid.click('重新输入ID')
+    assert.match(String(cancelled.reply), /失效/)
+    assert.equal(code.mock.callCount(), 1)
+})
+
+test('only the original session can recheck the same player after editing the signature', async t => {
+    const { run, user, state, code, profiles } = bindingFlow(t)
+    const failed = await run('/绑定玩家 jp', '54321')
+    assert.equal(failed.data.msg_id, 'player-id-message')
+    assert.match(failed.data.markdown.content, /Holiday!![\s\S]*332[\s\S]*都与验证码不匹配/)
+    assert.deepEqual(failed.labels, [['重新验证', '取消绑定']])
+    state.matched = true
+    await failed.click('重新验证', undefined, { userId: 'other-user' })
+    await failed.click('重新验证', undefined, { channelId: 'other-group' })
+    assert.equal(profiles.length, 1)
+    const success = await failed.click('重新验证')
+    assert.equal(success.reply[0].type, 'img')
+    await failed.click('重新验证')
+    assert.deepEqual(profiles, [[0, 54321], [0, 54321]])
+    assert.deepEqual(user.tsugu.userPlayerList, [{ server: 0, playerId: 54321 }])
+    assert.equal(code.mock.callCount(), 1)
+})
+
+test('the ten-minute ID window is not extended by changing server, re-entering the ID or rechecking', async t => {
+    const { run, user, state, code, profiles } = bindingFlow(t)
+    let now = Date.now()
+    t.mock.method(Date, 'now', () => now)
+    state.missing = true
+    const first = await run('/绑定玩家 jp', '54321')
+    now += tenMinutes - 1000
+    const switched = await first.click('绑定国服账号')
+    state.missing = false
+    const changed = await switched.click('重新输入ID', '98765')
+    const retry = await changed.click('重新验证')
+    assert.equal(profiles.length, 4)
+    now += 1000
+    state.matched = true
+    const expired = await retry.click('重新验证')
+    assert.match(String(expired.reply), /过期|超时|失效|重新绑定/)
+    assert.equal(profiles.length, 4)
+    assert.equal(code.mock.callCount(), 1)
     assert.deepEqual(user.tsugu.userPlayerList, [])
-    const plain = session({ user, prompt: async () => '54321' })
-    const text = await commandBindPlayer({ qqButtons: 'off' }, plain, 1)
-    assert.match(text, /都与验证码不匹配[\s\S]*绑定玩家 en/)
-    assert.equal(plain.api.length, 0)
-    verify.mock.mockImplementation(async () => ({ status: 'fail', data: '错误: 玩家不存在' }))
-    assert.equal(await commandBindPlayer({ RemoteDBSwitch: true }, plain, 1), '错误: 玩家不存在')
-    assert.equal(plain.api.length, 0)
+})
+
+test('remote failures reuse the binding ID and cancellation does not unbind any saved player', async t => {
+    const { run, user, lookup } = bindingFlow(t, { RemoteDBSwitch: true })
+    user.tsugu.userPlayerList = [{ server: 3, playerId: 42 }]
+    const remote = require('../lib/api/remoteDB')
+    t.mock.method(remote, 'getRemoteDBUserData', async () => ({ status: 'success', data: user.tsugu }))
+    const code = t.mock.method(remote, 'bindPlayerRequest', async () => ({
+        status: 'success', data: { verifyCode: 12345, bindingId: 'original-attempt', expiresAt: Date.now() + tenMinutes },
+    }))
+    const verify = t.mock.method(remote, 'bindPlayerVerify', async () => ({
+        status: 'failed', reason: 'PLAYER_NOT_FOUND', data: '没有该玩家',
+    }))
+    const cancel = t.mock.method(remote, 'cancelPlayerBinding', async () => ({ status: 'success' }))
+    const missing = await run('/绑定玩家 jp', '54321')
+    verify.mock.mockImplementation(async () => ({ status: 'failed', reason: 'CODE_MISMATCH', data: mismatch }))
+    const failed = await missing.click('重新输入ID', '98765')
+    const retry = await failed.click('重新验证')
+    await retry.click('取消绑定')
+    await retry.click('重新验证')
+    assert.equal(code.mock.callCount(), 1)
+    assert.deepEqual(verify.mock.calls.map(c => c.arguments.slice(3)), [
+        [0, 54321, 'bind', 'original-attempt'], [0, 98765, 'bind', 'original-attempt'], [0, 98765, 'bind', 'original-attempt'],
+    ])
+    assert.equal(cancel.mock.callCount(), 1)
+    assert.equal(cancel.mock.calls[0].arguments.at(-1), 'original-attempt')
+    assert.equal(lookup.mock.callCount(), 0)
+    assert.deepEqual(user.tsugu.userPlayerList, [{ server: 3, playerId: 42 }])
+})
+
+test('disabled keyboards show text alternatives for a mismatch', async t => {
+    const { run } = bindingFlow(t, { qqButtons: 'off' })
+    const result = await run('/绑定玩家 en', '54321')
+    assert.match(String(result.reply), /都与验证码不匹配[\s\S]*重新验证[\s\S]*取消绑定/)
+    assert.equal(result.data, undefined)
 })
 
 test('unbound player status embeds the same personal server choices in a single message', async t => {

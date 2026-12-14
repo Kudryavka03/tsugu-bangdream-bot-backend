@@ -30,6 +30,7 @@ import * as songMeta_1 from "./commands/songMeta";
 import * as roomNumber_1 from "./commands/roomNumber";
 import * as roomList_1 from "./commands/roomList";
 import * as user_1 from "./commands/user";
+import { resumeBinding } from './commands/playerBinding';
 import * as songChart_1 from "./commands/songChart";
 import * as eventStage_1 from "./commands/eventStage";
 import * as songRandom_1 from "./commands/songRandom";
@@ -435,12 +436,14 @@ export function apply(ctx: Context, config: Config) {
         return await (0, user_1.commandSwitchDefaultMirrorChart)(config, session, parsed);
     });
     registerCommand('绑定玩家 [serverName:text]', '绑定玩家信息', cmdConfig)
-        .usage('发送「绑定玩家」选择游戏账号所在的服务器，也可直接发送「绑定玩家 jp」等指令。无需切换主服务器。收到验证码前不用填写玩家 ID。')
+        .usage('发送「绑定玩家」选择游戏账号所在的服务器，也可直接发送「绑定玩家 jp」等指令。收到验证码后再填写玩家 ID。提交 ID 后 10 分钟内可以重输 ID、换服或重新验证，超时请重新发起绑定。')
         .example('绑定玩家 jp')
         .userFields(['tsugu'])
         .action(async ({ session }, serverName) => {
         const name = serverName?.trim().toLowerCase();
         if (!name) return user_1.commandBindPlayer(config, session);
+        const resumed = resumeBinding(config, session, name);
+        if (resumed !== undefined) return resumed;
         let server = getServerByName(name);
         if (!isServer(server)) server = await fuzzySearch_1.serverNameFuzzySearchResult(config, name);
         if (!isServer(server)) return '错误: 服务器名未能匹配任何服务器';
