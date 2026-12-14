@@ -86,6 +86,31 @@ test('all original commands use the bound account, numeric servers and legacy JS
     assert.deepEqual(requests.at(-1).body, { eventId: 287, id: 2, mainServer: 0, useEasyBG: true, compress: false })
 })
 
+test('single-song selection omits the position, preserves numeric IDs and multiword song names, and keeps legacy masks', async t => {
+    const { run, requests } = await setup(t)
+    for (const input of ['801 ex', '1 ex', '13 ex', '123 ex']) {
+        await run('选择歌曲', input)
+        const { body, path } = requests.at(-1)
+        assert.equal(path, '/teamBuildDetail/updateSong')
+        assert.deepEqual(body, { playerId: 333, mainServer: 3, useEasyBG: true, compress: false,
+            songId: Number(input.split(' ')[0]), difficulty: 3 })
+    }
+    for (const title of ['Amore', 'FIRE BIRD', '1000 Crying Skies']) {
+        await run('组队选歌', title + ' 困难 -i 2')
+        assert.deepEqual(requests.at(-1).body, { playerId: 222, mainServer: 0, useEasyBG: true,
+            compress: false, songName: title, difficulty: 2 })
+    }
+    await run('选择歌曲', '1 801 ex')
+    assert.equal(requests.at(-1).body.id, 1)
+    assert.equal(requests.at(-1).body.songId, 801)
+    await run('选择歌曲', '3 FIRE BIRD sp')
+    assert.equal(requests.at(-1).body.id, 4)
+    assert.equal(requests.at(-1).body.songName, 'FIRE BIRD')
+    const count = requests.length
+    assert.match(await run('选择歌曲', '801'), /选择歌曲 801 ex/)
+    assert.equal(requests.length, count)
+})
+
 test('scope, authorities, old calcBackendUrl and new solver options are respected', async t => {
     const { run, requests } = await setup(t, { calcBackendUrl: true })
     await run('组队计算', '--server 日服')

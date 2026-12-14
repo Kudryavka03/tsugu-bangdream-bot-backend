@@ -48,7 +48,8 @@ function stub(name, exports) {
     require.cache[id] = { id, filename: id, loaded: true, exports }
 }
 const main = {
-    songs: { 2: { difficulty: { 3: {} } }, 4: { difficulty: { 2: {} } }, 6: { difficulty: { 3: {} } } },
+    songs: { 2: { difficulty: { 3: {} } }, 4: { difficulty: { 2: {} } }, 6: { difficulty: { 3: {} } },
+        801: { difficulty: { 2: {}, 3: {} } } },
     meta: {}, characters: { 1: { bandId: 1 }, 6: { bandId: 2 } }, events: {},
     skills: { 1: { duration: [3, 4, 5, 6, 7] } },
     cards: Object.fromEntries([
@@ -153,7 +154,13 @@ test('card writes narrow IDs and reject unknown conditions instead of silently b
 test('team HTTP routes preserve old card inputs and song masks and accept explicit growth and slot', async t => {
     const express = require('express')
     const { once } = require('node:events')
-    const { db, writes } = mockDatabase({ currentEvent: 12, eventSongs: { 12: [{}, {}, {}] } })
+    const event = { characters: [{ characterId: 1 }], attributes: [], startAt: [], endAt: [] }
+    main.events = {
+        12: { ...event, eventType: 'medley' }, 13: { ...event, eventType: 'challenge' },
+        332: { ...event, eventType: 'versus' },
+    }
+    const player = { currentEvent: 12, eventSongs: { 12: [{}, {}, {}], 13: [{}], 332: [{}] } }
+    const { db, writes } = mockDatabase(player)
     stub('@/database/playerDB', { PlayerDB: class { constructor() { return db } } })
     stub('@/view/teamBuildDetail', { drawTeamBuildDetail: async (_player, _server, _bg, _compress, page) =>
         [page === 1 ? 'ok' : String(page)] })
@@ -194,6 +201,22 @@ test('team HTTP routes preserve old card inputs and song masks and accept explic
         assert.deepEqual(writes.at(-1), { $set: { cardList: {} } })
     }
 
+    const beforeMissingSlot = writes.length
+    const missingSlot = await (await post('updateSong', { songId: 801, difficulty: 3 })).json()
+    assert.match(missingSlot[0].string, /组曲需要指定曲位/)
+    assert.equal(writes.length, beforeMissingSlot)
+    player.currentEvent = 332
+    const single = await (await post('updateSong', { songId: 801, difficulty: 3 })).json()
+    assert.equal(single[0].string, 'ok')
+    assert.deepEqual(writes.at(-1).$set, { 'eventSongs.332.0': { songId: 801, difficulty: 3 } })
+    await post('updateSong', { id: 1, songId: 801, difficulty: 2 })
+    assert.deepEqual(writes.at(-1).$set, { 'eventSongs.332.0': { songId: 801, difficulty: 2 } })
+    player.currentEvent = 13
+    await post('updateSong', { songName: '唯一歌曲', difficulty: 2 })
+    assert.deepEqual(writes.at(-1).$set, { 'eventSongs.13.0': { songId: 4, difficulty: 2 } })
+    player.currentEvent = 12
+    await post('updateSong', { id: 0, songId: 2, difficulty: 3 })
+    assert.deepEqual(Object.keys(writes.at(-1).$set), ['eventSongs.12.0'])
     await post('updateSong', { slot: 2, songId: 2, difficulty: 3 })
     assert.deepEqual(Object.keys(writes.at(-1).$set), ['eventSongs.12.2'])
     await post('updateSong', { id: 3, songId: 2, difficulty: 3 })

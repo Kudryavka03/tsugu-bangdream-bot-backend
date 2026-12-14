@@ -80,13 +80,14 @@ profileRoute('/importPlayerData', [], async ({ playerId, mainServer }) => {
 
 profileRoute<{ id?: number, slot?: number, songId?: number, songName?: string, difficulty: number }>('/updateSong', [
     // The standalone plugin also used -1 to indicate all three slots.
-    body('id').if(body('slot').not().exists()).isInt({ min: -1, max: 7 }).toInt(),
+    body('id').optional().isInt({ min: -1, max: 7 }).toInt(),
     body('slot').optional().isInt({ min: 0, max: 2 }).toInt(),
     body('songId').if(body('songName').not().exists()).isInt({ min: 1 }).toInt(),
     body('songName').optional().isString().trim().notEmpty().custom((_, { req }) => req.body.songId === undefined),
     body('difficulty').isInt({ min: 0, max: 4 }).toInt(),
 ], async ({ playerId, mainServer, id, slot, songId, songName, difficulty }) => {
-    const mask = slot !== undefined ? 1 << slot : id === -1 ? 7 : id || 1
+    // An omitted position must remain distinct from an explicit legacy 0 (first slot).
+    const mask = slot !== undefined ? 1 << slot : id === -1 ? 7 : id === 0 ? 1 : id
     if (songName) {
         const { resolveSongsForQuery } = await import('@/routers/searchTextInfo')
         const match = await resolveSongsForQuery([mainServer, Server.jp], songName, mainServer)

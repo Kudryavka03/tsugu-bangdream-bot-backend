@@ -5,6 +5,15 @@ import { Song, defaultSongMetaSkill } from '@/types/Song';
 import { eventTypeList, kernelAreaItemId, localAreaItemId, playerDetail } from '@/teamBuilder/types';
 import { TeamProfileError, type TeamProfileUpdate } from '@/teamBuilder/profile';
 
+function teamEvent(eventId: number) {
+  const event = new Event(eventId)
+  if (!event.isExist) throw new TeamProfileError('活动不存在')
+  if (!eventTypeList.includes(event.eventType)) {
+    throw new TeamProfileError(`活动 ${eventId} 为 ${event.eventType}，请选择组曲、对邦或挑战活动`)
+  }
+  return event
+}
+
 export class PlayerDB {
   private db
 
@@ -24,12 +33,7 @@ export class PlayerDB {
     if (!Number.isSafeInteger(eventId) || eventId <= 0) {
       throw new TeamProfileError('未选择活动，请发送 组队计算+活动id')
     }
-    const event = new Event(eventId)
-    if (!event.isExist) throw new TeamProfileError('活动不存在')
-    if (!eventTypeList.includes(event.eventType)) {
-      throw new TeamProfileError(`活动 ${eventId} 为 ${event.eventType}，请选择组曲、对邦或挑战活动`)
-    }
-
+    const event = teamEvent(eventId)
     const count = event.eventType === 'medley' ? 3 : 1
     const songs = reset ? [] : (data.eventSongs[eventId] ?? []).slice(0, count)
     if (songs.length < count) {
@@ -63,16 +67,22 @@ export class PlayerDB {
     return data
   }
 
-  async updateSong(playerId: number, mask: number, songId: number, difficulty: number) {
-    const song = new Song(songId)
-    if (!song.difficulty?.[difficulty]) throw new TeamProfileError('歌曲或难度不存在')
+  async updateSong(playerId: number, mask: number | undefined, songId: number, difficulty: number) {
     const data = await this.getPlayer(playerId)
     const eventId = data.currentEvent
     const selections = data.eventSongs[eventId]
-    if (!selections?.length) throw new TeamProfileError('未选择活动，请发送 组队计算+活动id')
+    if (!eventId || !selections?.length) throw new TeamProfileError('请先发送「组队计算 活动ID」选择活动。')
+    const medley = teamEvent(eventId).eventType === 'medley'
+    if (mask === undefined && medley) {
+      throw new TeamProfileError('组曲需要指定曲位，例如「选择歌曲 1 232 ex」。可用 13 同时修改第一、三首，或用 all 修改全部。')
+    }
+    const song = new Song(songId)
+    if (!song.difficulty?.[difficulty]) throw new TeamProfileError('歌曲或难度不存在')
+    const selectedMask = mask ?? 1
     const changes: Record<string, unknown> = {}
-    for (let i = 0; i < selections.length; i++) {
-      if (mask & (1 << i)) changes[`eventSongs.${eventId}.${i}`] = { songId, difficulty }
+    const count = medley ? Math.min(3, selections.length) : 1
+    for (let i = 0; i < count; i++) {
+      if (selectedMask & (1 << i)) changes[`eventSongs.${eventId}.${i}`] = { songId, difficulty }
     }
     if (!Object.keys(changes).length) throw new TeamProfileError('所选曲目位置超出当前活动范围')
     await this.getCollection().updateOne({ _id: data._id ?? playerId }, { $set: changes })

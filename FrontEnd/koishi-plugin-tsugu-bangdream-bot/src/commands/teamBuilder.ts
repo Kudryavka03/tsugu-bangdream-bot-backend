@@ -17,7 +17,8 @@ const guide = [
     '③ 添加卡牌 2164 2165 2168 -s 5 -b 4',
     '　 删除卡牌 2164　或「删除卡牌 all」清空卡池',
     '　 一键升级 / 重置等级　调整道具和角色加成',
-    '④ 选择歌曲 1 232 ex　曲位可填 13 或 all',
+    '④ 对邦、挑战用「选择歌曲 801 ex」',
+    '　 组曲用「选择歌曲 1 232 ex」，曲位也可填 13 或 all',
     '　 重置歌曲　恢复活动歌榜曲',
     '⑤ 开始计算　可加 --timing、--solver exact 或 --text',
     '　 查组队 287 2　查看已保存的第 2 个方案',
@@ -160,14 +161,18 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
         })
     }
 
-    bound('选择歌曲', '按曲位、歌曲 ID 或曲名和难度更换曲目')
-        .usage('选择歌曲 <曲位> <歌曲 ID 或曲名> <难度>。曲位可填 1、2、3、13、123 或 all。单曲用 1。')
+    bound('选择歌曲', '按歌曲 ID 或曲名和难度更换曲目')
+        .usage('对邦、挑战用「选择歌曲 歌曲ID或曲名 难度」。组曲在歌曲前加曲位，可填 1、2、3、13、123 或 all。')
+        .example('选择歌曲 801 ex')
         .example('选择歌曲 13 232 ex')
         .example('选择歌曲 all 306 sp')
         .action(({ session, options }, ...args) => run(session, options, async player => {
-            if (args.length < 3) return '请填写曲位、歌曲和难度，例如「选择歌曲 1 232 ex」。'
-            const id = songMask(args[0])
-            const song = args.slice(1, -1).join(' ').trim()
+            if (args.length < 2) return '请填写歌曲和难度，例如「选择歌曲 801 ex」。组曲请加曲位，例如「选择歌曲 1 232 ex」。'
+            // In two-argument commands even "1" and "13" are song IDs. Keep multiword titles intact.
+            const hasPosition = args.length > 2 && (/^([123]{1,3}|all|全部|全)$/i.test(args[0]) ||
+                (/^\d+$/.test(args[0]) && /^\d+$/.test(args[1])))
+            const id = hasPosition ? songMask(args[0]) : undefined
+            const song = args.slice(hasPosition ? 1 : 0, -1).join(' ').trim()
             if (!song) return '请填写歌曲 ID 或曲名。'
             const name = args[args.length - 1]
             let difficulty = difficultyId(name)

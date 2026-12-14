@@ -754,7 +754,7 @@ main().catch(error => {
 | `/calcResult` | 按可选 `eventId` 计算最高分方案，省略时优先用玩家已选择的活动，其次按当前活动排期。`save` 默认 `false`，可附 `description` 保存说明。可选 `hitTiming`（默认关闭）、`solverPreference`（组曲可选 `auto`、`strictExact`、`fastApproximate`）。 |
 | `/teamBuildDetail` | 查看配置。可传 `eventId` 切换组曲、挑战或对邦活动。`page` 从 1 开始，每页预览 60 张卡，计算使用全部卡牌。 |
 | `/teamBuildDetail/importPlayerData` | 从公开玩家资料导入主乐队卡牌的等级、特训、插画、技能与突破，推算剧情、潜能和角色任务，并读取可访问的区域道具。 |
-| `/teamBuildDetail/updateSong` | `songId` 与 `songName` 二选一，曲名或昵称须唯一匹配。另传 `difficulty`（0–4）及 `slot`（首曲为 0，组曲可选 0–2）。旧参数 `id` 使用位掩码 1、2、4，可组合，0 兼容首曲，-1 等同于 7（全部曲目）。 |
+| `/teamBuildDetail/updateSong` | `songId` 与 `songName` 二选一，曲名或昵称须唯一匹配。必填 `difficulty`（0–4）。对邦、挑战可省略曲位。组曲必须指定 `slot`（0–2）或旧参数 `id`，省略时保留原选曲。`id` 使用位掩码 1、2、4，可组合，0 兼容首曲，-1 等同于 7（全部曲目）。 |
 | `/teamBuildDetail/resetSong` | 将已选活动的曲目恢复为默认设置。 |
 | `/teamBuildDetail/levelUp` | 将区域道具和角色加成设为满级配置。 |
 | `/teamBuildDetail/levelReset` | 将区域道具等级和角色加成清零。 |
