@@ -2,7 +2,7 @@ import { canUseFlatSongCutoffs, getSongCutoffData, getSongCutoffPoints, SongCuto
 import { getTrackerTopData, TrackerTopDataPoint, TrackerTopDataUser } from '@/api/trackerTopData';
 import { normalizeTimestamp } from '@/components/list/time';
 import { logger } from '@/logger';
-import { Event, getCurrentOrLatestEndedEventId } from '@/types/Event';
+import { Event, getDefaultCutoffEventId, getResolvedEventTimeWindow } from '@/types/Event';
 import { Server } from '@/types/Server';
 import { evaluateSongTopScores, getSongTopReviewStart } from '@/types/songTopScoreRule';
 
@@ -86,9 +86,12 @@ function evaluateSongSnapshot(
 }
 
 function getEligibleSongReviewStart(event: Event, server: Server, now: number): number | undefined {
-    const reviewStart = getSongTopReviewStart(event.startAt[server], event.endAt[server]);
+    const window = getResolvedEventTimeWindow(event, server);
+    const startAt = window?.startAt ?? event.startAt[server];
+    const endAt = window?.endAt ?? event.endAt[server];
+    const reviewStart = getSongTopReviewStart(startAt, endAt);
     if (reviewStart === undefined || now < reviewStart ||
-        getCurrentOrLatestEndedEventId(server, now) !== event.eventId) return;
+        getDefaultCutoffEventId(server, now) !== event.eventId) return;
     return reviewStart;
 }
 
@@ -100,7 +103,7 @@ async function getActiveSongReviewStart(
     t10Points?: Promise<SongCutoffPoint[]>,
 ): Promise<number | undefined> {
     if (reviewStart === undefined) return;
-    const endAt = event.endAt[server];
+    const endAt = getResolvedEventTimeWindow(event, server)?.endAt ?? event.endAt[server];
 
     try {
         const isMedley = event.eventType === 'medley';
@@ -127,8 +130,9 @@ export async function getSongTopSnapshotData(
     trackerData: Promise<SongRankingData | undefined>,
     now?: number,
 ): Promise<SongTopSnapshotData> {
-    const startAt = event.startAt[server];
-    const endAt = event.endAt[server];
+    const resolvedWindow = getResolvedEventTimeWindow(event, server);
+    const startAt = resolvedWindow?.startAt ?? event.startAt[server];
+    const endAt = resolvedWindow?.endAt ?? event.endAt[server];
     const eligibleStart = getEligibleSongReviewStart(event, server, now ?? Date.now());
     const reviewStartPromise = getActiveSongReviewStart(event, server, songId, eligibleStart);
     const data = await trackerData;
@@ -177,8 +181,9 @@ export async function getSongT1History(
     const data = await trackerDataPromise;
     if (!data) return { points };
 
-    const startAt = event.startAt[server];
-    const endAt = event.endAt[server];
+    const resolvedWindow = getResolvedEventTimeWindow(event, server);
+    const startAt = resolvedWindow?.startAt ?? event.startAt[server];
+    const endAt = resolvedWindow?.endAt ?? event.endAt[server];
     const snapshots = collectSongSnapshots(data.points ?? [], reviewStart, now ?? Date.now());
     const levels = getPlayerLevels(data.users ?? []);
     let latestCorrection: SongTopCorrection | undefined;

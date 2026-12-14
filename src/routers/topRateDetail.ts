@@ -1,5 +1,5 @@
 import { Server, getServerByServerId } from '@/types/Server';
-import { getCurrentEvent, getPresentEvent } from '@/types/Event';
+import { getDefaultCutoffEventId } from '@/types/Event';
 import { listToBase64 } from '@/routers/utils';
 import { isServer } from '@/types/Server';
 import { body } from 'express-validator';
@@ -48,7 +48,7 @@ export async function commandTopRateDetail(mainServer: Server, playerId: number,
         if (range?.from !== undefined && range?.to !== undefined && range.from >= range.to) {
             return ['开始时间须早于结束时间']
         }
-        const selectedEventId = Number(eventId) || getCurrentEvent(mainServer)?.eventId
+        const selectedEventId = Number(eventId) || getDefaultCutoffEventId(mainServer)
         if (!selectedEventId) return ['该服务器暂无已开始的活动']
         return await drawEventTopMinuteSpeed(selectedEventId, mainServer, compress, range)
     }
@@ -68,18 +68,18 @@ export async function commandTopRateDetail(mainServer: Server, playerId: number,
         if (playerId != undefined && playerId < 1) return ['请输入有效的玩家 ID'];
         if (maxCount != undefined && maxCount < 1) return ['记录次数须为正整数'];
         if (day != undefined && day < 1) return ['活动天数须为正整数'];
-        const selectedEventId = Number(eventId) || getCurrentEvent(mainServer)?.eventId;
+        const selectedEventId = Number(eventId) || getDefaultCutoffEventId(mainServer);
         if (!selectedEventId) return ['该服务器暂无已开始的活动'];
         return await drawTopRateScatter(selectedEventId, playerId, tier, maxCount, mainServer, compress, day, limit, range);
     }
     if (speedRank && range) {
-        const selectedEventId = Number(eventId) || getCurrentEvent(mainServer)?.eventId;
+        const selectedEventId = Number(eventId) || getDefaultCutoffEventId(mainServer);
         if (!selectedEventId) return ['该服务器暂无已开始的活动'];
         return await drawTopRateSpeedRank(selectedEventId, playerId, tier, maxCount, mainServer, compress, undefined, range);
     }
-    if (eventId == null ) eventId = getPresentEvent(mainServer).eventId
-    if (eventId == undefined ) eventId = getPresentEvent(mainServer).eventId
-    if (eventId == 0 ) eventId = getPresentEvent(mainServer).eventId
+    if (!eventId) eventId = getDefaultCutoffEventId(mainServer)
+    if (!eventId) return ['错误：没有可查询的活动']
+
     if(mode == 1 )return await drawTopRateSpeedRank(eventId, playerId, tier, maxCount, mainServer, compress)
     if(mode == 3 )return await drawTopRateSleep(eventId, playerId, tier, maxCount, mainServer, compress)
     if(mode == 2 )return await drawTopRateChanged(eventId, playerId, tier, maxCount, mainServer, compress)

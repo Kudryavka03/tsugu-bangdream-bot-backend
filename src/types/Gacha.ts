@@ -69,7 +69,8 @@ export class Gacha {
         [cardId: string]: {
             rarityIndex: number,
             weight: number,
-            pickUp: boolean
+            pickup?: boolean,
+            pickUp?: boolean
         };
     } | null>;
     rates: Array<{
@@ -238,11 +239,12 @@ export class Gacha {
     getGachaPickUpCardId() {
         this.pickUpCardId = []
         const server = getServerByPriority(this.publishedAt)
-        const details = this.details[server]
+        const details = this.details?.[server]
+        if (!details) return
         for (const i in details) {
             if (Object.prototype.hasOwnProperty.call(details, i)) {
                 const element = details[i];
-                if (element['pickup']) {
+                if (element?.['pickup'] || element?.['pickUp']) {
                     this.pickUpCardId.push(Number(i))
                 }
             }

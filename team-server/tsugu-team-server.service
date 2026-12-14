@@ -1,0 +1,17 @@
+[Unit]
+Description=Tsugu team calculator
+After=network.target
+
+[Service]
+DynamicUser=yes
+EnvironmentFile=-/etc/tsugu-team-server.env
+ExecStart=/usr/local/bin/tsugu-team-server
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+[package]
+name = "tsugu-team-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+axum = "0.8"
+bangdream-optimize-core = { path = "../bangdream-optimize-portTsugu/crates/core" }
+bangdream-optimize-data = { path = "../bangdream-optimize-portTsugu/crates/data" }
+# The static data adapter exports a native rlib as well as the browser bindings.
+bangdream-optimize-web-wasm = { path = "../bangdream-optimize-portTsugu/crates/web-wasm" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }

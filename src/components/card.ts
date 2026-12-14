@@ -101,6 +101,7 @@ interface drawCardIconOptions {
     limitBreakRank?: number,
     level?: number,
     cardIdVisible?: boolean,
+    cardIdColor?: string,
     skillTypeVisible?: boolean,
     cardTypeVisible?: boolean,
     skillLevel?: number,
@@ -119,6 +120,7 @@ export async function drawCardIconInto(
         illustTrainingStatus,
         limitBreakRank = 0,
         cardIdVisible = false,
+        cardIdColor = '#a7a7a7',
         skillTypeVisible = false,
         cardTypeVisible = true,
         skillLevel,
@@ -163,7 +165,7 @@ export async function drawCardIconInto(
         ctx.textAlign = 'start';
         ctx.textBaseline = 'middle';
         setFontStyle(ctx, 30, 'old');
-        ctx.fillStyle = '#a7a7a7';
+        ctx.fillStyle = cardIdColor;
         ctx.fillText(`ID:${card.cardId}`, 4, 195);
     }
 

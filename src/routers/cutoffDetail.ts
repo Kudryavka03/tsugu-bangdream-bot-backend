@@ -1,6 +1,6 @@
 import { drawCutoffDetail, drawCutoffDetailWithCompare } from '@/view/cutoffDetail';
 import { Server, getServerByServerId } from '@/types/Server';
-import { getCurrentOrLatestEndedEventId, getPresentEvent } from '@/types/Event';
+import { getDefaultCutoffEventId } from '@/types/Event';
 import { listToBase64 } from '@/routers/utils';
 import { isServer } from '@/types/Server';
 import { body } from 'express-validator';
@@ -55,14 +55,14 @@ export async function commandCutoffDetail(
         return ['错误：纪念模式和最新玩家资料仅支持 ycx 10'];
     }
     if (options.latestPlayerData) {
-        const currentEventId = getCurrentOrLatestEndedEventId(mainServer);
+        const currentEventId = getDefaultCutoffEventId(mainServer);
         if (currentEventId === undefined || (eventId && Number(eventId) !== currentEventId)) {
             return ['错误：最新玩家资料仅支持本期 ycx 10'];
         }
         eventId = currentEventId;
     }
     if (!eventId) {
-        eventId = getPresentEvent(mainServer)?.eventId;
+        eventId = getDefaultCutoffEventId(mainServer);
         if (!eventId) return ['错误：没有可查询的活动'];
     }
     if (tier == 10) {

@@ -1,95 +1,108 @@
-import { Server } from "@/types/Server";
-import { listToBase64Old } from '@/routers/utils';
-import { isServer } from '@/types/Server';
-import { getServerByServerId } from '@/types/Server';
-import { PlayerDB } from "@/database/playerDB";
-import { playerDetail } from "@/teamBuilder/types";
-import express from 'express';
-import { body } from 'express-validator'; // Import express-validator functions
-import { middleware } from '@/routers/middleware';
-import { Request, Response } from 'express';
-import { getPresentEvent } from '@/types/Event';
-import { buildResult } from "@/teamBuilder/types"
-import { dataPrepare } from "@/teamBuilder/dataPrepare";
-import { drawResult } from "@/view/calcResult";
-import { compositionResultDB } from "@/database/compositionResultDB";
-import { piscina } from '@/WorkerPool';
+import express from 'express'
+import { body, param } from 'express-validator'
+import { isServer, Server } from '@/types/Server'
+import { listToBase64Old } from '@/routers/utils'
+import { middleware } from '@/routers/middleware'
+import { PlayerDB } from '@/database/playerDB'
+import { compositionResultDB } from '@/database/compositionResultDB'
+import { CalculationError, CalculationOptions, CalculationMode, calculationModes, requestCalculation } from '@/teamBuilder/client'
+import { getPresentEvent } from '@/types/Event'
+import { TeamProfileError } from '@/teamBuilder/profile'
+import { dataPrepare, preparePayload } from '@/teamBuilder/dataPrepare'
+import { drawResult } from '@/view/calcResult'
+import { authorizeTeamClient } from '@/teamBuilder/authorization'
 
-export let isRunningTeamBuilderCalculator = false   // 只允许一个组队组曲计算进行
-export let isRunningTeamBuilderCalculatorTaskId = 0 // 记录组队组曲任务的开始执行时间
-const router = express.Router();
-const playerDB = new PlayerDB(process.env.MONGODB_URI ?? 'mongodb://localhost:27017/', 'tsugu-bangdream-bot')
-const resultDB = new compositionResultDB(process.env.MONGODB_URI ?? 'mongodb://localhost:27017/', 'tsugu-bangdream-bot')
-router.post('',
-    [
-        body('playerId').isInt(), // Validation for 'playerId' field
-        body('mainServer').custom(isServer), // Custom validation for 'server' field
-        body('eventId').optional().isInt(), // eventId is optional and must be an integer if provided
-        body('useEasyBG').isBoolean(), // Validation for 'useEasyBG' field
-        body('compress').optional().isBoolean(),
-        body('save').optional().isBoolean(),
-        body('description').optional(),
-    ],
-    middleware,
-    async (req: Request, res: Response) => {
-        const { playerId, mainServer, eventId, useEasyBG, compress, save, description } = req.body;
+const router = express.Router()
+router.use(authorizeTeamClient)
+const uri = process.env.MONGODB_URI ?? 'mongodb://localhost:27017/'
+const db = process.env.MONGODB_DATABASE_NAME || 'tsugu-bangdream-bot'
+const playerDB = new PlayerDB(uri, db)
+const resultDB = new compositionResultDB(uri, db)
 
-        try {
-            if(!isRunningTeamBuilderCalculator) {
-                isRunningTeamBuilderCalculator = true
-                isRunningTeamBuilderCalculatorTaskId = new Date().getTime()
-            const result = await commandCalcResult(playerId, getServerByServerId(mainServer), useEasyBG, compress, eventId, save, description);
-            isRunningTeamBuilderCalculator = false
-            res.send(listToBase64Old(result));
-            }
-            else{
-                
-                var str = `当前已经有一个组队组曲的计算正在进行，任务ID为：${isRunningTeamBuilderCalculatorTaskId}\n已执行${Math.floor((new Date().getTime() - isRunningTeamBuilderCalculatorTaskId)/1000)}秒\n请稍后再发送计算请求叭\n组队组曲任务极端情况下甚至可能需要600秒用于计算，计算期间Tsugu的部分功能会受限或暂时无响应。`
-                //console.log(str)
-                res.send(listToBase64Old([str]));
-            }
-        } catch (e) {
-            isRunningTeamBuilderCalculator = false
-            console.log(e);
-            res.status(500).send({ status: 'failed', data: '内部错误' });
+const commonChecks = [
+    body('playerId').isInt().toInt(),
+    body('mainServer').custom(isServer),
+    body('eventId').optional().isInt({ min: 1 }).toInt(),
+    body('hitTiming').optional().isBoolean().toBoolean(),
+    body('solverPreference').optional().isIn(['auto', 'strictExact', 'fastApproximate']),
+]
+
+router.post('/', [
+    ...commonChecks,
+    body('useEasyBG').isBoolean().toBoolean(),
+    body('compress').optional().isBoolean().toBoolean(),
+    body('save').optional().isBoolean().toBoolean(),
+    body('description').optional().isString(),
+], middleware, async (req, res) => {
+    const { playerId, mainServer, eventId, useEasyBG, compress, save, description, hitTiming, solverPreference } = req.body
+    try {
+        const reply = await commandCalcResult(playerId, mainServer, useEasyBG, compress, eventId, save,
+            description, { hitTiming, solverPreference })
+        res.send(listToBase64Old(reply))
+    } catch (error) {
+        console.error(error)
+        res.status(500).send({ status: 'failed', data: '内部错误' })
+    }
+})
+
+// Structured results include timing witnesses and PT distributions that don't fit a bot image.
+router.post('/:mode', [
+    ...commonChecks,
+    param('mode').isIn([...calculationModes]),
+    body('request').optional().isObject(),
+    body('songs').optional().isArray({ min: 1, max: 16 }),
+    body('songs.*.songId').isInt({ min: 1 }).toInt(),
+    body('songs.*.difficulty').isInt({ min: 0, max: 4 }).toInt(),
+], middleware, async (req, res) => {
+    const mode = req.params.mode as CalculationMode
+    const { playerId, mainServer, eventId, songs, hitTiming, solverPreference, request = {} } = req.body
+    try {
+        const player = songs
+            ? await playerDB.getPlayer(playerId)
+            : await playerDB.updCurrentEvent(playerId, mainServer, eventId)
+        if (songs) {
+            // An explicit song list is a one-off calculation, never overwrite the saved selection.
+            player.currentEvent = eventId || player.currentEvent || getPresentEvent(mainServer)?.eventId
+            if (!player.currentEvent) throw new TeamProfileError('请指定活动序号')
         }
+        const payload = await preparePayload(player, mainServer, { hitTiming, solverPreference }, mode, songs)
+        const eventType = payload.event.eventType
+        const params = {
+            liveVariant: eventType === 'medley' ? 'medley' : 'solo',
+            ...request,
+            eventType,
+            songs: payload.player.eventSongs[player.currentEvent],
+        }
+        const data = await requestCalculation({ ...payload, request: params }, mode)
+        res.json({ status: 'ok', data })
+    } catch (error) {
+        if (error instanceof TeamProfileError || error instanceof CalculationError) {
+            res.status(error instanceof CalculationError ? error.status : 400).json({ status: 'error', message: error.message })
+            return
+        }
+        console.error(error)
+        res.status(500).json({ status: 'error', message: '内部错误' })
     }
-);
+})
 
-
-export async function commandCalcResult(playerId: number, mainServer: Server, useEasyBG: boolean, compress: boolean, eventId?: number, save?: boolean, description?: string)/*: Promise<Array<Buffer | string>>*/ {
-
-    let player :playerDetail  = await playerDB.getPlayer(playerId)
-    let currentEvent = player.currentEvent
-    if (eventId) {
-        currentEvent = eventId
+export async function commandCalcResult(
+    playerId: number, mainServer: Server, useEasyBG: boolean, compress = true,
+    eventId?: number, save = false, description?: string, options?: CalculationOptions,
+): Promise<Array<Buffer | string>> {
+    try {
+        const player = await playerDB.updCurrentEvent(playerId, mainServer, eventId)
+        const result = await dataPrepare(player, mainServer, options)
+        if (save) result.description = description
+        const output: Array<Buffer | string> = await drawResult(result, player.currentEvent, useEasyBG, compress)
+        if (save) {
+            const saved = await resultDB.addResult(player.currentEvent, result)
+            output.unshift(`上传成功，当前活动共有${saved.compositionList.length}个方案`)
+        }
+        return output
+    } catch (error) {
+        if (error instanceof CalculationError || error instanceof TeamProfileError) return [error.message]
+        throw error
     }
-    if (!currentEvent) {
-        currentEvent = getPresentEvent(mainServer).eventId
-    }
-    if (currentEvent != player.currentEvent) {
-        //player = await playerDB.updCurrentEvent(playerId, mainServer, currentEvent)
-    }
-
-    if (!save) {
-        save = false
-    }
-    console.log('开始计算......')
-    //let res: buildResult = await dataPrepare(player, mainServer)
-    let result = (await piscina.drawList.run({
-        playerId:playerId,
-        mainServer:mainServer,
-        eventId:currentEvent,
-        save:save,
-        desc:description
-    },{name:'dataPrepare'})).map(toBuffer)
-
-    return result
 }
-function toBuffer(x: any): Buffer | string {
-    if (x instanceof Uint8Array && !(x instanceof Buffer)) {
-        return Buffer.from(x);
-    }
-    return x; // string 或已是 Buffer
-  }
+
 export { router as calcResultRouter }

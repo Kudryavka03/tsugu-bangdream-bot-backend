@@ -112,8 +112,9 @@ Content-Type: application/json
 | `type` | 其余字段 | 内容 |
 |:--|:--|:--|
 | `text` | `text` | 文本提示 |
-| `image` | `mime`、`data` | `image/png` 或 `image/jpeg`，`data` 为原始图片字节 |
-| `audio` | `mime`、`data` | 活动奖励语音的 `mime` 为 `audio/mpeg`，`data` 为原始音频字节 |
+| `image` | `mime`、`data` | `image/png`、`image/jpeg` 或 `image/gif`，`data` 为原始图片字节 |
+| `audio` | `mime`、`data` | 活动奖励语音与表情角色语音或歌曲试听的 `mime` 为 `audio/mpeg`，`data` 为原始音频字节 |
+| `file` | `mime`、`filename`、`data` | 歌曲文件下载的 `mime` 为 `audio/mpeg`，`filename` 为建议文件名（如 `531 - Ave Mujica.mp3`），`data` 为原始文件字节 |
 
 主端口会尝试把能识别的查询错误、参数错误或内部错误绘为 HTTP `200` 的 MessagePack 图片。错误图与结果图使用同一结构。绘图失败时保留原回复。用户数据、车站、模糊搜索、活动日程、实时档线读写和组队工具各有单独的 JSON 或状态码约定，详见对应接口。`compress` 的默认值由对应接口决定，请在需要固定图片格式时显式传入布尔值。
 
@@ -165,6 +166,62 @@ Content-Type: application/json
 `POST /searchEventVoice` 必填数字 `mainServer`。可选 `text`（活动 ID、日期或日期范围、名称关键词、当期或上下期）或 `fuzzySearchResult`，两者同时有值时为参数冲突。未提供查询条件时按服务器活动排期选择。单个活动返回去重后的奖励语音。匹配多个活动时返回文本候选，最多列 15 个。
 
 主端口按 `audio` 条目返回 `audio/mpeg` 字节。Legacy 把音频放在 `type: "base64"` 条目中，可按 MP3 解码。若活动尚未在请求服务器开场，语音资源可回退到日服。
+
+### 查询表情
+
+`POST /searchStamp` 查询游戏内表情原图、表情分类列表；若单个表情带有角色语音，会一并返回语音。
+
+| 字段名 | 数据类型 | 默认值 | 说明 |
+|:------:|:-------:|:-----:|:-----|
+| `text` | string | - | 必填。支持表情 ID（如 `574`、`#10034`）、表情资源名（可省略 `stamp_` 前缀，如 `bilibili35`、`031010`、`001S01`）、角色/乐队/分组或语音/动图筛选（如 `香澄`、`MyGO`、`祥子`、`有语音`、`动态`、`静态`），也可在末尾或开头附带服务器名，或使用括号写法如 `bilibili35（国服）`。1–999 的纯数字优先按表情 ID 查询（若同时存在同编号活动会附加 `查活动表情 <ID>` 提示；若仅存在活动则自动返回活动奖励表情）。 |
+| `mainServer` | [Server](#server-服务器)? | `3` | 可选，主服务器编号。 |
+| `displayedServerList` | [Server](#server-服务器)\[\]? | `[3, 0]` | 可选，默认显示服务器列表。 |
+| `server` | [Server](#server-服务器)? | - | 可选，显式指定查询的服务器；若与 `text` 中的服务器冲突则返回错误。 |
+| `compress` | boolean? | `true` | 可选，表情列表图及错误页是否压缩（JPEG/PNG）；单个静态表情返回原始 PNG，动态表情返回转换后的 GIF。 |
+
+主端口成功时返回 MessagePack 列表：单个表情时首项为表情图片（静态为 `image/png`，动态表情自动转为 `image/gif`），若该表情存在角色语音则追加 `audio`（`audio/mpeg`）；编号同时对应活动时还会包含 `text` 提示。匹配多个表情时返回按角色/分组排列的表情列表图（含语音的表情右上角带有喇叭标志，动态表情左上角带有 `GIF` 标志）。Legacy 兼容端口将各项转换为 `type: "string"` 或 `type: "base64"` 的 JSON 列表。
+
+### 查询活动表情
+
+`POST /searchEventStamp` 查询指定活动的全部奖励表情原图；若活动包含语音表情，会额外附带至多一条语音（首条可用语音）。
+
+| 字段名 | 数据类型 | 默认值 | 说明 |
+|:------:|:-------:|:-----:|:-----|
+| `text` | string? | `""` | 可选。活动 ID（如 `310`）、`now` / `+1` / `-1` 等相对排期，或留空按服务器当前/下一期排期查询；可在末尾或开头附带服务器名，或使用括号写法。 |
+| `mainServer` | [Server](#server-服务器)? | `3` | 可选，主服务器编号。 |
+| `displayedServerList` | [Server](#server-服务器)\[\]? | `[3, 0]` | 可选，默认显示服务器列表。 |
+| `server` | [Server](#server-服务器)? | - | 可选，显式指定查询的服务器；若与 `text` 中的服务器冲突则返回错误。 |
+| `compress` | boolean? | `true` | 可选，供错误页渲染参考；奖励静态表情返回原始 PNG，动态表情返回 GIF。 |
+
+主端口成功时返回 MessagePack 列表：包含该活动全部奖励表情图片（`image`，静态 `image/png`、动态 `image/gif`），若存在语音表情则末尾追加一条 `audio`（`audio/mpeg`）。Legacy 兼容端口将各项转换为 `type: "base64"` 的 JSON 列表。
+
+### 基础信息纯文本查询（`查曲名` / `查活动名` / `查卡名` / `查角色名`）
+
+以下四个 POST 接口复用对应图形查询的关键词解析与主服/显示服优先级：单结果返回精简后的基础文本信息（不附带图片、谱面物量或昵称/模糊搜索别名），多结果时直接调用项目内对应列表视图渲染并返回列表图片。
+
+| 路径 | 对应指令 | 说明 |
+|:--|:--|:--|
+| `POST /searchSongName` | `查曲名` | 单曲返回曲名、乐队、类型、各难度等级（不含物量）、时长、BPM、作词/作曲/编曲与发布时间；多结果返回歌曲列表图。 |
+| `POST /searchEventName` | `查活动名` | 单个活动返回活动名、类型、时间、加成属性、加成角色与奖励卡牌；支持 `now`/`+1`/`-1` 与日期范围；多结果返回活动列表图。 |
+| `POST /searchCardName` | `查卡名` | 单张卡牌返回卡名、角色/乐队、稀有度、属性、类型、技能、满级综合力与发布时间；支持 `M.D` 生日查询与 `花前`；多结果返回卡牌列表图。 |
+| `POST /searchCharacterName` | `查角色名` | 单个角色返回角色名、乐队、声优、位置、生日/星座、身高、学校与应援色（不包含游戏昵称与模糊搜索关键字）；多结果返回角色列表图。 |
+
+请求体字段：`text`（string?）、`fuzzySearchResult`（FuzzySearchResult?，与 `text` 互斥）、`displayedServerList`（Server\[\]?）、`mainServer`（Server?）、`compress`（boolean?，默认 `true`）、`useEasyBG`（boolean?，仅 `/searchCardName`，默认 `true`）。单结果返回单个 `text` 条目，多结果返回 `image` 列表图。
+
+### 歌曲音频与文件下载（`下载歌曲` / `听歌`）
+
+`POST /songAudio` 根据歌曲 ID 或关键词/昵称获取歌曲完整 MP3 音频，支持以语音或文件两种模式返回。
+
+| 字段名 | 数据类型 | 默认值 | 说明 |
+|:--|:--:|:--:|:--|
+| `text` | string? | `""` | 歌曲 ID、曲名、昵称/模糊搜索条件或 `latest [server]`；留空按主服当前活动相关歌曲解析。 |
+| `fuzzySearchResult` | FuzzySearchResult? | - | 与 `text` 互斥。 |
+| `displayedServerList` | [Server](#server-服务器)\[\]? | `[3, 0]` | 服务器优先级列表。 |
+| `mainServer` | [Server](#server-服务器)? | `3` | 主服务器。 |
+| `mode` | `"audio" \| "file"`? | `"audio"` | `"audio"`（`听歌` / `听歌曲`）返回 `type: "audio"` 语音；`"file"`（`下载歌曲`）返回 `type: "file"` MP3 文件及 `filename`。 |
+| `compress` | boolean? | `true` | 多结果列表图压缩开关。 |
+
+若匹配到多首歌曲，返回 `[...歌曲列表图, 提示文本]`（先图后文），提示使用精准歌曲 ID 查询。Legacy 兼容端口将 `audio` 与 `file` 转换为 `type: "base64"` 条目。
 
 ### 查询团队 festival 活动舞台数据
 
@@ -687,22 +744,24 @@ main().catch(error => {
 | `/calcFireBonus` | 可选 `eventId`（默认按当前活动排期）。`totalDraws`（`1`–`1000`）、`fireBonus`（`0`–`100`）、`grandPrizes`（`0`–`100`）一并提供或一并省略。默认 festival 为 `230/10/1`，其他活动 `180/10/1`。两类奖品数量之和须不超过总抽数，三个参数分别加一后的乘积须不超过 `500000`。返回活动抽奖计算图。 |
 | `/controlScore` | 必填 `targetPt`（`0`–`2000000000`）。可选 `eventId`（默认按当前活动排期）、`bonusRate`（`0`–`425`，默认 `0`）、`supportBand`（`0`–`10000000`，默认 `282000`）、`cpClear`（默认 `false`）、`isWin` 和 `easyMode`（默认 `true`）、`alternativePage`（`1`–`10000`，默认 `1`）、`alternativePageSize`（`1`–`6`，默认 `6`）。返回目标 PT 的控分方案。 |
 
-### 组曲组队
+### 组队计算
 
-以下接口使用 MongoDB 保存组队配置和计算结果。在两个端口，常规回复均为[原版 JSON 图文列表](#响应对象)。所有路由均为 POST，必填 `mainServer` 和 `useEasyBG`，可选 `compress`。除 `/searchComposition` 外均须提供整数 `playerId`。
+以下接口使用 MongoDB 保存组队配置和计算结果。在两个端口，常规回复均为[原版 JSON 图文列表](#响应对象)。表中路由均为 POST，必填 `mainServer` 和 `useEasyBG`，可选 `compress`。除 `/searchComposition` 外均须提供整数 `playerId`。后端设置 `TEAM_BUILDER_TOKEN` 后，以下所有组队路由（含结构化 JSON）需发送 `Authorization: Bearer <token>`，对应 Koishi 配置 `teamBuilderToken`。未设置时兼容旧调用。
 
 | 路径 | 补充字段与操作 |
 |:--|:--|
-| `/searchComposition` | 查询已上传的组曲组队方案。`eventId` 默认按该服当前活动排期，`id` 为从 `1` 开始的方案序号，默认 `1`。 |
-| `/calcResult` | 按可选 `eventId` 计算方案，省略时优先用玩家已选择的活动，其次按当前活动排期。`save` 默认 `false`，可附 `description` 保存说明。每个进程同时执行一个计算任务。 |
-| `/teamBuildDetail` | 查看组队配置。可传 `eventId` 切换组曲活动。 |
-| `/teamBuildDetail/importPlayerData` | 从公开玩家资料导入主乐队卡牌、角色加成和可访问的区域道具。 |
-| `/teamBuildDetail/updateSong` | 更新已选活动的曲目。必填 `id`（曲目槽位 `0`–`2`）、`songId`（整数）和 `difficulty`（难度编号）。 |
+| `/searchComposition` | 查询已上传的组曲、挑战或对邦方案。`eventId` 默认按该服当前活动排期，`id` 为从 `1` 开始的方案序号，默认 `1`。 |
+| `/calcResult` | 按可选 `eventId` 计算最高分方案，省略时优先用玩家已选择的活动，其次按当前活动排期。`save` 默认 `false`，可附 `description` 保存说明。可选 `hitTiming`（默认关闭）、`solverPreference`（组曲可选 `auto`、`strictExact`、`fastApproximate`）。 |
+| `/teamBuildDetail` | 查看配置。可传 `eventId` 切换组曲、挑战或对邦活动。`page` 从 1 开始，每页预览 60 张卡，计算使用全部卡牌。 |
+| `/teamBuildDetail/importPlayerData` | 从公开玩家资料导入主乐队卡牌的等级、特训、插画、技能与突破，推算剧情、潜能和角色任务，并读取可访问的区域道具。 |
+| `/teamBuildDetail/updateSong` | `songId` 与 `songName` 二选一，曲名或昵称须唯一匹配。另传 `difficulty`（0–4）及 `slot`（首曲为 0，组曲可选 0–2）。旧参数 `id` 使用位掩码 1、2、4，可组合，0 兼容首曲，-1 等同于 7（全部曲目）。 |
 | `/teamBuildDetail/resetSong` | 将已选活动的曲目恢复为默认设置。 |
 | `/teamBuildDetail/levelUp` | 将区域道具和角色加成设为满级配置。 |
 | `/teamBuildDetail/levelReset` | 将区域道具等级和角色加成清零。 |
-| `/teamBuildDetail/addCard` | 必填 `text`（卡牌 ID 或关键词）、整数 `skill_level`（技能等级）和 `break_rank`（突破等级）。 |
-| `/teamBuildDetail/delCard` | 必填 `text`（卡牌 ID 或关键词），删除卡牌。 |
+| `/teamBuildDetail/addCard` | 必填 `text`（卡牌 ID 或关键词）、整数 `skill_level`（1–5）和 `break_rank`（0–4）。可选 `level`（0 为满级）、`training`、`illustTrainingStatus` 和 `episodes`（两个布尔值）。 |
+| `/teamBuildDetail/delCard` | 必填 `text`（卡牌 ID 或关键词）。`all` 或旧参数 `>0` 清空卡池，保留选曲、道具和角色加成。 |
+
+如需结构化 JSON，可使用 `POST /calcResult/maximize`、`/calcResult/pt-maximize`、`/calcResult/pt-evaluate` 或 `/calcResult/score-range`。它们只要求 `playerId`、`mainServer` 及对应模式参数，不绘图、不上传方案。可传 `songs` 指定临时曲目。参数和示例见[计算服务说明](../../../team-server/README.md)。
 
 ## 活动文章 API
 

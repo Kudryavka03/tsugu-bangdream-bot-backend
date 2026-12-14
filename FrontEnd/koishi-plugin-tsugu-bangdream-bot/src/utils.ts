@@ -17,8 +17,21 @@ export function paresMessageList(list) {
         else if (message && message.type === 'audio' && message.data) {
             messageList.push(koishi_1.h.audio(message.data, message.mime || 'audio/mpeg'));
         }
+        else if (message && message.type === 'file' && message.data) {
+            messageList.push(koishi_1.h.file(
+                message.data,
+                message.mime || 'application/octet-stream',
+                message.filename ? { title: message.filename } : undefined,
+            ));
+        }
         else if (message instanceof Buffer) {
-            const mime = message[0] === 0xff && message[1] === 0xd8 && message[2] === 0xff ? 'image/jpeg' : 'image/png';
+            const isGif = message.length >= 6 && (
+                message.subarray(0, 6).toString('ascii') === 'GIF89a'
+                || message.subarray(0, 6).toString('ascii') === 'GIF87a'
+            );
+            const mime = isGif
+                ? 'image/gif'
+                : (message[0] === 0xff && message[1] === 0xd8 && message[2] === 0xff ? 'image/jpeg' : 'image/png');
             messageList.push(koishi_1.h.image(message, mime));
         }
     }

@@ -15,17 +15,16 @@ import { drawSongInListBig } from '@/components/list/song';
 import { resizeImage, stackImage } from '@/components/utils';
 import { drawCardIcon } from '@/components/card'
 import { runWithRenderScope } from '@/image/renderScope'
-import { eventTypeList, playerDetail } from '@/teamBuilder/types';
+import { eventTypeList, playerDetail, previewLimit } from '@/teamBuilder/types';
 import { drawText } from '@/image/text';
 import { AreaItemType, AreaItemTypeList } from '@/types/AreaItem';
 import { Band } from '@/types/Band';
 import { Attribute } from '@/types/Attribute'
-import mainAPI from '@/types/_Main';
+import mainAPI, { eventCharacterParameterBonusFix } from '@/types/_Main';
 import { Character } from '@/types/Character';
 import { drawRoundedRectWithText } from '@/image/drawRect';
-import { medleyLimit, limit } from '@/teamBuilder/types';
 import { checkCard } from '@/teamBuilder/dataPrepare';
-export async function drawTeamBuildDetail(player: playerDetail, server: Server, useEasyBG: boolean, compress: boolean) {
+export async function drawTeamBuildDetail(player: playerDetail, server: Server, useEasyBG: boolean, compress: boolean, page = 1) {
     return runWithRenderScope(async () => {
     const event = new Event(player.currentEvent)
     if (!event.isExist) {
@@ -38,7 +37,13 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
     if (!event.startAt[defaultServer]) {
         defaultServer = Server.jp
     }
+    const cardIds = Object.keys(player.cardList).filter(id => mainAPI['cards']?.[id])
+    const pageCount = Math.max(1, Math.ceil(cardIds.length / previewLimit))
+    if (page > pageCount) return [`卡池共 ${pageCount} 页，请用「组队计算 -p 页码」查看。`]
     await event.initFull()
+    if (!Object.keys(event.eventCharacterParameterBonus ?? {}).length) {
+        event.eventCharacterParameterBonus = eventCharacterParameterBonusFix?.[event.eventId] ?? {}
+    }
     var list: Array<Image | Canvas> = []
     const widthMax = 1200, line: Canvas = drawDottedLine({
         width: widthMax,
@@ -177,11 +182,11 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
 
     //卡牌列表
     const cardIconList = await Promise.all(
-        Object.keys(player.cardList).map(cardId => {
-            const { illustTrainingStatus, limitBreakRank, skillLevel } = player.cardList[cardId]
+        cardIds.slice((page - 1) * previewLimit, page * previewLimit).map(cardId => {
+            const { training, illustTrainingStatus, limitBreakRank, skillLevel } = player.cardList[cardId]
             return drawCardIcon({
                 card: new Card(parseInt(cardId)),
-                trainingStatus: true,
+                trainingStatus: training ?? true,
                 illustTrainingStatus: illustTrainingStatus,
                 limitBreakRank,
                 cardIdVisible: true,
@@ -192,17 +197,25 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
         })
     )
     const cardIconListInList = [], rowMax = 6
-    for (var i = 0; i < cardIconList.length && i < limit; i += rowMax) {
+    for (var i = 0; i < cardIconList.length; i += rowMax) {
         cardIconListInList.push(drawListTextWithImages({
             content: cardIconList.slice(i, i + rowMax),
             spacing: 16,
             maxWidth: widthMax
         }))
     }
-    let msg = checkCard(player, event.eventType, cardIconList.length)
+    if (cardIds.length > previewLimit) {
+        cardIconListInList.push(await drawText({
+            text: `共 ${cardIds.length} 张 · 第 ${page}/${pageCount} 页 · 组队计算 -p 页码 · 全部卡牌参与计算`,
+            maxWidth: widthMax
+        }))
+    }
+    const msg = checkCard(player, event.eventType)
     if (msg.length > 0) {
         cardIconListInList.push(await drawText({
-            text: msg,
+            text: cardIds.length < Object.keys(player.cardList).length
+                ? `${msg}，或发送「删除卡牌 卡牌ID」移除失效卡牌`
+                : msg,
             maxWidth: widthMax
         }))
     }
@@ -213,7 +226,7 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
     }))
 
     //区域道具加成
-    const areaItemList = [], areaItemPercent = player.getAreaItemPercent()
+    const areaItemList = [], areaItemPercent = player.getAreaItemPercent(server)
     for (const key in areaItemPercent) {
         areaItemList.push(await drawList({
             key: AreaItemTypeList[key],

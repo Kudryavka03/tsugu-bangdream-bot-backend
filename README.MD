@@ -48,6 +48,8 @@
 
 ```bash
 cd tsugu-bangdream-bot-backend
+# 拉取昵称配置和组队计算内核
+git submodule update --init --recursive
 npm install -g ts-node
 npm install -g pm2
 npm install 
@@ -58,7 +60,7 @@ npx tsc && npx tsc-alias
 ```
 根目录下建议先执行complier.bat再执行run_windows_complied.bat
 
-teamBuilder中的Lib，如果不依靠TSM解释器，需要自行移入dist目录中。
+组队功能使用[独立 Rust 计算服务](team-server/README.md)。在另一个终端执行 `npm run team:server`，或把 `TEAM_SERVER_URL` 指向已部署的计算服务。Tsugu 保管玩家配置、保存方案并绘图，计算端仅接收本次所需的游戏数据。无需复制 DLL。未启用组队计算时可以单独运行 Tsugu。
 
 > 对于预测线2，请安装Python 3.13+版本，然后进入MYCX_1000目录运行predictMain.bat脚本
 ## 📖 文章

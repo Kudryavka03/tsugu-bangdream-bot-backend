@@ -6,6 +6,7 @@ export const projectRoot: string = path.resolve(path.dirname(__dirname));
 export const assetsRootPath: string = path.join(projectRoot, '/assets');
 export const configPath: string = path.join(projectRoot, '/config');
 export const fuzzySearchPath = path.join(configPath, '/fuzzy_search_settings.json');
+export const stampCharacterMapPath = path.join(configPath, '/stampCharacterMap.json');
 export const carKeywordPath = path.join(configPath, '/car_keyword.json');
 export const cacheRootPath: string = path.join(projectRoot, '/cache');
 
@@ -104,7 +105,7 @@ export const tierListOfServer = {
     'tw': [100, 500],
     'en': [50, 100, 300, 500, 1000, 2000, 2500],
     'kr': [100],
-    'cn': [20, 30, 40, 50, 100, 200, 300, 400, 500, 1000, 1500, 2000, 3000, 4000, 5000, 10000, 20000, 30000, 40000, 50000, 70000, 100000]
+    'cn': [20, 30, 40, 50, 100, 200, 300, 400, 500, 1000, 1500, 2000, 3000, 4000, 5000, 10000, 20000, 30000, 40000, 50000]
 }
 
 /** 国服月榜档线（HHWX），供 mycx / mlsycx / mycxall 使用 */

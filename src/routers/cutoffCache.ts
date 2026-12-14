@@ -5,7 +5,7 @@ import { middleware } from '@/routers/middleware';
 import { listToBase64 } from '@/routers/utils';
 import { serverNameFullList, tierListOfServer } from '@/config';
 import { getServerByServerId, isServer, Server, serverList } from '@/types/Server';
-import { Event } from '@/types/Event';
+import { Event, getDefaultCutoffEventId } from '@/types/Event';
 import { getCurrentEvents } from './currentEvents';
 import mainAPI from '@/types/_Main';
 import { appendCutoffPoint, latestCutoffPoint } from '@/types/CutoffPoints';
@@ -245,7 +245,7 @@ function parseTierInput(tierInput: string | number): number | null {
 
 function resolveDefaultEventId(server: Server): number | undefined {
     const schedule = getCurrentEvents(mainAPI['events'] ?? {}).find(row => row.server === server);
-    return schedule?.current?.eventId ?? schedule?.next?.eventId;
+    return schedule?.current?.eventId ?? schedule?.next?.eventId ?? getDefaultCutoffEventId(server);
 }
 
 function getEventAvailability(

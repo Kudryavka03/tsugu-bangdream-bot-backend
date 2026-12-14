@@ -11,7 +11,7 @@ import { serverNameFullList, statusName } from '@/config';
 import { outputFinalBuffer } from '@/image/output';
 import { logger } from '@/logger';
 import { Cutoff } from '@/types/Cutoff';
-import { Event } from '@/types/Event';
+import { Event, getResolvedEventTimeWindow } from '@/types/Event';
 import { Server } from '@/types/Server';
 import { Song } from '@/types/Song';
 
@@ -23,8 +23,9 @@ export async function drawCutoffSongAll(
     compress: boolean,
     songId?: number,
 ): Promise<Array<Buffer | string>> {
-    const startAt = event.startAt[mainServer];
-    const endAt = event.endAt[mainServer];
+    const resolvedWindow = getResolvedEventTimeWindow(event, mainServer);
+    const startAt = resolvedWindow?.startAt ?? event.startAt[mainServer];
+    const endAt = resolvedWindow?.endAt ?? event.endAt[mainServer];
     const serverName = serverNameFullList[mainServer];
     if (startAt == null || endAt == null) return [`${serverName}没有该活动的举办时间`];
     if (Date.now() < startAt) return ['活动未开始'];

@@ -90,9 +90,9 @@ export function getTextWidth(text: string, textSize: number, font: string) {    
     return metrics.width;
 }
 
-function convertSvgToPngBuffer(svgBuffer: Buffer, width: number): Promise<Buffer> {
+function convertSvgToPngBuffer(svg: string, width: number): Promise<Buffer> {
     return new Promise((resolve, reject) => {
-        svg2img(svgBuffer.toString('utf-8'), {
+        svg2img(svg, {
             resvg: { fitTo: { mode: 'width', value: width } },
         }, (error, buffer) => {
             if (error) {
@@ -113,16 +113,18 @@ export function loadSizedSvgImage(
     loadSvg: () => Promise<Buffer>,
 ): Promise<Image> {
     const width = Number.isFinite(targetWidth) ? Math.max(1, Math.round(targetWidth)) : 100;
-    // Reuse the existing disk entries for the original 100px size.
-    const cacheKey = width === 100 ? sourceKey : `${sourceKey}:w${width}`;
+    const cacheKey = `${sourceKey}:w${width}`;
     const cached: Image | null = sizedSvgImages.get(cacheKey);
     if (cached) return Promise.resolve(cached);
 
     let pending = pendingSvgImages.get(cacheKey);
     if (!pending) {
-        pending = loadOrCreateDiskImage('svg_icon', cacheKey, async () =>
-            convertSvgToPngBuffer(await loadSvg(), width)
-        ).then(image => {
+        pending = loadSvg().then(buffer => {
+            // Disk keys are hashed. Test fixtures and updated icons can share a URL
+            // with a real icon, but must never share a rasterized thumbnail.
+            const svg = buffer.toString('utf8');
+            return loadOrCreateDiskImage('svg_icon', `${cacheKey}:${svg}`, () => convertSvgToPngBuffer(svg, width));
+        }).then(image => {
             sizedSvgImages.set(cacheKey, image);
             return image;
         }).finally(() => {

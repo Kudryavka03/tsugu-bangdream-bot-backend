@@ -2,7 +2,7 @@ import { Canvas, Image } from 'skia-canvas';
 import { drawTitle } from '@/components/title';
 import { serverNameFullList } from '@/config';
 import { Server } from '@/types/Server';
-import { Event } from '@/types/Event';
+import { Event, getResolvedEventTimeWindow } from '@/types/Event';
 import { Song } from '@/types/Song';
 import { TrackerTop10 } from '@/types/TrackerTop';
 import { formatSongCutoffRatio } from '@/api/songCutoffData';
@@ -19,6 +19,10 @@ import { Cutoff } from '@/types/Cutoff';
 import { drawT10CutoffSummary } from '@/view/t10CutoffSummary';
 
 function getEventTime(event: Event, server: Server): { startAt?: number, endAt?: number } {
+    const resolvedWindow = getResolvedEventTimeWindow(event, server);
+    if (resolvedWindow) {
+        return { startAt: resolvedWindow.startAt, endAt: resolvedWindow.endAt };
+    }
     let startAt = event.startAt[server] ?? undefined;
     let endAt = event.endAt[server] ?? undefined;
     if (startAt == undefined) {

@@ -1,7 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 import express, { Request, Response, NextFunction, RequestHandler } from 'express';
 import { validationResult } from 'express-validator';
-import { logger } from '@/logger';
+import { formatLogTime, logger } from '@/logger';
 
 // Express 4 can populate req.body with {} even when the request is empty.
 const requestsWithJsonBody = new WeakSet<IncomingMessage>();
@@ -27,13 +27,12 @@ export const jsonRequestBodyMiddleware: RequestHandler[] = [
 
 export const middleware = (req: Request, res: Response, next: NextFunction) => {
     const requestTime = Date.now();
-    const timeString = new Date(requestTime).toString().split(' ')[4];
-    // yyyy-MM-ddTHH:mm:ss
-    console.log(`[${timeString}] [Request] ${req.ip} ${req.baseUrl}${req.path}`);
+    const requestTimeString = formatLogTime(requestTime);
+    console.log(`[${requestTimeString}] [Request] ${req.ip} ${req.baseUrl}${req.path}`);
 
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-        console.log(`[${timeString}] [Validation Failed] ${req.ip} ${req.baseUrl}${req.path}`, errors.array());
+        console.log(`[${formatLogTime()}] [Validation Failed] ${req.ip} ${req.baseUrl}${req.path}`, errors.array());
         return res.status(400).send({ status: 'failed', data: `参数错误`, error: errors.array() });
     }
 
@@ -47,11 +46,12 @@ export const middleware = (req: Request, res: Response, next: NextFunction) => {
         if (!isLogged) {
             isLogged = true;
             const responseTime = Date.now();
+            const responseTimeString = formatLogTime(responseTime);
             const duration = responseTime - requestTime;
             //size of response MB
             //const size = Buffer.byteLength(JSON.stringify(body)) / 1024 / 1024;
             const size = getBodyByteLength(body)/ 1024 / 1024
-            console.log(`[${timeString}] [Response] ${req.ip} ${req.baseUrl}${req.path} ${size.toFixed(2)}MB ${duration}ms`);
+            console.log(`[${responseTimeString}] [Response] ${req.ip} ${req.baseUrl}${req.path} ${size.toFixed(2)}MB ${duration}ms`);
         }
         //res.setHeader('Content-Type', 'application/msgpack');
         // 调用原始的 send 方法，确保响应正常发送

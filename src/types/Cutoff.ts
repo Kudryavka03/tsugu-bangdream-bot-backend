@@ -2,11 +2,11 @@ import { mergeCutoffPoints, readCutoffData } from './CutoffPoints';
 import mainAPI from '@/types/_Main';
 import { USE_HHWX_SOURCE_PREFER, tierListOfServer } from '@/config';
 import { Server } from '@/types/Server';
-import { Event, getPresentEvent } from '@/types/Event';
+import { Event, getResolvedEventTimeWindow } from '@/types/Event';
 import { predict } from '@/api/cutoff.cjs'
 import * as fs from 'fs';
 import path from 'path'
-import { getDateByServerTimezone, GetProbablyTimeDifference, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
+import { getDateByServerTimezone, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
 import { hasSubscriptCache, readSubscriptCache } from './CutoffCacheSystem';
 import { computeCutoffSpeedByTime, HourlySpeedPoint, sampleCutoffHourlySpeed } from './cutoffCompareHelper';
 
@@ -94,16 +94,17 @@ export class Cutoff {
         this.isExist = true;
         this.startAtAll = this.event.startAt
         this.endAtAll = this.event.endAt
-        this.startAt = this.event.startAt[server] || server!=Server.cn?this.event.startAt[server]:GetProbablyTimeDifference(this.eventId,getPresentEvent(this.server))
-        this.endAt = this.event.endAt[server] || server!=Server.cn?this.event.endAt[server]:GetProbablyTimeDifference(this.eventId,getPresentEvent(this.server)) + (this.endAtAll[Server.jp] - this.startAtAll[Server.jp])
+        const resolvedWindow = getResolvedEventTimeWindow(this.event, server);
+        this.startAt = resolvedWindow ? resolvedWindow.startAt : this.event.startAt[server];
+        this.endAt = resolvedWindow ? resolvedWindow.endAt : this.event.endAt[server];
         //const tempEvent = new Event(this.eventId)
-        this.currentGetDataTime = new Date().getTime()
+        this.currentGetDataTime = Date.now()
         //状态
         var time = this.currentGetDataTime
-        if (time < this.startAt) {
+        if (this.startAt == null || !Number.isFinite(this.startAt) || time < this.startAt) {
             this.status = 'not_start'
         }
-        else if (time > this.endAt) {
+        else if (this.endAt != null && Number.isFinite(this.endAt) && time > this.endAt) {
             this.status = 'ended'
         }
         else {
@@ -206,7 +207,7 @@ export class Cutoff {
         this.cutoffs = points
         if (this.cutoffs.length == 0) {
             const event = new Event(this.eventId)
-            this.latestCutoff = { time: event.startAt[this.server], ep: 0 }
+            this.latestCutoff = { time: Number.isFinite(this.startAt) ? this.startAt : event.startAt[this.server], ep: 0 }
             return
         }
         else {
@@ -237,8 +238,12 @@ export class Cutoff {
             return
         }
         const event = this.event ?? (!Number.isFinite(this.startAt) || !Number.isFinite(this.endAt) ? new Event(this.eventId) : null)
-        const startMs = event ? event.startAt[this.server] : this.startAt
-        const endMs = event ? event.endAt[this.server] : this.endAt
+        const startMs = Number.isFinite(this.startAt) ? this.startAt : event?.startAt?.[this.server]
+        const endMs = Number.isFinite(this.endAt) ? this.endAt : event?.endAt?.[this.server]
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+            this.predictEP = 0
+            return this.predictEP
+        }
         let start_ts = Math.floor(startMs / 1000)
         let end_ts = Math.floor(endMs / 1000)
         let cutoff_ts: { time: number, ep: number }[] = []
@@ -298,8 +303,11 @@ export class Cutoff {
             return []
         }
         const event = this.event ?? (!Number.isFinite(this.startAt) || !Number.isFinite(this.endAt) ? new Event(this.eventId) : null)
-        const startMs = event ? event.startAt[this.server] : this.startAt
-        const endMs = event ? event.endAt[this.server] : this.endAt
+        const startMs = Number.isFinite(this.startAt) ? this.startAt : event?.startAt?.[this.server]
+        const endMs = Number.isFinite(this.endAt) ? this.endAt : event?.endAt?.[this.server]
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+            return []
+        }
         const start_ts = Math.floor(startMs / 1000)
         const end_ts = Math.floor(endMs / 1000)
         const cutoff_ts: { time: number, ep: number,index:number }[] = []
@@ -845,20 +853,20 @@ export function loadCutoff(eventId: number, server: Server, tier: number, manual
 
 
 // 优化：如果用户指定了一个当前服务器不存在的活动，则默认寻找日服（甚至是5001的台服）
-export function checkCutoffEventIfNeedFallbackToUpperServer(eventId:number,server:Server,tier?:number):Server{
-    let eIdStr = `${eventId}`
-    if (mainAPI["events"][eIdStr]["startAt"][server]!=null) return server
-    let preferList = [Server.jp,Server.cn,Server.tw,Server.en,Server.kr]
-    for(let s of preferList){
+// 若目标服务器已到达该活动的预测开始时间，则保留原服务器，不再回退到日服。
+export function checkCutoffEventIfNeedFallbackToUpperServer(eventId:number,server:Server,tier?:number,now:number = Date.now()):Server{
+    const eIdStr = `${eventId}`
+    const rawEvent = mainAPI["events"]?.[eIdStr]
+    if (!rawEvent) return server
+    if (rawEvent.startAt?.[server] != null) return server
+    const predictedWindow = getResolvedEventTimeWindow(eventId, server)
+    if (predictedWindow && now >= predictedWindow.startAt) return server
+    const preferList = [Server.jp,Server.cn,Server.tw,Server.en,Server.kr]
+    for(const s of preferList){
         if (s == server) continue
-        if (mainAPI["events"][eIdStr]["startAt"][s]!=null){
+        if (rawEvent.startAt?.[s] != null){
             if (tier){
-                let checkTier = false
-                if(s == Server.jp) checkTier = tierListOfServer.jp.includes(tier)
-                else if(s == Server.cn) checkTier = tierListOfServer.cn.includes(tier)
-                else if(s == Server.tw) checkTier = tierListOfServer.tw.includes(tier)
-                else if(s == Server.en) checkTier = tierListOfServer.en.includes(tier)
-                else if(s == Server.kr) checkTier = tierListOfServer.kr.includes(tier)
+                const checkTier = tierListOfServer[Server[s]]?.includes(tier) ?? false
                 if (checkTier){
                     server = s
                     return server

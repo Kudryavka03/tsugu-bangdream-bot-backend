@@ -93,7 +93,7 @@ export function getUserPlayerByUser(tsuguUser, server, index) {
         return userPlayerList[index];
     }
     //如果index的player在主服务器上，直接返回
-    if (tsuguUser.userPlayerList[userPlayerIndex].server == server) {
+    if (tsuguUser.userPlayerList[userPlayerIndex]?.server == server) {
         return userPlayerList[userPlayerIndex];
     }
     //如果index的player不在主服务器上，遍历查找第一个在主服务器上的player

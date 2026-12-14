@@ -35,9 +35,13 @@ export function getCurrentEvents(events: Record<string, EventTimes>, now = Date.
     });
 }
 
-function handleCurrentEvents(_req: Request, res: Response) {
-    const events = mainAPI['events'];
+function handleCurrentEvents(req: Request, res: Response) {
     res.set('Cache-Control', 'no-store');
+    if (req.method === 'HEAD') {
+        res.status(204).end();
+        return;
+    }
+    const events = mainAPI['events'];
     if (!events || !Object.keys(events).length) {
         res.status(503).json({ status: 'failed', data: '活动数据暂未就绪' });
         return;

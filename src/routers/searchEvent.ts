@@ -1,5 +1,5 @@
 import { isInteger, parseSearchDate } from '@/routers/utils';
-import { fuzzySearch, FuzzySearchResult, isFuzzySearchResult } from '@/fuzzySearch';
+import { checkRelationList, fuzzySearch, FuzzySearchResult, isFuzzySearchResult } from '@/fuzzySearch';
 import { drawEventDetail } from '@/view/eventDetail';
 import { drawEventList, matchEventList } from '@/view/eventList';
 import { isServer, Server } from '@/types/Server';
@@ -9,10 +9,19 @@ import express from 'express';
 import { body } from 'express-validator';
 import { middleware } from '@/routers/middleware';
 import { Request, Response } from 'express';
-import { getCurrentEvent, getEventIdBySchedule, getEventListByTimeRange } from '@/types/Event';
+import { Event, getCurrentEvent, getEventIdBySchedule, getEventListByTimeRange } from '@/types/Event';
 import { SongMetaSkill } from '@/types/Song';
 import { isSongMetaSkill } from '@/types/SongQueryMeta';
 import { globalDefaultServer } from '@/config';
+import {
+    filterEventIdsByRewardStamps,
+    hasEventStampKeyword,
+    parseEventStampSearchQuery,
+    StampApiEntry,
+    StampFetchDeps,
+    stripEventStampKeyword,
+} from '@/types/Stamp';
+import mainAPI from '@/types/_Main';
 import { getRequireCommand, getRequireOffset, hasCurrentEventReference, requireStatus, resolveCurrentEventReferences } from './eventSearchInput';
 import { runForegroundQuery } from '@/view/queryListPriority';
 
@@ -49,13 +58,119 @@ router.post('/',
     }
 );
 
-export async function commandEvent(displayedServerList: Server[], input: string | FuzzySearchResult | undefined, useEasyBG: boolean, compress: boolean, mainServer: Server = displayedServerList[0] ?? globalDefaultServer[0], feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
+export async function resolveEventsByStampQuery(
+    rawInput: string,
+    displayedServerList: Server[] = globalDefaultServer,
+    mainServer: Server = displayedServerList[0] ?? globalDefaultServer[0],
+    deps?: StampFetchDeps,
+): Promise<{ ok: true; eventIds: number[] } | { ok: false; error: string }> {
+    const allStamps = deps?.allStamps ?? (mainAPI['stamps'] as Record<string, StampApiEntry> | undefined);
+    const allEvents = deps?.allEvents ?? (mainAPI['events'] as Record<string, any> | undefined);
+    if (!deps?.eventStampIndex && (!allStamps || typeof allStamps !== 'object' || Object.keys(allStamps).length === 0)) {
+        return { ok: false, error: '错误: 表情数据尚未加载，请稍后重试' };
+    }
+
+    let stripped = stripEventStampKeyword(rawInput);
+    stripped = resolveCurrentEventReferences(stripped);
+    if (hasCurrentEventReference(stripped)) {
+        const currentEvent = getCurrentEvent(mainServer);
+        if (!currentEvent) {
+            return { ok: false, error: '错误: 该服务器没有已开始的活动' };
+        }
+        if (/^(?:now|现在|n)$/i.test(stripped.trim())) {
+            stripped = `=${currentEvent.eventId}`;
+        } else {
+            stripped = resolveCurrentEventReferences(stripped, currentEvent.eventId);
+        }
+    }
+
+    const parsedResult = parseEventStampSearchQuery(stripped, {
+        mainServer,
+        displayedServerList,
+        allStamps,
+    });
+    if (parsedResult.ok === false) {
+        return parsedResult;
+    }
+
+    const { parsed } = parsedResult;
+    let candidateEvents: Event[];
+    if (parsed.eventText) {
+        const eventFuzzy = fuzzySearch(parsed.eventText, 'event');
+        candidateEvents = matchEventList(eventFuzzy, displayedServerList);
+        if (parsed.eventRelations.length > 0) {
+            candidateEvents = candidateEvents.filter(ev => checkRelationList(ev.eventId, parsed.eventRelations));
+        }
+    } else if (parsed.eventRelations.length > 0) {
+        candidateEvents = matchEventList({ _relationStr: parsed.eventRelations }, displayedServerList);
+    } else {
+        candidateEvents = Object.keys(allEvents ?? {})
+            .map(Number)
+            .sort((a, b) => a - b)
+            .map(id => new Event(id))
+            .filter(ev => ev.isExist && displayedServerList.some(server => ev.startAt[server] != null));
+    }
+
+    for (const dateRange of parsed.dateRanges) {
+        const inRangeIds = new Set(
+            getEventListByTimeRange(dateRange.rangeStart, dateRange.rangeEnd, displayedServerList).map(ev => ev.eventId),
+        );
+        candidateEvents = candidateEvents.filter(ev => inRangeIds.has(ev.eventId));
+    }
+
+    if (candidateEvents.length === 0) {
+        return { ok: true, eventIds: [] };
+    }
+
+    const eventIds = await filterEventIdsByRewardStamps(
+        candidateEvents.map(ev => ev.eventId),
+        parsed,
+        {
+            allStamps: deps?.allStamps,
+            allEvents: deps?.allEvents,
+            mainServer,
+            displayedServerList,
+        },
+        deps,
+    );
+    return { ok: true, eventIds };
+}
+
+export function extractStampEventQueryText(input: string | FuzzySearchResult): string | null {
+    if (typeof input === 'string') {
+        return hasEventStampKeyword(input) ? input : null;
+    }
+    if (input && typeof input === 'object' && Array.isArray(input._all) && input._all.some(v => typeof v === 'string' && hasEventStampKeyword(v))) {
+        const parts = input._all.map(String);
+        if (Array.isArray(input._relationStr)) {
+            for (const rel of input._relationStr) {
+                parts.push(String(rel));
+            }
+        }
+        return parts.join(' ');
+    }
+    return null;
+}
+
+export async function commandEvent(displayedServerList: Server[], input: string | FuzzySearchResult | undefined, useEasyBG: boolean, compress: boolean, mainServer: Server = displayedServerList[0] ?? globalDefaultServer[0], feverSkill?: SongMetaSkill, deps?: StampFetchDeps): Promise<Array<Buffer | string>> {
 
     if (input == null || (typeof input === 'string' && !input.trim())) {
         const eventId = getEventIdBySchedule(mainServer);
         if (eventId === undefined) return ['该服务器暂无可查询的下一期活动'];
         const servers = [mainServer, ...displayedServerList.filter(server => server !== mainServer)];
         return runForegroundQuery(() => drawEventDetail(eventId, servers, useEasyBG, compress, mainServer, feverSkill));
+    }
+
+    const stampEventQuery = extractStampEventQueryText(input);
+    if (stampEventQuery !== null) {
+        const resolved = await resolveEventsByStampQuery(stampEventQuery, displayedServerList, mainServer, deps);
+        if (resolved.ok === false) {
+            return [resolved.error];
+        }
+        if (resolved.eventIds.length === 0) {
+            return ['没有搜索到符合条件的活动'];
+        }
+        return drawEventList({ eventId: resolved.eventIds }, displayedServerList, compress, undefined, mainServer, feverSkill, true);
     }
 
     let fuzzySearchResult: FuzzySearchResult

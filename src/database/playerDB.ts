@@ -1,27 +1,15 @@
 import { MongoClient } from 'mongodb';
 import { Server } from '@/types/Server';
-import { Event } from '@/types/Event';
-import { difficultyColorList, Song } from '@/types/Song';
-import { eventTypeList, playerDetail } from '@/teamBuilder/types';
-import { logger } from '@/logger';
+import { Event, getPresentEvent } from '@/types/Event';
+import { Song, defaultSongMetaSkill } from '@/types/Song';
+import { eventTypeList, kernelAreaItemId, localAreaItemId, playerDetail } from '@/teamBuilder/types';
+import { TeamProfileError, type TeamProfileUpdate } from '@/teamBuilder/profile';
 
 export class PlayerDB {
-  private client: MongoClient;
-  private db: any;
-  private uri: string;
-  private dbName: string;
-
+  private db
 
   constructor(uri: string, dbName: string) {
-    //赋值方便断线重连
-    this.uri = uri
-    this.dbName = dbName
-    this.client = new MongoClient(this.uri);
-    this.db = this.client.db(this.dbName);
-    //尝试连接数据库，如果连接失败则抛出错误
-    this.connect().catch((err) => {
-      console.log(`连接数据库失败 Error: ${err.message}`);
-    });
+    this.db = new MongoClient(uri).db(dbName)
   }
 
   private getCollection() {
@@ -29,130 +17,114 @@ export class PlayerDB {
   }
 
 
-  async connect(): Promise<void> {
-    var rebuildFlags = false
-    if (this.client && this.db) {
-      try {
-        await this.client.db(this.dbName).command({ ping: 1 });
-        return;
-      } catch (e) {
-        rebuildFlags = true
-        logger('playerDB.ts','MongoDB Connection is lose,start to rebuild MongoDB Instance......');
+  async updCurrentEvent(playerId: number, server: Server, eventId?: number, reset = false) {
+    const data = await this.getPlayer(playerId)
+    if (reset && !data.currentEvent) throw new TeamProfileError('未选择活动，请发送 组队计算+活动id')
+    eventId = Number(eventId || data.currentEvent || getPresentEvent(server)?.eventId)
+    if (!Number.isSafeInteger(eventId) || eventId <= 0) {
+      throw new TeamProfileError('未选择活动，请发送 组队计算+活动id')
+    }
+    const event = new Event(eventId)
+    if (!event.isExist) throw new TeamProfileError('活动不存在')
+    if (!eventTypeList.includes(event.eventType)) {
+      throw new TeamProfileError(`活动 ${eventId} 为 ${event.eventType}，请选择组曲、对邦或挑战活动`)
+    }
+
+    const count = event.eventType === 'medley' ? 3 : 1
+    const songs = reset ? [] : (data.eventSongs[eventId] ?? []).slice(0, count)
+    if (songs.length < count) {
+      await event.initFull(false).catch(() => { throw new TeamProfileError(`无法获取活动 ${eventId} 预设歌曲`) })
+      const entries: Array<{ musicId: number, seq?: number }> =
+        event.musics?.[server]?.length ? event.musics[server] : event.musics?.[Server.jp] ?? []
+      // Bestdori sometimes returns the preset out of play order.
+      const ordered = [...entries].sort((a, b) => (a.seq ?? Infinity) - (b.seq ?? Infinity))
+      while (songs.length < count) {
+        const id = ordered[songs.length]?.musicId
+        if (!id) throw new TeamProfileError(`活动 ${eventId} 缺少第 ${songs.length + 1} 首预设歌曲`)
+        const song = new Song(id)
+        if (!song.isExist) throw new TeamProfileError(`未收录活动歌曲 ${id}`)
+        const difficulties = Object.keys(song.difficulty).map(Number)
+        if (!difficulties.length) throw new TeamProfileError(`歌曲 ${id} 暂无可选难度`)
+        const hasMeta = difficulties.every(diff => song.meta?.[diff]?.[defaultSongMetaSkill.duration])
+        const difficulty = hasMeta ? song.getMaxMetaDiffId(false) : song.difficulty[3] ? 3 : difficulties[0]
+        songs.push({ songId: id, difficulty })
       }
     }
-    this.client = new MongoClient(this.uri);
-    await this.client.connect();
-    this.db = this.client.db(this.dbName);
-    if (rebuildFlags) logger('playerDB.ts','MongoDB Instance rebuild Successful.');
-  }
 
-  async init(playerId: number) {
-    const key = playerId
-    const data = new playerDetail(playerId)
-    data.init()
-    await this.getCollection().insertOne({ _id: key, ...data })
-    return data;
-  }
-  async updCurrentEvent(playerId: number, server: Server, eventId: number) {
-    await this.connect();
-    var data: playerDetail = await this.getPlayer(playerId)
+    // Only persist the selection being changed, never a full stale player snapshot.
+    const changes: Record<string, unknown> = {}
+    if (eventId !== data.currentEvent) changes.currentEvent = eventId
+    if (reset || data.eventSongs[eventId]?.length !== count) changes[`eventSongs.${eventId}`] = songs
+    if (Object.keys(changes).length) {
+      await this.getCollection().updateOne({ _id: data._id ?? playerId }, { $set: changes })
+    }
     data.currentEvent = eventId
-    if (!data.eventSongs[eventId]) {
-      const event = new Event(eventId)
-      if (eventTypeList.includes(event.eventType)) {
-        var defaultServer = server
-        if (!event.startAt[defaultServer]) {
-            defaultServer = Server.jp
-        }
-        await event.initFull()
-        const list = data.eventSongs[eventId] = []
-        if (event.eventType != 'challenge') {
-          for (var element of event.musics[defaultServer]) {
-              const song = new Song(element.musicId)
-              list.push({
-                  songId: song.songId,
-                  difficulty: song.getMaxMetaDiffId()
-              })
-          }
-        }
-        else {
-          const song = new Song(event.musics[defaultServer][0].musicId)
-          list.push({
-            songId: song.songId,
-            difficulty: song.getMaxMetaDiffId()
-          })
-        }
+    data.eventSongs[eventId] = songs
+    return data
+  }
+
+  async updateSong(playerId: number, mask: number, songId: number, difficulty: number) {
+    const song = new Song(songId)
+    if (!song.difficulty?.[difficulty]) throw new TeamProfileError('歌曲或难度不存在')
+    const data = await this.getPlayer(playerId)
+    const eventId = data.currentEvent
+    const selections = data.eventSongs[eventId]
+    if (!selections?.length) throw new TeamProfileError('未选择活动，请发送 组队计算+活动id')
+    const changes: Record<string, unknown> = {}
+    for (let i = 0; i < selections.length; i++) {
+      if (mask & (1 << i)) changes[`eventSongs.${eventId}.${i}`] = { songId, difficulty }
+    }
+    if (!Object.keys(changes).length) throw new TeamProfileError('所选曲目位置超出当前活动范围')
+    await this.getCollection().updateOne({ _id: data._id ?? playerId }, { $set: changes })
+  }
+
+  async updateProfile(playerId: number, { cards = [], bonuses = [], areaItems = [] }: TeamProfileUpdate) {
+    const player = await this.getPlayer(playerId)
+    const changes: Record<string, unknown> = {}
+    const aliases: Record<string, string> = {}
+    for (const { id, ...growth } of cards) {
+      for (const [key, value] of Object.entries(growth)) {
+        changes[`cardList.${id}.${key}`] = value
       }
     }
-    await this.getCollection().updateOne({ _id: playerId }, { $set: data })
-    return data
-  }
-  async resetSong(playerId: number, server: Server, eventId: number) {
-    await this.connect();
-    var data: playerDetail = await this.getPlayer(playerId)
-    delete data.eventSongs[eventId]
-    await this.getCollection().updateOne({ _id: playerId }, { $set: data })
-    return this.updCurrentEvent(playerId, server, eventId)
-  }
-  async updateSong(playerId: number, eventId: number, id: number, songId: number, difficulty: number) {
-    await this.connect();
-    var data: playerDetail = await this.getPlayer(playerId)
-    for (let i = 0; i < data.eventSongs[eventId].length; i += 1) {
-      if (id >> i & 1) data.eventSongs[eventId][i] = { songId, difficulty }
+    for (const { characterId, potential, characterTask } of bonuses) {
+      changes[`characterBouns.${characterId}`] = { potential, characterTask }
     }
-    await this.getCollection().updateOne({ _id: playerId }, { $set: data })
-    return data
-  }
-  async addCard(playerId: number, list) {
-    await this.connect();
-    var data: playerDetail = await this.getPlayer(playerId)
-    for (const { id, illustTrainingStatus, limitBreakRank, skillLevel} of list) {
-      data.cardList[id] = { illustTrainingStatus, limitBreakRank, skillLevel }
+    for (const { id, level } of areaItems) {
+      const local = localAreaItemId(id)
+      changes[`areaItem.${local}`] = { level }
+      // Otherwise a stale alias could undo a reset when init() merges duplicate levels.
+      const native = kernelAreaItemId(local)
+      if (local !== native) aliases[`areaItem.${native}`] = ''
     }
-    await this.getCollection().updateOne({ _id: playerId }, { $set: data })
-    return data
-  }
-  async delCard(playerId: number, list) {
-    await this.connect();
-    var data: playerDetail = await this.getPlayer(playerId)
-    for (const id of list) {
-      delete data.cardList[id]
+    if (Object.keys(changes).length) {
+      const update = Object.keys(aliases).length ? { $set: changes, $unset: aliases } : { $set: changes }
+      await this.getCollection().updateOne({ _id: player._id ?? playerId }, update)
     }
-    await this.getCollection().updateOne({ _id: playerId }, { $set: data })
-    return data
-  }
-  
-  async updateCharacterBouns(playerId: number, list) {
-    await this.connect();
-    var data: playerDetail = await this.getPlayer(playerId)
-    for (const { characterId, potential, characterTask} of list) {
-      data.characterBouns[characterId] = { potential, characterTask}
-    }
-    await this.getCollection().updateOne({ _id: playerId }, { $set: data })
-    return data
   }
 
-  async updateAreaItem(playerId: number, list) {
-    await this.connect();
-    var data: playerDetail = await this.getPlayer(playerId)
-    for (const { id, level} of list) {
-      data.areaItem[id] = { level }
-    }
-    await this.getCollection().updateOne({ _id: playerId }, { $set: data })
-    return data
+  async delCard(playerId: number, list: number[]) {
+    if (!list.length) return
+    const player = await this.getPlayer(playerId)
+    const fields = Object.fromEntries(list.map(id => [`cardList.${id}`, '']))
+    await this.getCollection().updateOne({ _id: player._id ?? playerId }, { $unset: fields })
   }
 
-  async getPlayer(playerId: number): Promise<playerDetail | null> {
-    await this.connect();
-    var data: playerDetail
-    const res = await this.getCollection().findOne({ _id: playerId })
-    if (res == null) {
-      data = await this.init(playerId)
+  async clearCards(playerId: number) {
+    const player = await this.getPlayer(playerId)
+    await this.getCollection().updateOne({ _id: player._id ?? playerId }, { $set: { cardList: {} } })
+  }
+
+  async getPlayer(playerId: number): Promise<playerDetail> {
+    const data = new playerDetail(playerId)
+    const res = await this.getCollection().findOne(
+      { _id: { $in: [playerId, String(playerId)] } }, { sort: { _id: 1 } },
+    )
+    data.init(res)
+    data._id = res?._id ?? playerId
+    if (!res) {
+      await this.getCollection().updateOne({ _id: playerId }, { $setOnInsert: data }, { upsert: true })
     }
-    else {
-      data = new playerDetail(playerId)
-      data.init(await this.getCollection().findOne({ _id: playerId }))
-    }
-    return data;
+    return data
   }
 }

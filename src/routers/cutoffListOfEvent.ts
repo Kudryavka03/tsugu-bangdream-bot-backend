@@ -1,6 +1,6 @@
 import { drawCutoffListOfRecentEvent } from '@/view/cutoffListOfRecentEvent';
 import { Server, getServerByServerId } from '@/types/Server';
-import { getPresentEvent } from '@/types/Event';
+import { getDefaultCutoffEventId } from '@/types/Event';
 import { listToBase64 } from '@/routers/utils';
 import { isServer } from '@/types/Server';
 import express from 'express';
@@ -37,7 +37,8 @@ router.post(
 export async function commandcCutoffListOfRecentEvent(mainServer: Server, tier: number, compress: boolean, eventId?: number): Promise<Array<Buffer | string>> {
 
     if (!eventId) {
-        eventId = getPresentEvent(mainServer).eventId
+        eventId = getDefaultCutoffEventId(mainServer)
+        if (!eventId) return ['错误：没有可查询的活动']
     }
     return drawCutoffListOfRecentEvent(eventId, tier, mainServer, compress)
 

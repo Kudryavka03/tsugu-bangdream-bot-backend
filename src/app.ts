@@ -14,7 +14,14 @@ import { searchCardRouter } from '@/routers/searchCard';
 import { searchCharacterRouter } from '@/routers/searchCharacter';
 import { searchEventRouter } from '@/routers/searchEvent';
 import { eventCalendarRouter } from '@/routers/eventCalendar';
-import { searchEventVoiceRouter } from '@/routers/searchEventVoice';
+import { searchEventStampRouter, searchStampRouter } from '@/routers/searchStamp';
+import {
+    searchCardNameRouter,
+    searchCharacterNameRouter,
+    searchEventNameRouter,
+    searchSongNameRouter,
+} from '@/routers/searchTextInfo';
+import { songAudioRouter } from '@/routers/songAudio';
 import { searchGachaRouter } from '@/routers/searchGacha';
 import { searchPlayerRouter } from '@/routers/searchPlayer';
 import { searchSongRouter } from '@/routers/searchSong';
@@ -62,6 +69,7 @@ import { Canvas } from 'skia-canvas';
 import { isMainThread } from 'worker_threads';
 import { startRemoteConfigSync } from '@/api/configSync';
 import { reloadLocalConfigFiles } from '@/types/_Main';
+import { warmStampEventIndex } from '@/types/Stamp';
 import { createLegacyTsuguApp } from '@/routers/legacyTsugu';
 
 
@@ -108,7 +116,14 @@ const originalRoutes = {
 
 const extensionRoutes = {
     '/eventCalendar': eventCalendarRouter,
-    '/searchEventVoice': searchEventVoiceRouter,
+    '/searchEventVoice': searchEventStampRouter,
+    '/searchStamp': searchStampRouter,
+    '/searchEventStamp': searchEventStampRouter,
+    '/searchSongName': searchSongNameRouter,
+    '/searchEventName': searchEventNameRouter,
+    '/searchCardName': searchCardNameRouter,
+    '/searchCharacterName': searchCharacterNameRouter,
+    '/songAudio': songAudioRouter,
     '/songDiff': songDiffRouter,
     '/cutoffSong': cutoffSongRouter,
     '/cutoffCache': cutoffCacheRouter,
@@ -202,4 +217,8 @@ function measureLag(interval = 350) {
     startRemoteConfigSync({
       onUpdated: () => reloadLocalConfigFiles(true),
     });
+    const stampWarmTimer = setTimeout(() => {
+      void warmStampEventIndex();
+    }, 5000);
+    stampWarmTimer.unref?.();
   }

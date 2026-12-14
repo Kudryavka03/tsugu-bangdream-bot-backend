@@ -1,0 +1,2 @@
+kernel.patch -text
+*.service text eol=lf

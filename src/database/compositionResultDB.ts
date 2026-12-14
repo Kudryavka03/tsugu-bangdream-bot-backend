@@ -1,56 +1,37 @@
-import { Collection, Db, MongoClient } from 'mongodb';
-import { buildResult } from '@/teamBuilder/types';
-
-export class eventCompositionResult {
-    compositionList: Array<buildResult>
-    constructor() {
-        this.compositionList = []
-    }
-}
+import { MongoClient } from 'mongodb'
+import type { buildResult, cardInfo } from '@/teamBuilder/types'
 
 export class compositionResultDB {
-  private client: MongoClient;
-  private db;
+    private collection
 
-
-  constructor(uri: string, dbName: string) {
-    this.client = new MongoClient(uri);
-    this.db = this.client.db(dbName);
-    //尝试连接数据库，如果连接失败则抛出错误
-    this.connect().catch((err) => {
-      console.log(`连接数据库失败 Error: ${err.message}`);
-    });
-  }
-
-  private getCollection() {
-    return this.db.collection('compositionResults');
-  }
-
-  async connect(): Promise<void> {
-    await this.client.connect();
-  }
-
-  async init(eventId: number) {
-    const key:number = eventId
-    const data = new eventCompositionResult()
-    await this.getCollection().insertOne({ _id: key, ...data })
-    return data;
-  }
-  async addResult(eventId: number, result: buildResult) {
-    var data: eventCompositionResult = await this.getEvent(eventId)
-    data.compositionList.push(result)
-    const res = await this.getCollection().updateOne({ _id: eventId }, { $set: data })
-    return data
-  }
-  async getEvent(eventId: number): Promise<eventCompositionResult> {
-    var data: eventCompositionResult
-    const res = await this.getCollection().findOne({ _id: eventId })
-    if (res == null) {
-      data = await this.init(eventId)
+    constructor(uri: string, dbName: string) {
+        this.collection = new MongoClient(uri).db(dbName).collection('compositionResults')
     }
-    else {
-      data = res
+
+    private find(eventId: number, projection?: Record<string, number>) {
+        return this.collection.findOne(
+            { _id: { $in: [eventId, String(eventId)] } }, { sort: { _id: 1 }, projection },
+        )
     }
-    return data;
-  }
+
+    async addResult(eventId: number, result: buildResult): Promise<{ compositionList: buildResult[] }> {
+        // A Card contains master data. /searchComposition only needs its ID to restore it.
+        const compact = ({ card, ...growth }: cardInfo) => ({ ...growth, card: { cardId: card.cardId } })
+        const saved = {
+            ...result,
+            team: result.team.map(team => team.map(compact)),
+            capital: result.capital.map(compact),
+        }
+        // Separate Tsugu instances can finish jobs for the same event concurrently.
+        const previous = await this.find(eventId, { _id: 1 })
+        return this.collection.findOneAndUpdate(
+            { _id: previous?._id ?? eventId },
+            { $push: { compositionList: saved } },
+            { upsert: true, returnDocument: 'after' },
+        )
+    }
+
+    async getEvent(eventId: number): Promise<{ compositionList: buildResult[] }> {
+        return await this.find(eventId) ?? { compositionList: [] }
+    }
 }

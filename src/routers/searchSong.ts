@@ -149,7 +149,7 @@ export async function commandSong(displayedServerList: Server[], input: string |
 }
 export const commandSongWorker = commandSong;
 
-function parseSongSearch(input: string): FuzzySearchResult {
+export function parseSongSearch(input: string): FuzzySearchResult {
     const matches = fuzzySearch(input, 'song');
     const name = normalizeSearchName(input);
     if (!name || name === normalizeSearchName(String(matches._all?.[0] ?? ''))) return matches;
@@ -163,7 +163,7 @@ function parseSongSearch(input: string): FuzzySearchResult {
     return songId.length ? { songId } : matches;
 }
 
-function parseLatestSongQuery(input: string): RegExpMatchArray | null {
+export function parseLatestSongQuery(input: string): RegExpMatchArray | null {
     return input.trim().match(/^latest(?:\s+(.+))?$/is);
 }
 

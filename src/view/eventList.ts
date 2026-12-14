@@ -307,7 +307,7 @@ function measureEventListRowHeight(row: EventListRow): number {
     });
     const headingHeight = eventTextSize * 4 / 3;
     const bannerAndTextHeight = Math.max(eventBannerHeight, headingHeight + textHeight);
-    const iconRows = Math.max(1, Math.ceil(row.cards.length / cardsPerRow));
+    const iconRows = Math.max(1, Math.ceil((row.cards.length + 1) / cardsPerRow));
     return bannerAndTextHeight + iconRows * eventCardLineHeight;
 }
 
@@ -331,7 +331,12 @@ async function drawEventInList(event: Event, displayedServerList: Server[], main
     const textX = bannerW + eventBannerGap;
     const topW = textX + Math.max(title.width, text.width);
     const topH = Math.max(eventBannerHeight, title.height + text.height);
-    const cardsWithStamps = appendEventListRewardStamps(cards, stamps ?? [], eventCardLineHeight);
+    const cardsWithStamps = appendEventListRewardStamps(cards, stamps ?? [], eventCardLineHeight, {
+        cardCount: row.cards.length,
+        cardsPerRow,
+        leftPadding: 3,
+        cardIdVisible: true,
+    });
 
     const rowCanvas = new Canvas(Math.max(topW, cardsWithStamps.width), topH + cardsWithStamps.height);
     const rctx = rowCanvas.getContext('2d');

@@ -1,6 +1,7 @@
 import { Canvas } from 'skia-canvas'
 import { drawTitle } from '@/components/title'
 import { serverNameFullList } from '@/config'
+import { checkCutoffEventIfNeedFallbackToUpperServer } from '@/types/Cutoff'
 import { CutoffEventTop } from '@/types/CutoffEventTop'
 import { Event } from '@/types/Event'
 import { Server } from '@/types/Server'
@@ -382,6 +383,7 @@ export async function drawEventTopMinuteSpeed(
     range?: TopRateTimeWindow,
 ): Promise<Array<Buffer | string>> {
     return runWithRenderScope(async () => {
+        mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer)
         const serverName = serverNameFullList[mainServer]
         const cutoff = new CutoffEventTop(eventId, mainServer)
         if (!cutoff.isExist || cutoff.status === 'not_start' || !Number.isFinite(cutoff.startAt) || !Number.isFinite(cutoff.endAt)) {

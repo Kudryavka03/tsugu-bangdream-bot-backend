@@ -6,6 +6,9 @@ import * as searchCard_1 from "./commands/searchCard";
 import * as searchEvent_1 from "./commands/searchEvent";
 import * as eventCalendar_1 from "./commands/eventCalendar";
 import * as searchEventVoice_1 from "./commands/searchEventVoice";
+import * as searchStamp_1 from "./commands/searchStamp";
+import * as searchTextInfo_1 from "./commands/searchTextInfo";
+import * as songAudio_1 from "./commands/songAudio";
 import * as searchMonthlyRanking_1 from "./commands/searchMonthlyRanking";
 import * as searchSong_1 from "./commands/searchSong";
 import { parseNoteCountInput } from "./commands/searchSongByNotes";
@@ -42,6 +45,7 @@ import * as topRateDetail_1 from "./commands/topRateDetail";
 import { joinActivityTimeRangeArgs, resolveActivityTimeWindow, splitActivityTimeRange } from './commands/topRateWindow';
 import { registerMonthlyRankingCommands } from "./registerMonthlyRankingCommands";
 import { registerEventSettlementCommands } from "./commands/eventSettlement";
+import { registerTeamBuilderCommands, teamBuilderKeywords } from './commands/teamBuilder';
 import { plateListenerConfigSchema, registerPlateListener } from "./plateListener";
 import { cutoffLiveConfigSchema, registerCutoffLive, type CutoffLiveConfig } from "./cutoffLive";
 import { BandoriStationClient } from "./api/bandoriStation";
@@ -90,6 +94,10 @@ export interface Config extends TsuguHttpConfig, CutoffLiveConfig {
     bandoriStationPlateDedupSeconds: number;
     bandoriStationDescriptionDedupSeconds: number;
     backendUrl: string;
+    teamBuilderEnabled?: boolean;
+    teamBuilderToken?: string;
+    calcBackendUrl?: string;
+    teamBuilderTimeoutMs?: number;
     eventSettlementToken?: string;
     eventSettlementGroupTitles?: Record<string, string>;
     RemoteDBSwitch: boolean;
@@ -118,6 +126,12 @@ export const Config = koishi_1.Schema.intersect([
         eventSettlementGroupTitles: koishi_1.Schema.dict(koishi_1.Schema.string()).default({}).description('结榜图自定义群标题。键为平台:群组ID，值为图上显示的完整标题'),
         RemoteDBSwitch: koishi_1.Schema.boolean().default(false).description('是否使用独立后端的数据库。启用后, 所有用户数据与车牌数据将使用远程数据库而不是koishi数据库'),
     }).description('Tsugu BangDream Bot 配置'),
+    koishi_1.Schema.object({
+        teamBuilderEnabled: koishi_1.Schema.boolean().default(true).description('注册组队计算、组曲选歌、PT 配队和方案查询指令。使用独立旧插件时可关闭。'),
+        teamBuilderToken: koishi_1.Schema.string().role('secret').description('组队接口令牌。Tsugu 后端配置 TEAM_BUILDER_TOKEN 时填写相同的值。'),
+        calcBackendUrl: koishi_1.Schema.string().description('可选的 Tsugu 计算接口地址，留空沿用 backendUrl。应指向提供 /calcResult 的 Tsugu 后端。'),
+        teamBuilderTimeoutMs: koishi_1.Schema.natural().min(1).max(2_147_483_647).default(660000).description('等待组队计算结果的最长时间（毫秒）。'),
+    }).description('组队与组曲'),
     cutoffLiveConfigSchema,
     koishi_1.Schema.union([
         koishi_1.Schema.object({
@@ -128,6 +142,7 @@ export const Config = koishi_1.Schema.intersect([
     ]),
     koishi_1.Schema.object({
         httpKeepAlive: koishi_1.Schema.boolean().default(tsuguHttpDefaults.httpKeepAlive).description('复用到 Tsugu 后端和远程数据库的 HTTP 连接。'),
+        httpKeepWarm: koishi_1.Schema.boolean().default(tsuguHttpDefaults.httpKeepWarm).description('保持到后端的常驻热连接（启动时自动预热并定期发送轻量保活请求，防止加速隧道或空闲超时断连）。需同时开启 httpKeepAlive。'),
         httpMaxSockets: koishi_1.Schema.natural().min(1).default(tsuguHttpDefaults.httpMaxSockets).description('启用连接池时，每个后端地址允许的最大并发连接数。'),
         httpMaxFreeSockets: koishi_1.Schema.natural().min(1).default(tsuguHttpDefaults.httpMaxFreeSockets).description('每个后端地址最多保留的空闲连接数，有效上限为最大并发连接数。'),
         httpFreeSocketTimeoutMs: koishi_1.Schema.natural().min(1).max(2_147_483_647).default(tsuguHttpDefaults.httpFreeSocketTimeoutMs).description('空闲连接保留时间（毫秒）。请设为低于后端和代理的空闲超时。'),
@@ -142,6 +157,13 @@ export const Config = koishi_1.Schema.intersect([
 ]);
 export function apply(ctx: Context, config: Config) {
     const httpPool = createTsuguHttpPool(config);
+    ctx.on?.('ready', () => {
+        httpPool.startKeepWarm([
+            config.backendUrl,
+            config.teamBuilderEnabled !== false ? config.calcBackendUrl : undefined,
+            config.RemoteDBSwitch ? config.RemoteDBUrl : undefined,
+        ]);
+    });
     ctx.on?.('dispose', httpPool.dispose);
     const cutoffLive = registerCutoffLive(ctx, config, httpPool);
     const registerCommand: Context['command'] = (definition, description, options) => {
@@ -235,11 +257,12 @@ export function apply(ctx: Context, config: Config) {
     ctx.middleware((session, next) => {
         if (config.noSpace) {
             // 优先匹配以查卡开头的较长命令。
-            const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡', '查角色', '查语音', 'cyy', '活动日历', '查日历', '查日程', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲', '查谱面', '查岗', 'm查岗', 'm前十车速', 'm分速表', 'm查稼动', 'm查睡眠', 'mycxall', 'mycx', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
+            const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡名', '查卡', '查角色名', '查角色', '查语音', 'cyy', '查活动表情', '活动表情', '查表情', '查贴纸', 'cbq', '活动日历', '查日历', '查日程', '查活动名', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲名', '下载歌曲', '听歌曲', '听歌', '查曲', '查谱面', '查岗', 'm查岗', 'm前十车速', 'm分速表', 'm查稼动', 'm查睡眠', 'mycxall', 'mycx', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
             keywords.unshift('ycxmusicall', 'gball', 'ycxmusic', 'gb10', 'cgb10', 'gb', 'cgb');
             keywords.push('物量查曲');
             keywords.push('火罐抽取计算', '火罐抽取', '火罐计算', '抽火罐', '抽火');
             keywords.push('控分助手', '控分');
+            if (config.teamBuilderEnabled !== false) keywords.unshift(...teamBuilderKeywords);
             keywords.push(...cutoffKeywords);
             keywords.push(...songDiffAliases, 'songdiff', '查散点图', ...scatterAliases, '前十车速', '分速表', '分速图');
             keywords.unshift('取消全群车牌监听', '取消车牌监听', '删除车牌监听', '车牌监听列表', '查看车牌监听', '监听车牌', '车牌监听', '找到车了', '上车了', '取消监听', '转移监听', '继续监听', '找到了', '上了', '已上车', '已上');
@@ -541,6 +564,15 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchCard_1.commandCard)(config, displayedServerList, text, tsuguUserData.mainServer);
         return ((0, utils_1.paresMessageList)(list));
     });
+    registerCommand("查卡名 [word:text]", "以文字形式查询卡牌基础信息", cmdConfig)
+        .usage('以文字形式返回卡牌基础信息（不包含昵称/别名），不输入参数时查询当前活动相关卡牌。')
+        .example('查卡名 1399')
+        .example('查卡名 5x绿萝')
+        .action(async ({ session }, text) => {
+        const tsuguUserData = await observeUserTsugu(session);
+        const list = await searchTextInfo_1.commandSearchCardName(config, tsuguUserData.displayedServerList, text, tsuguUserData.mainServer);
+        return (0, utils_1.paresMessageList)(list);
+    });
     registerCommand('查卡面 <cardId:text>', '查卡面', cmdConfig)
         .alias('查卡插画', '查插画')
         .usage('根据卡片ID查询卡片插画').example('查卡面 1399 :返回1399号卡牌的插画')
@@ -569,6 +601,15 @@ export function apply(ctx: Context, config: Config) {
         const tsuguUserData = await observeUserTsugu(session);
         const displayedServerList = tsuguUserData.displayedServerList;
         const list = await (0, searchCharacter_1.commandCharacter)(config, displayedServerList, text, tsuguUserData.mainServer);
+        return (0, utils_1.paresMessageList)(list);
+    });
+    registerCommand('查角色名 [word:text]', '以文字形式查询角色基础信息', { ...cmdConfig, strictOptions: true })
+        .usage('以文字形式返回角色基础信息（不包含昵称与模糊搜索关键字），支持角色 ID、关键词或生日查询。')
+        .example('查角色名 10')
+        .example('查角色名 吉他')
+        .action(async ({ session }, text) => {
+        const tsuguUserData = await observeUserTsugu(session);
+        const list = await searchTextInfo_1.commandSearchCharacterName(config, tsuguUserData.displayedServerList, text, tsuguUserData.mainServer);
         return (0, utils_1.paresMessageList)(list);
     });
     registerCommand("查活动 [word:text]", "查活动", { ...cmdConfig, strictOptions: true })
@@ -603,6 +644,15 @@ export function apply(ctx: Context, config: Config) {
         const tsuguUserData = await observeUserTsugu(session);
         const displayedServerList = tsuguUserData.displayedServerList;
         const list = await (0, searchEvent_1.commandEvent)(config, displayedServerList, query.text, tsuguUserData.mainServer, query.feverSkill);
+        return (0, utils_1.paresMessageList)(list);
+    });
+    registerCommand('查活动名 [word:text]', '以文字形式查询活动基础信息', { ...cmdConfig, strictOptions: true })
+        .usage('以文字形式返回活动基础信息（不包含昵称），支持活动 ID、now/+1/-1 或关键词查询。')
+        .example('查活动名 177')
+        .example('查活动名 now')
+        .action(async ({ session }, text) => {
+        const tsuguUserData = await observeUserTsugu(session);
+        const list = await searchTextInfo_1.commandSearchEventName(config, tsuguUserData.displayedServerList, text, tsuguUserData.mainServer);
         return (0, utils_1.paresMessageList)(list);
     });
     registerCommand('活动日历 [...args:string]', '查询服务器活动日历', { ...cmdConfig, strictOptions: true })
@@ -653,7 +703,62 @@ export function apply(ctx: Context, config: Config) {
         .example('查语音 +1 :返回主服务器下一期活动的奖励语音')
         .action(async ({ session }, text) => {
         const tsuguUserData = await observeUserTsugu(session);
-        await (0, searchEventVoice_1.commandEventVoice)(config, session, text, tsuguUserData.mainServer);
+        await (0, searchEventVoice_1.commandEventVoice)(config, session, text, tsuguUserData.mainServer, tsuguUserData.displayedServerList);
+    });
+    registerCommand('查表情 [...args:string]', '查询表情原图、表情列表与角色语音', { ...cmdConfig, strictOptions: true })
+        .alias('cbq', '查贴纸')
+        .option('serverName', '-s <serverName:string> 指定服务器')
+        .usage([
+            '根据表情 ID、名称、角色/乐队/分组（如 香澄、MyGO、祥子、麻里奈、Hololive）或语音/动图状态（如 有语音、动态、静态）查询表情；',
+            '查询单个表情时，若为动态表情会自动转为 GIF 动图返回，带有角色语音时一并发送语音消息；匹配多个表情时显示表情列表（右上角喇叭表示含语音，左上角 GIF 表示动图）。',
+            '名称可省略 stamp_ 前缀，例如 bilibili35、031010、001S01。',
+            '若 1~999 的编号同时对应活动与表情，默认优先查表情并提示「查活动表情 <ID>」；若仅存在对应活动则直接返回活动奖励表情。',
+            '可附加服务器名（如 国服、cn、日服、jp）或使用 -s 指定服务器；也支持括号写法，如 bilibili35（国服）。',
+            '省略服务器时优先使用你的主服务器与显示服务器列表，找不到时自动回退到存在该表情的服务器。',
+        ].join('\n'))
+        .example('查表情 bilibili35 :返回国服 bilibili35 表情原图')
+        .example('查表情 bilibili24 国服 :返回国服 bilibili24 表情原图及角色语音')
+        .example('查表情 香澄 :返回户山香澄的分类表情列表')
+        .example('查表情 MyGO 有语音 :返回 MyGO 含语音表情列表')
+        .example('查表情 574 :返回 574 号表情原图及角色语音')
+        .example('查表情 001001 jp :返回日服 stamp_001001 表情原图')
+        .example('cbq 031010 -s cn :返回国服 stamp_031010 表情原图及角色语音')
+        .action(async ({ session, options }, ...args) => {
+        const parsed = await searchStamp_1.parseStampCommandArgs(config, args, options?.serverName);
+        if (parsed.ok === false) return parsed.error;
+        const tsuguUserData = await observeUserTsugu(session);
+        await searchStamp_1.commandSearchStamp(
+            config,
+            session,
+            parsed.text,
+            tsuguUserData.mainServer,
+            tsuguUserData.displayedServerList,
+            parsed.serverOverride,
+        );
+    });
+    registerCommand('查活动表情 [...args:string]', '查询活动奖励表情与语音', { ...cmdConfig, strictOptions: true })
+        .alias('活动表情')
+        .option('serverName', '-s <serverName:string> 指定服务器')
+        .usage([
+            '根据活动 ID（或留空 / now / +1 / -1）查询该活动的全部奖励表情原图。',
+            '若活动包含多个语音表情，会返回全部奖励表情图片及第一条可用语音。',
+            '可附加服务器名（如 国服、cn、日服、jp）或使用 -s 指定服务器。',
+        ].join('\n'))
+        .example('查活动表情 310 :返回 310 号活动的奖励表情原图（及语音）')
+        .example('活动表情 299 jp :返回日服 299 号活动的奖励表情')
+        .example('查活动表情 :返回主服务器当前（或下一期）活动的奖励表情')
+        .action(async ({ session, options }, ...args) => {
+        const parsed = await searchStamp_1.parseEventStampCommandArgs(config, args, options?.serverName);
+        if (parsed.ok === false) return parsed.error;
+        const tsuguUserData = await observeUserTsugu(session);
+        await searchStamp_1.commandSearchEventStamp(
+            config,
+            session,
+            parsed.text,
+            tsuguUserData.mainServer,
+            tsuguUserData.displayedServerList,
+            parsed.serverOverride,
+        );
     });
     registerCommand("查月榜 <word:text>", "查月榜", cmdConfig)
         .usage('根据关键词、月榜ID或月份查询月榜信息（支持 2026.9、2026.09、2609、202609）')
@@ -696,6 +801,32 @@ export function apply(ctx: Context, config: Config) {
         const displayedServerList = tsuguUserData.displayedServerList;
         const list = await (0, searchSong_1.commandSong)(config, displayedServerList, query.text, tsuguUserData.mainServer, query.feverSkill);
         return (0, utils_1.paresMessageList)(list);
+    });
+    registerCommand("查曲名 [word:text]", "以文字形式查询歌曲基础信息", cmdConfig)
+        .usage('以文字形式返回歌曲基础信息（不包含物量信息、得分排行和昵称），支持歌曲 ID 或关键词/昵称。')
+        .example('查曲名 1')
+        .example('查曲名 天下')
+        .action(async ({ session }, text) => {
+        const tsuguUserData = await observeUserTsugu(session);
+        const list = await searchTextInfo_1.commandSearchSongName(config, tsuguUserData.displayedServerList, text, tsuguUserData.mainServer);
+        return (0, utils_1.paresMessageList)(list);
+    });
+    registerCommand("下载歌曲 [word:text]", "上传歌曲 MP3 文件", cmdConfig)
+        .usage('根据歌曲 ID 或关键词/昵称下载歌曲并以 MP3 文件形式上传至群聊或私聊；匹配多首歌曲时会列出候选 ID。')
+        .example('下载歌曲 1')
+        .example('下载歌曲 天下')
+        .action(async ({ session }, text) => {
+        const tsuguUserData = await observeUserTsugu(session);
+        await songAudio_1.commandDownloadSong(config, session, tsuguUserData.displayedServerList, text, tsuguUserData.mainServer);
+    });
+    registerCommand("听歌 [word:text]", "以语音形式发送歌曲", cmdConfig)
+        .alias('听歌曲')
+        .usage('根据歌曲 ID 或关键词/昵称发送歌曲语音消息；匹配多首歌曲时会列出候选 ID。')
+        .example('听歌 1')
+        .example('听歌曲 天下')
+        .action(async ({ session }, text) => {
+        const tsuguUserData = await observeUserTsugu(session);
+        await songAudio_1.commandListenSong(config, session, tsuguUserData.displayedServerList, text, tsuguUserData.mainServer);
     });
     registerCommand('songdiff [...word:string]', '比较两个服务器的歌曲列表', cmdConfig)
         .alias(...songDiffAliases)
@@ -1386,6 +1517,7 @@ export function apply(ctx: Context, config: Config) {
     });
     registerMonthlyRankingCommands(ctx, config, observeUserTsugu, cmdConfig, registerCommand);
     registerEventSettlementCommands(ctx, config, observeUserTsugu, cmdConfig, registerCommand);
+    if (config.teamBuilderEnabled !== false) registerTeamBuilderCommands(config, cmdConfig, registerCommand);
     /*
   ctx.on('command/before-execute', (argv) => {
     const { command, session } = argv;
@@ -1412,6 +1544,7 @@ export function apply(ctx: Context, config: Config) {
     ctx.before('send', (session, options) => {
         const event = options?.session?.event;
         if (!event || !session.elements?.length) return;
+        if (session.elements.some((el) => el?.type === 'audio' || el?.type === 'file')) return;
         if (config.at && event.user?.id && !isDirectSession(options.session) && !isDirectSession(session)) {
             session.elements.unshift((0, koishi_1.h)('at', { id: event.user.id }));
         }

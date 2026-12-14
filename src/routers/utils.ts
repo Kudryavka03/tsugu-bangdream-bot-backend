@@ -52,9 +52,28 @@ export interface AudioReply {
   mime?: string
 }
 
-export type ReplyItem = string | Buffer | AudioReply
+export interface FileReply {
+  type: 'file'
+  data: Buffer
+  filename: string
+  mime?: string
+}
+
+export type ReplyItem = string | Buffer | AudioReply | FileReply
 
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const gif87aSignature = Buffer.from('GIF87a', 'ascii');
+const gif89aSignature = Buffer.from('GIF89a', 'ascii');
+
+export function detectImageMime(buffer: Buffer): string {
+  if (buffer.subarray(0, 6).equals(gif89aSignature) || buffer.subarray(0, 6).equals(gif87aSignature)) {
+    return 'image/gif';
+  }
+  if (buffer.subarray(0, 8).equals(pngSignature)) {
+    return 'image/png';
+  }
+  return 'image/jpeg';
+}
 
 type BackendReplyItem =
   | {
@@ -71,13 +90,19 @@ type BackendReplyItem =
       mime: string
       data: Buffer
     }
+  | {
+      type: 'file'
+      mime: string
+      filename: string
+      data: Buffer
+    }
 
 export function legacyReplyFromPacket(packet: Buffer): ReturnType<typeof listToBase64Old> {
   const items: BackendReplyItem[] = unpack(packet);
   if (!Array.isArray(items)) throw new TypeError('Invalid backend reply packet');
   return listToBase64Old(items.map(item => {
     if (item?.type === 'text' && typeof item.text === 'string') return item.text;
-    if ((item?.type === 'image' || item?.type === 'audio') && item.data instanceof Uint8Array) {
+    if ((item?.type === 'image' || item?.type === 'audio' || item?.type === 'file') && item.data instanceof Uint8Array) {
       return Buffer.isBuffer(item.data) ? item.data : Buffer.from(item.data);
     }
     throw new TypeError('Unsupported legacy reply item');
@@ -86,6 +111,10 @@ export function legacyReplyFromPacket(packet: Buffer): ReturnType<typeof listToB
 
 function isAudioReply(item: ReplyItem): item is AudioReply {
   return item != null && typeof item === 'object' && !Buffer.isBuffer(item) && item.type === 'audio' && Buffer.isBuffer(item.data)
+}
+
+function isFileReply(item: ReplyItem): item is FileReply {
+  return item != null && typeof item === 'object' && !Buffer.isBuffer(item) && item.type === 'file' && Buffer.isBuffer(item.data) && typeof item.filename === 'string'
 }
 
 export function listToBase64(list: Array<ReplyItem>): Buffer {
@@ -100,7 +129,7 @@ export function listToBase64(list: Array<ReplyItem>): Buffer {
     if (Buffer.isBuffer(item)) {
       return {
         type: 'image',
-        mime: item.subarray(0, 8).equals(pngSignature) ? 'image/png' : 'image/jpeg',
+        mime: detectImageMime(item),
         data: item,
       }
     }
@@ -109,6 +138,15 @@ export function listToBase64(list: Array<ReplyItem>): Buffer {
       return {
         type: 'audio',
         mime: item.mime || 'audio/mpeg',
+        data: item.data,
+      }
+    }
+
+    if (isFileReply(item)) {
+      return {
+        type: 'file',
+        mime: item.mime || 'application/octet-stream',
+        filename: item.filename,
         data: item.data,
       }
     }

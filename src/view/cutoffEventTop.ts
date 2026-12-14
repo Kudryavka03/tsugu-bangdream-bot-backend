@@ -25,7 +25,6 @@ import mainAPI, { TopRateSpeed } from '@/types/_Main';
 import { estimateChallengePoints } from '@/types/challengePointEstimate';
 import { summarizeTopRateSpeedHour, summarizeTopRateSpeedWindow, TopRateTimeWindow } from '@/types/topRateSpeedWindow';
 import { estimateFireFromEventTopPoints, estimateFireFromPlayerRating, formatTop10FireTips } from '@/types/fireConsumptionEstimate';
-import array from 'ref-array-di';
 import { min } from 'moment';
 import { getTop10AvgScore } from './cutoffDetail';
 import { checkCutoffEventIfNeedFallbackToUpperServer, Cutoff } from '@/types/Cutoff';
@@ -1034,7 +1033,7 @@ for (let j = allCount> 100? allCount -100 : 0; j < allCount; j++) {    // 人工
     imageList.push(FullLine2)
 }
 list.push(...imageList)
-var eventNowTimestamp = Date.now() - event.startAt[mainServer]
+var eventNowTimestamp = Date.now() - cutoffEventTop.startAt
 var avgPerDayTimesPresent = totalTimes / eventNowTimestamp
 
 var avePerDayTimes = Math.floor(86400000 * avgPerDayTimesPresent)

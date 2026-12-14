@@ -1,0 +1,180 @@
+import type { TeamMode } from '../api/teamBuilder'
+type Row = Record<string, unknown>
+
+const difficulties = ['EZ', 'NM', 'HD', 'EX', 'SP']
+const variants = new Map([
+    ['solo', '自由演出'], ['versus', '对邦'], ['challenge_cp', '挑战演出'],
+    ['cooperative', '协力'], ['festival', '5v5'], ['medley', '组曲'],
+])
+const fireCosts = new Map([[1, 0], [5, 1], [10, 2], [15, 3]])
+
+function requireResult(valid: unknown): asserts valid {
+    if (!valid) throw new Error('Invalid team result')
+}
+
+function row(value: unknown): Row {
+    requireResult(value && typeof value === 'object' && !Array.isArray(value))
+    return value as Row
+}
+
+function rows(value: unknown) {
+    requireResult(Array.isArray(value) && value.length > 0)
+    return value.map(row)
+}
+
+function integer(value: unknown, min = 0) {
+    requireResult(typeof value === 'number' && Number.isSafeInteger(value) && value >= min)
+    return value
+}
+
+function average(value: unknown) {
+    const { ptSum, sampleCount } = row(value)
+    return Number((integer(ptSum) / integer(sampleCount, 1)).toFixed(2))
+}
+
+function songLabel(song: Row) {
+    const diff = difficulties[integer(song.difficulty)]
+    requireResult(diff)
+    return `#${integer(song.songId, 1)} ${diff}`
+}
+
+function cards(value: unknown) {
+    requireResult(Array.isArray(value) && value.length === 5 && new Set(value).size === 5)
+    return value.map(id => integer(id, 1))
+}
+
+function equipment(value: unknown) {
+    const { band, attribute, magazine } = row(value)
+    requireResult(typeof band === 'string' && /^\d+(,\d+)*$/.test(band))
+    requireResult(typeof attribute === 'string' && (attribute === '~all' ||
+        attribute.split(',').every(key => ['cool', 'pure', 'happy', 'powerful'].includes(key))))
+    requireResult(typeof magazine === 'string' && ['visual', 'technique', 'performance'].includes(magazine))
+    return `${band}/${attribute}/${magazine}`
+}
+
+function placement(team: Row, recommendation?: unknown) {
+    const members = cards(team.teamCardIds)
+    const captain = integer(team.captainCardId, 1)
+    requireResult(members.includes(captain))
+    if (recommendation != null) {
+        const ids = cards(recommendation)
+        requireResult(ids[2] === captain && ids.every(id => members.includes(id)))
+        return ids
+    }
+    // In cooperative lives the other four slots are interchangeable.
+    const ids = members.filter(id => id !== captain)
+    ids.splice(2, 0, captain)
+    return ids
+}
+
+function parameters(teams: number[][], items: unknown) {
+    requireResult(new Set(teams.flat()).size === teams.length * 5)
+    return `站位（从左到右）和道具（乐队/属性/杂志）\n--cards ${teams.map(ids => ids.join(',')).join('|')} --items ${equipment(items)}`
+}
+
+function scoreResult(result: Row, songs: Row[], uncertain: boolean) {
+    const timed = !!result.hitTiming
+    const metrics = result.metrics != null ? row(result.metrics).medley : null
+    const approximate = uncertain || result.solver === 'seed' || String(result.solver).startsWith('randomBucket') ||
+        (timed && row(result.hitTiming).complete === false) ||
+        (metrics != null && row(metrics).solverQuality === 'approximate')
+    const lines = [
+        `活动 ${integer(result.eventId)} · ${timed ? '击打优化 · ' : ''}${approximate ? '方案总分' : '最高总分'} ${integer(result.totalScore)} · 综合力 ${integer(result.totalStat)}`,
+    ]
+    const timing = timed ? row(result.hitTiming) : undefined
+    const teams = songs.map((song, i) => {
+        const order = row(song.teamOrder)
+        const positions = placement(song, order.recommendedTeamCardIds)
+        const slots = cards(order.skillOrderCardIds).map(id => positions.indexOf(id) + 1)
+        requireResult(slots.every(Boolean))
+        slots.push(3) // Sixth activation is always the captain.
+        const paths = integer(order.maxScorePathCount, 1)
+        const total = integer(order.totalPathCount, 1)
+        requireResult(paths <= total)
+        lines.push(`${songLabel(song)} · ${integer(song.score)} 分 · 队长 ${positions[2]}`,
+            `技能位 ${slots.join('→')} · 最高分${timed ? '顺序权重' : '概率'} ${(100 * paths / total).toFixed(2)}%`)
+        if (Array.isArray(timing?.songs) && timing.songs[i]) {
+            const replay = row(row(timing.songs[i]).result)
+            const fps = integer(timing.fps, 1)
+            const starts = rows(replay.skillEvents).filter(event => event.kind === 'start')
+            if (starts.length) lines.push(`技能生效（秒） ${starts.map(e => (integer(e.firstInputFrame) / fps).toFixed(2)).join(' / ')}`)
+        }
+        return positions
+    })
+    if (approximate && !uncertain) lines.push('本次未确认全局最优，可能存在更高分的队伍。')
+    lines.push(parameters(teams, result.items))
+    return lines
+}
+
+function scenarioLabel(result: Row) {
+    const scenario = row(result.scenario ?? {})
+    if (scenario.versus != null) return ` · 第 ${integer(row(scenario.versus).teamRank) + 1} 名`
+    if (scenario.festival != null) {
+        const { teamRank, won } = row(scenario.festival)
+        requireResult(typeof won === 'boolean')
+        return ` · ${won ? '胜' : '负'} · 第 ${integer(teamRank) + 1} 名`
+    }
+    if (scenario.missionSupportPtBonus != null) return ` · 支援 +${integer(scenario.missionSupportPtBonus)} PT`
+    return ''
+}
+
+function ptResult(result: Row, songs: Row[], evaluate: boolean) {
+    const medley = result.medley != null
+    const teams = medley ? rows(row(result.medley).teams) : [row(result.team)]
+    requireResult(teams.length === songs.length)
+    const summary = row(medley ? result.medley : teams[0].evaluation)
+    const variant = variants.get(String(result.liveVariant)) ?? (medley ? '组曲' : '单曲')
+    const auto = result.scoreMode != null && row(result.scoreMode).mode === 'auto'
+    const lines = [
+        `活动 ${integer(result.eventId)} · ${variant}${scenarioLabel(result)} · ${evaluate ? '指定队伍' : '推荐队伍'}${auto ? ' · Auto' : ''}`,
+        `基础 PT 期望 ${average(summary.averagePt)}（${integer(summary.minPt)}–${integer(summary.maxPt)}）`,
+    ]
+    if (summary.averageCpGain != null) lines.push(`平均获得 ${average(summary.averageCpGain)} CP`)
+    if (summary.challengeCpCost != null) lines.push(`消耗 ${integer(summary.challengeCpCost)} CP`)
+    if (medley && summary.totalStat != null) lines.push(`总综合力 ${integer(summary.totalStat)}`)
+    const positions = teams.map((team, index) => {
+        const recommendation = medley ? team.recommendedTeamCardIds : summary.recommendedTeamCardIds
+        const ids = placement(team, evaluate ? undefined : recommendation)
+        const dist = row(medley ? team.scoreDistribution : summary.scoreDistribution)
+        const bonus = team.pointBonusBasisPoints ? ` · 加成 +${integer(team.pointBonusBasisPoints) / 100}%` : ''
+        lines.push(`${songLabel(songs[index])} · 队长 ${ids[2]} · 综合力 ${integer(team.totalStat)}${bonus}`,
+            `分数 ${integer(dist.minScore)}–${integer(dist.maxScore)}`)
+        return ids
+    })
+    lines.push(parameters(positions, teams[0].items))
+    return lines
+}
+
+function rangeResult(data: unknown) {
+    requireResult(Array.isArray(data))
+    if (!data.length) return '所选谱面和卡池没有可用的控分方案，请更换曲目、难度或目标 PT。'
+    const lines = [`Auto 控分 · 还需 ${integer(row(data[0]).targetDeltaPt)} PT，请按卡牌顺序从左到右摆放。`]
+    for (const [i, value] of data.slice(0, 3).entries()) {
+        const plan = row(value)
+        lines.push(`方案 ${i + 1} · ${integer(plan.playCount, 1)} 局 · 共 ${integer(plan.totalFireCost)} 火 · 综合力 ${integer(plan.totalStat)}`,
+            `卡牌 ${cards(plan.teamCardIds).join(',')} · 道具 ${equipment(plan.items)}`)
+        for (const play of rows(plan.plays)) {
+            const cost = fireCosts.get(integer(play.fireMultiplier))
+            requireResult(cost != null)
+            lines.push(`${songLabel(play)} · 每局 ${cost} 火、${integer(play.pt)} PT × ${integer(play.count, 1)} 局`)
+        }
+    }
+    return lines.join('\n')
+}
+
+export function formatTeamResult(mode: TeamMode, data: unknown): string {
+    try {
+        if (mode === 'score-range') return rangeResult(data)
+        const result = row(data)
+        const songs = rows(result.songs)
+        requireResult(songs.length === (result.eventType === 'medley' ? 3 : 1))
+        const notices = result.skillQueueNotices
+        const queued = Array.isArray(notices) && notices.length > 0
+        const uncertain = queued && mode !== 'pt-evaluate' && notices.some(n => row(n).searchMayBeSuboptimal)
+        const lines = mode === 'maximize' ? scoreResult(result, songs, uncertain) : ptResult(result, songs, mode === 'pt-evaluate')
+        if (queued) lines.unshift(uncertain ? '技能连锁排队可能影响搜索结果，未确认全局最优。' : '已计入技能排队导致的延后触发。')
+        return lines.join('\n')
+    } catch {
+        return '组队计算结果不完整，请检查后端版本或稍后重试。'
+    }
+}

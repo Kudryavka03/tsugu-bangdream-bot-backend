@@ -5,7 +5,7 @@ import * as koishi_1 from "koishi";
 import { unpack } from 'msgpackr'
 import { requestWithTiming } from './requestWithTiming';
 export const getReplyFromBackendLogger = new koishi_1.Logger('tsugu-getReplyFromBackend');
-function base64ToList(basd64List) {
+export function base64ToList(basd64List): Array<string | Buffer> {
     const result = [];
     for (let i = 0; i < basd64List.length; i++) {
         const element = basd64List[i];
@@ -105,6 +105,14 @@ export async function getTypedReplyFromBackend(
         data: Buffer.from(item.data),
       }
     }
+    if (item.type === 'file') {
+      return {
+        type: 'file',
+        mime: item.mime || 'application/octet-stream',
+        filename: item.filename || 'file.bin',
+        data: Buffer.from(item.data),
+      }
+    }
     return Buffer.from(item.data)
   })
 }
@@ -116,7 +124,11 @@ export async function getReplyFromBackend(
   const list = await getTypedReplyFromBackend(url, data, headers)
   return list.map(item => typeof item === 'string' || Buffer.isBuffer(item) ? item : item.data)
 }
-export type BackendMessage = string | Buffer | { type: 'audio'; mime: string; data: Buffer }
+export type BackendMessage =
+  | string
+  | Buffer
+  | { type: 'audio'; mime: string; data: Buffer }
+  | { type: 'file'; mime: string; filename: string; data: Buffer }
 type BackendReplyItem =
   | {
       type: 'text'
@@ -130,5 +142,11 @@ type BackendReplyItem =
   | {
       type: 'audio'
       mime: string
+      data: Uint8Array
+    }
+  | {
+      type: 'file'
+      mime: string
+      filename?: string
       data: Uint8Array
     }

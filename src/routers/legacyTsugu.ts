@@ -6,6 +6,10 @@ import { jsonRequestBodyMiddleware } from './middleware';
 import { legacyReplyFromPacket } from './utils';
 
 const logLegacyAccess: RequestHandler = (req, res, next) => {
+    if (req.method === 'HEAD' && req.path === '/currentEvents') {
+        next();
+        return;
+    }
     const start = performance.now();
     const request = `${req.method} ${JSON.stringify(req.path)} ip=${req.ip}`;
     const log = (status: number | 'aborted') => {

@@ -1,242 +1,204 @@
-import { playerDetail, teamInfo, eventTypeList, cardInfo, limit, medleyLimit, buildResult, dataEntries } from "./types";
-import { Server } from "@/types/Server";
-import { Event } from "@/types/Event";
-import { Song } from "@/types/Song";
-import { AreaItemType } from "@/types/AreaItem";
-import { Library } from "ffi-napi"
-import * as fs from "fs"
-import path from "path"
-import { projectRoot } from "@/config"
-import { IntArray }  from "./types"
-import { PlayerDB } from "@/database/playerDB";
-import { parentPort, threadId,isMainThread  } from'worker_threads';
-import { compositionResultDB } from "@/database/compositionResultDB";
-import { drawResult } from "@/view/calcResult";
-import { logger } from "@/logger";
-if (!isMainThread && parentPort) {
-    console.log = (...args) => {
-      parentPort!.postMessage({
-        type: 'log',
-        threadId,
-        args
-      });
-    };
-  }
+import pLimit from 'p-limit'
+import { Card } from '@/types/Card'
+import { Event } from '@/types/Event'
+import { Server } from '@/types/Server'
+import { Song } from '@/types/Song'
+import { AreaItemType } from '@/types/AreaItem'
+import mainAPI, { eventCharacterParameterBonusFix } from '@/types/_Main'
+import { buildResult, eventTypeList, kernelAreaItemId, playerDetail, PlayerCard, SongSelection } from './types'
+import { CalculationError, CalculationMode, CalculationOptions, OptimizerResult, requestCalculation } from './client'
 
-let cachedLib: any = null;
-function getCalcLib() {
-    if (cachedLib) return cachedLib;
-    const candidates = [
-        path.join(__dirname, 'lib', 'libcalc.dll'),
-        path.join(projectRoot, 'src', 'teamBuilder', 'lib', 'libcalc.dll'),
-        path.join(projectRoot, 'src', 'lib', 'libcalc.dll'),
-        path.join(projectRoot, 'src', 'libcalc.dll'),
-    ];
-    const dllPath = candidates.find(p => fs.existsSync(p)) ?? candidates[0];
-    cachedLib = Library(dllPath, {
-        'calc': ['int', ['int', 'int', IntArray, IntArray, IntArray]],
-        'calc1': ['int', ['int', 'int', IntArray, IntArray, IntArray]],
-        'calc2': ['int', ['int', 'int', IntArray, IntArray, IntArray]]
-    });
-    return cachedLib;
-}
-
-export function checkCard(player: playerDetail, eventType: string, length: number) : string {
-    if (length == 0) {
-        return '还没有添加卡牌呢，使用 导入配置 或者 添加卡牌 来添加吧'
-    }
-    if (length > limit) {
-        return `当前卡牌数大于${limit}张，列表过长无法显示，请使用 删除卡牌 减少几张卡吧`
-    }
-    if (eventType == 'medley' && length > medleyLimit) {
-        return `当前卡牌数大于${medleyLimit}张，计算时间过长，无法进行组队，请使用 删除卡牌 减少几张卡吧`
-    }
-    if (!player.checkComposeTeam(eventType == 'medley' ? 3 : 1)) {
+export function checkCard(player: playerDetail, eventType: string, rangeOnly = false): string {
+    const ids = Object.keys(player.cardList)
+    if (!ids.length) return '还没有添加卡牌呢，使用 导入配置 或者 添加卡牌 来添加吧'
+    const missing = ids.find(id => !mainAPI['cards']?.[id])
+    if (missing) return `缺少卡牌 ${missing} 的数据，请更新卡牌资料`
+    if (!player.checkComposeTeam(eventType === 'medley' && !rangeOnly ? 3 : 1)) {
         return '当前卡牌过少，无法进行组队，使用 导入配置 或者 添加卡牌 来添加吧'
     }
     return ''
 }
-let playerDB: PlayerDB | null = null;
-let resultDB: compositionResultDB | null = null;
-export async function workerDataInit(playerId:number, server: Server,currentEvent:number,save:boolean,desc?: string) {
-    playerDB ??= new PlayerDB(process.env.MONGODB_URI ?? 'mongodb://localhost:27017/', 'tsugu-bangdream-bot');
-    resultDB ??= new compositionResultDB(process.env.MONGODB_URI ?? 'mongodb://localhost:27017/', 'tsugu-bangdream-bot');
-    let player = await playerDB.updCurrentEvent(playerId, server, currentEvent) // 
-    //console.log(playerId,server,currentEvent,player)
-    //console.log('dataPrepare')
-    let res = null
-    try{
-        res =  await dataPrepare(player,server)
-        res.print()
+
+const fetchDetail = pLimit(4)
+
+async function cardData(id: number, growth: PlayerCard) {
+    const { characterId, rarity, attribute, skillId, stat } = mainAPI['cards'][id]
+    const level = Number(growth.level ?? 0)
+    let values = stat
+    // all.5 only contains level one and max-level stats for most cards.
+    if (level && !stat?.[level]) {
+        const detail = await fetchDetail(() => new Card(id).getData(false))
+            .catch(() => { throw new CalculationError(`无法获取卡牌 ${id} 的等级资料`) })
+        values = { ...stat, ...detail?.['stat'] }
+        if (!values[level]) throw new CalculationError(`缺少卡牌 ${id} 的 ${level} 级属性`)
     }
-    catch(e){
-        return [e.message]
-    }
-    const output = []
-    if (save) {
-        res.description = desc
-        const saveRes = await resultDB.addResult(player.currentEvent, res)
-        output.push(`上传成功，当前活动共有${saveRes.compositionList.length}个方案`)
-    }
-    output.push(...await drawResult(res, currentEvent, true, true))
-    return output
+    return { characterId, rarity, attribute, skillId, stat: values }
 }
-export async function dataPrepare(player: playerDetail, server: Server) {
-    //console.log('dataPrepare')
-    const event = new Event(player.currentEvent)
-    if (!event.isExist) {
-        throw new Error('错误: 活动不存在')
-    }
-    if (!eventTypeList.includes(event.eventType)) {
-        throw new Error(`错误：活动序号${player.currentEvent}类型为${event.eventType}，请使用 组队计算+活动序号 设置正确的活动`)
-    }
-    let defaultServer: Server = server
-    if (!event.startAt[defaultServer]) {
-        defaultServer = Server.jp
-    }
-    await event.initFull()
 
-    const songList = player.eventSongs[player.currentEvent]
-    const charts = await Promise.all(songList.map(async ({ songId, difficulty} ) => {
-        const song = new Song(songId)
-        await song.initFull()
-        return await song.getChartData(difficulty)
-    }))
-    var notes = 0
-    for (var i = 0; i < charts.length; i += 1) {
-        charts[i].init(notes, event.eventType.toLowerCase() == 'medley')
-        notes += charts[i].count
-    }
+async function chartData({ songId, difficulty }: SongSelection) {
+    const song = new Song(songId)
+    const playLevel = song.difficulty?.[difficulty]?.playLevel
+    if (!playLevel) throw new CalculationError(`歌曲 ${songId} 没有难度 ${difficulty}，请重新选曲`)
+    const data = await song.getSongChart(difficulty)
+    if (!Array.isArray(data) || !data.length) throw new CalculationError(`无法获取歌曲 ${songId} 难度 ${difficulty} 的谱面`)
+    return { songId, difficulty, data, playLevel }
+}
 
-    const cardList: Array<cardInfo> = Object.keys(player.cardList).map(key => new cardInfo(key))
+export async function preparePayload(
+    player: playerDetail, server: Server, options: CalculationOptions = {},
+    mode: CalculationMode = 'maximize', selectedSongs?: SongSelection[],
+) {
+    const eventId = player.currentEvent
+    const event = new Event(eventId)
+    if (!event.isExist) throw new CalculationError('活动不存在')
+    const supported = eventTypeList.includes(event.eventType) ||
+        (mode !== 'maximize' && ['mission_live', 'festival', 'live_try'].includes(event.eventType))
+    if (!supported) throw new CalculationError(`活动 ${eventId} 不支持该计算模式`)
+    const message = checkCard(player, event.eventType, mode === 'score-range')
+    if (message) throw new CalculationError(message)
 
-
-    let msg = checkCard(player, event.eventType, cardList.length)
-    if (msg.length > 0) {
-        throw Error(msg)
-    }
-    for (const info of cardList) {
-        await info.initFull(event, player)
+    const selections = (selectedSongs ?? player.eventSongs[eventId])?.map(({ songId, difficulty }) =>
+        ({ songId: Number(songId), difficulty: Number(difficulty) }))
+    const expected = event.eventType === 'medley' ? 3 : 1
+    if (!selections?.length) throw new CalculationError('请先选择歌曲和难度')
+    if (mode !== 'score-range' && selections.length !== expected) {
+        throw new CalculationError(`该活动需要 ${expected} 首歌曲，请重置选曲`)
     }
 
-    const teamList: Array<teamInfo> = []
-    {
-        const characterSet : Set<number> = new Set()
-        function initTeamList(depth: number = 0, Set: number = 0, team: Array<cardInfo> = []) {
-            if (depth == 5) {
-                const info = new teamInfo()
-                if(false)console.log(team)
-                info.team = team
-                info.set = Set
-
-                let bandId, attribute
-                for (const info of team) {
-                    if (!bandId) bandId = info.card.bandId
-                    if (bandId != info.card.bandId) bandId = 1000
-
-                    if (!attribute) attribute = info.card.attribute
-                    if (attribute != info.card.attribute) attribute = '~all'
-                }
-                
-                const scoreUp = team.map(info => {
-                    if (info.scoreUp.unificationActivateEffectValue) {
-                        if (info.scoreUp.unificationActivateConditionBandId && info.scoreUp.unificationActivateConditionBandId != bandId)
-                            // 因为BD数据可能会缺失，就会导致后边Bitmask无法命中，产生无限递归，通常出现在155/135的卡中。根据经验，-0.1就是通常场景。
-                            return isNaN(info.scoreUp.default)? info.scoreUp.unificationActivateEffectValue - 0.1 :info.scoreUp.default
-                        if (info.scoreUp.unificationActivateConditionType && info.scoreUp.unificationActivateConditionType.toLocaleLowerCase() != attribute)
-                            return isNaN(info.scoreUp.default)? info.scoreUp.unificationActivateEffectValue - 0.1 :info.scoreUp.default
-                        //console.log(info.scoreUp.unificationActivateConditionType, attribute)
-                        return info.scoreUp.unificationActivateEffectValue
-                    }
-                    return info.scoreUp.default
-                })
-                //console.log(charts.length)
-                for (var i = 0; i < charts.length; i += 1) {
-                    if(false)console.log(scoreUp)
-                    const res = charts[i].getMaxMetaOrder(team, scoreUp)
-                    
-                    info.order.push(res.team)
-                    info.capital.push(res.capital)
-                    info.scoreUp.push(res.scoreUp)
-                    info.meta.push(res.meta)
-                }
-                teamList.push(info)
-                return
-            }
-            for (var i = 0; i < cardList.length; i += 1) {
-                let id = cardList[i].card.characterId
-                // console.log(characterSet)
-                if (Set >> i & 1) {
-                    break;  
-                }
-                if (characterSet.has(id)) continue
-                characterSet.add(id)
-                initTeamList(depth + 1, Set | 1 << i, [cardList[i], ...team])
-                characterSet.delete(id)
-            }
+    const cardList: Record<number, PlayerCard> = {}
+    const cardRequests = Object.entries(player.cardList).map(async ([key, growth]) => {
+        const id = Number(key)
+        cardList[id] = {
+            skillLevel: Number(growth.skillLevel ?? 1),
+            limitBreakRank: Number(growth.limitBreakRank ?? 0),
+            level: Number(growth.level ?? 0),
+            training: growth.training ?? true,
+            illustTrainingStatus: growth.illustTrainingStatus ?? true,
+            episodes: growth.episodes ?? [true, true],
         }
-        initTeamList()
+        return [id, await cardData(id, cardList[id])] as const
+    })
+    // The raw limitBreaks rows and chart beats are required by the Rust adapter.
+    const [detail, charts, cards] = await Promise.all([
+        event.getData().catch(() => { throw new CalculationError(`无法获取活动 ${eventId} 详情`) }),
+        Promise.all(selections.map(s => fetchDetail(() => chartData(s)))),
+        Promise.all(cardRequests),
+    ])
+    const songs: Record<number, { difficulty: Song['difficulty'], publishedAt: string[], closedAt: string[] }> = {}
+    for (const { songId, difficulty, playLevel } of charts) {
+        const record = mainAPI['songs'][songId]
+        songs[songId] ??= { difficulty: {}, publishedAt: record.publishedAt, closedAt: record.closedAt }
+        songs[songId].difficulty[difficulty] = { playLevel, publishedAt: record.difficulty[difficulty].publishedAt }
     }
-    if (teamList.length > 65536) {
-        throw new Error("方案数过多，请减少一些卡牌吧")
+    const areaItems = {}
+    const areaItem = {}
+    for (const [key, item] of Object.entries(player.areaItem)) {
+        const id = kernelAreaItemId(Number(key))
+        areaItem[id] = { level: Number(item.level ?? 0) }
+        // The service embeds the corrected definitions of 59, 68 and 72.
+        if (id !== Number(key)) continue
+        const entry = mainAPI['areaItems'][id]
+        if (!entry) throw new CalculationError(`缺少区域道具 ${id} 的数据`)
+        const { targetAttributes, targetBandIds, performance, technique, visual } = entry
+        areaItems[id] = { targetAttributes, targetBandIds, performance, technique, visual }
     }
-    const areaItem = player.getAreaItemPercent()
-    const res: buildResult = new buildResult(songList)
-    if (event.eventType == 'medley') {
-        function generateTeamList(bandId, attribute, magazine) {
-            for (const info of cardList) {
-                info.calcStat(areaItem, bandId, attribute, magazine)
+
+    // The service does not need MongoDB identifiers, profile metadata or other events.
+    return {
+        server: Server[server],
+        eventId,
+        options: { solverPreference: options.solverPreference ?? 'auto', hitTiming: options.hitTiming ?? false },
+        player: {
+            playerId: 0, currentEvent: eventId, eventSongs: { [eventId]: selections },
+            cardList, areaItem, characterBouns: player.characterBouns,
+        },
+        cards: Object.fromEntries(cards),
+        characters: Object.fromEntries(Object.keys(mainAPI['characters']).map(id =>
+            [id, { bandId: mainAPI['characters'][id].bandId }])),
+        skills: Object.fromEntries(Object.keys(mainAPI['skills']).map(id => {
+            const { activationEffect, onceEffect, duration } = mainAPI['skills'][id]
+            return [id, { activationEffect, onceEffect, duration }]
+        })),
+        areaItems,
+        event: {
+            eventType: event.eventType,
+            preferredBandId: event.bandId[0] || 1000,
+            attributes: detail['attributes'] ?? event.attributes,
+            characters: detail['characters'] ?? event.characters,
+            members: detail['members'],
+            limitBreaks: detail['limitBreaks'],
+            eventCharacterParameterBonus: detail['eventCharacterParameterBonus'] ?? eventCharacterParameterBonusFix?.[eventId],
+            eventAttributeAndCharacterBonus: detail['eventAttributeAndCharacterBonus'],
+        },
+        songs,
+        charts: charts.map(({ songId, difficulty, data }) => ({ songId, difficulty, data })),
+    }
+}
+
+function verify(valid: unknown): asserts valid {
+    if (!valid) throw new CalculationError('组队计算服务返回的方案与本次配置不符，请检查服务版本')
+}
+
+export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>, result: OptimizerResult): buildResult {
+    const { player, eventId } = payload
+    const selections = player.eventSongs[eventId]
+    verify(result?.eventId === eventId && result.eventType === payload.event.eventType &&
+        Array.isArray(result.songs) && result.songs.length === selections.length)
+    const items = result.items
+    verify(typeof items?.band === 'string' && /^\d+(,\d+)*$/.test(items.band) &&
+        typeof items.attribute === 'string' && (items.attribute === '~all' ||
+            items.attribute.split(',').every(a => ['cool', 'happy', 'powerful', 'pure'].includes(a))) &&
+        ['performance', 'technique', 'visual'].includes(items.magazine))
+
+    const used = new Set<number>()
+    const team = result.songs.map((song, index) => {
+        verify(song?.songId === selections[index].songId && song.difficulty === selections[index].difficulty &&
+            Number.isSafeInteger(song.score) && song.score >= 0 && Number.isSafeInteger(song.stat) && song.stat >= 0)
+        const ids = song.teamCardIds
+        verify(Array.isArray(ids) && ids.length === 5 && new Set(ids).size === 5 && ids.includes(song.captainCardId))
+        verify(ids.every(id => Number.isSafeInteger(id) && player.cardList[id] && !used.has(id)))
+        verify(new Set(ids.map(id => payload.cards[id].characterId)).size === 5)
+        ids.forEach(id => used.add(id))
+        const order = song.teamOrder
+        if (order) {
+            for (const sequence of [order.recommendedTeamCardIds, order.skillOrderCardIds]) {
+                verify(Array.isArray(sequence) && sequence.length === 5 && ids.every(id => sequence.includes(id)))
             }
-            for (const info of teamList) {
-                info.calcStat()
-                info.score = charts.map((chart, i) => chart.getScore([...info.order[i], info.capital[i]], info.scoreUp[i], Math.floor(info.stat), true))
-            }
+            verify(order.recommendedTeamCardIds[2] === song.captainCardId &&
+                Number.isSafeInteger(order.totalPathCount) && Number.isSafeInteger(order.maxScorePathCount) &&
+                order.maxScorePathCount > 0 && order.maxScorePathCount <= order.totalPathCount)
         }
-        for (const magazine in areaItem[AreaItemType.magazine]) {
-            let eventBandId = event.bandId[0], eventAttribute = event.attribute[0]
-            if (eventBandId == 0) eventBandId = 1000
-            generateTeamList(eventBandId, eventAttribute, magazine)
-            let { data } = new dataEntries(res.totalScore, teamList)
-            const plan = new IntArray([-1, -1, -1])
-            const tmpScore = getCalcLib().calc(...data, plan)
-            if (tmpScore > res.totalScore) {
-                res.upd(teamList, Array.from(plan) as Array<number>, eventBandId, eventAttribute, magazine)
-            }
-            for (const bandId in areaItem[AreaItemType.band]) {
-                for (const attribute in areaItem[AreaItemType.attribute]) {
-                    if (bandId == eventBandId.toString() && attribute == eventAttribute)
-                        continue
-                    generateTeamList(bandId, attribute, magazine)
-                    let data = new dataEntries(res.totalScore, teamList)
-                    const plan = new IntArray([-1, -1, -1])
-                    const tmpScore = getCalcLib().calc(...data.data, plan)
-                    if (tmpScore > res.totalScore) {
-                        res.upd(teamList, Array.from(plan) as Array<number>, bandId, attribute, magazine)
-                    }
-                }
-            }
-        }
+        return (order?.skillOrderCardIds ?? ids).map(id => ({ card: new Card(id), ...player.cardList[id] }))
+    })
+    const score = result.songs.map(song => song.score)
+    const stat = result.songs.map(song => song.stat)
+    // In a medley the kernel sums unrounded powers before truncating the total.
+    verify(result.totalScore === score.reduce((a, b) => a + b, 0) &&
+        Number.isSafeInteger(result.totalStat) && result.totalStat >= 0 &&
+        Math.abs(result.totalStat - stat.reduce((a, b) => a + b, 0)) <= (stat.length === 1 ? 0 : 3))
+    const notices = result.skillQueueNotices ?? []
+    verify(Array.isArray(notices) && notices.every(n => n && typeof n.kind === 'string' &&
+        selections.some(s => s.songId === n.songId && s.difficulty === n.difficulty)))
+    verify(!!result.hitTiming === payload.options.hitTiming)
+    return {
+        songList: selections,
+        totalScore: result.totalScore,
+        totalStat: result.totalStat,
+        score, stat, team,
+        capital: team.map((members, i) => members.find(m => m.card.cardId === result.songs[i].captainCardId)),
+        item: { [AreaItemType.band]: items.band, [AreaItemType.attribute]: items.attribute, [AreaItemType.magazine]: items.magazine },
+        orders: result.songs.map(song => song.teamOrder ?? null),
+        skillQueueNotices: notices,
+        approximate: result.metrics?.medley?.solverQuality === 'approximate' || result.hitTiming?.complete === false ||
+            result.solver === 'seed' || result.solver?.startsWith('randomBucket') ||
+            (selections.length === 3 && !result.hitTiming && payload.options.solverPreference === 'fastApproximate'),
+        hitTiming: !!result.hitTiming,
+        solver: result.solver,
+        scoringRevision: result.scoringRevision,
     }
-    else {
-        for (const magazine in areaItem[AreaItemType.magazine]) {
-            for (const bandId in areaItem[AreaItemType.band]) {
-                for (const attribute in areaItem[AreaItemType.attribute]) {
-                    for (const info of cardList) {
-                        info.calcStat(areaItem, bandId, attribute, magazine)
-                    }
-                    for (let i = 0; i < teamList.length; i += 1) {
-                        const info = teamList[i]
-                        info.calcStat()
-                        if (info.stat * info.meta[0] > res.totalScore) {
-                            info.score = charts.map((chart, i) => chart.getScore([...info.order[i], info.capital[i]], info.scoreUp[i], Math.floor(info.stat), true))
-                            if (info.score[0] > res.totalScore) {
-                                res.upd(teamList, [i], bandId, attribute, magazine)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return res
+}
+
+export async function dataPrepare(player: playerDetail, server: Server, options?: CalculationOptions): Promise<buildResult> {
+    const payload = await preparePayload(player, server, options)
+    return adaptResult(payload, await requestCalculation(payload))
 }

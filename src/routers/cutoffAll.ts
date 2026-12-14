@@ -2,7 +2,7 @@ import express from 'express';
 import { body } from 'express-validator';
 import { drawCutoffAll } from '@/view/cutoffAll';
 import { Server, getServerByServerId } from '@/types/Server';
-import { getPresentEvent } from '@/types/Event';
+import { getDefaultCutoffEventId } from '@/types/Event';
 import { listToBase64 } from '@/routers/utils';
 import { isServer } from '@/types/Server';
 import { middleware } from '@/routers/middleware';
@@ -34,7 +34,8 @@ router.post(
 export async function commandCutoffAll(mainServer: Server, compress: boolean, eventId?: number): Promise<Array<Buffer | string>> {
 
     if (!eventId) {
-        eventId = getPresentEvent(mainServer).eventId
+        eventId = getDefaultCutoffEventId(mainServer)
+        if (!eventId) return ['错误：没有可查询的活动']
     }
     return drawCutoffAll(eventId, mainServer, compress)
 

@@ -65,14 +65,4 @@ module.exports.setOtherFixToWorker = async function (task) {
     task.data
   );
 };
-module.exports.dataPrepare = async function (task) {
-  const { workerDataInit } = require('@/teamBuilder/dataPrepare');
-  return await workerDataInit(
-    task.playerId,
-    task.mainServer,
-    task.eventId,
-    task.save,
-    task.desc
-  );
-};
 module.exports.warmup  = (t) => { return true; };

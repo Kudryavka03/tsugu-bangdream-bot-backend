@@ -1,346 +1,181 @@
-import { Server } from "@/types/Server";
-import {  listToBase64Old } from '@/routers/utils';
-import { isServer } from '@/types/Server';
-import { getServerByServerId } from '@/types/Server';
-import { PlayerDB } from "@/database/playerDB";
-import { playerDetail } from "@/teamBuilder/types";
-import express from 'express';
-import { body } from 'express-validator'; // Import express-validator functions
-import { middleware } from '@/routers/middleware';
-import { Request, Response } from 'express';
-import { getPresentEvent } from '@/types/Event';
-import { drawTeamBuildDetail } from "@/view/teamBuildDetail";
-import { Player } from "@/types/Player";
-import { Stat, Card, addStat, emptyStat } from "@/types/Card";
-import { fuzzySearch } from "@/fuzzySearch";
-import { matchCardList } from "@/view/cardList";
-import mainAPI from "@/types/_Main";
-import { AreaItem } from "@/types/AreaItem";
+import express, { RequestHandler } from 'express'
+import { body } from 'express-validator'
+import { middleware } from '@/routers/middleware'
+import { listToBase64Old } from '@/routers/utils'
+import { PlayerDB } from '@/database/playerDB'
+import { TeamProfileError, importMainBand } from '@/teamBuilder/profile'
+import { drawTeamBuildDetail } from '@/view/teamBuildDetail'
+import { Player } from '@/types/Player'
+import { getReferenceCharacterBonusCaps } from '@/types/CharacterBonusReference'
+import { Server, isServer } from '@/types/Server'
+import { AreaItem } from '@/types/AreaItem'
+import mainAPI from '@/types/_Main'
+import { explicitCardIds, matchTeamCards } from '@/teamBuilder/cardFilter'
+import { authorizeTeamClient } from '@/teamBuilder/authorization'
 
-const router = express.Router();
-const playerDB = new PlayerDB(process.env.MONGODB_URI ?? 'mongodb://localhost:27017/', 'tsugu-bangdream-bot')
+const router = express.Router()
+router.use(authorizeTeamClient)
+const playerDB = new PlayerDB(process.env.MONGODB_URI ?? 'mongodb://localhost:27017/', process.env.MONGODB_DATABASE_NAME || 'tsugu-bangdream-bot')
 
-router.post('/',
-    [
-        body('playerId').isInt(), // Validation for 'playerId' field
-        body('mainServer').custom(isServer), // Custom validation for 'server' field
-        body('eventId').optional().isInt(), // eventId is optional and must be an integer if provided
-        body('useEasyBG').isBoolean(), // Validation for 'useEasyBG' field
-        body('compress').optional().isBoolean(),
-    ],
-    middleware,
-    async (req: Request, res: Response) => {
-        const { playerId, mainServer, eventId, useEasyBG, compress } = req.body;
-
-        try {
-            const result = await commandTeamBuildDetail(playerId, getServerByServerId(mainServer), useEasyBG, compress, eventId);
-            res.send(listToBase64Old(result));
-        } catch (e) {
-            console.log(e);
-            res.status(500).send({ status: 'failed', data: '内部错误' });
-        }
-    }
-);
-
-router.post('/importPlayerData',
-    [
-        body('playerId').isInt(), // Validation for 'playerId' field
-        body('mainServer').custom(isServer), // Custom validation for 'server' field
-        body('useEasyBG').isBoolean(), // Validation for 'useEasyBG' field
-        body('compress').optional().isBoolean(),
-    ],
-    middleware,
-    async (req: Request, res: Response) => {
-        const { playerId, mainServer, useEasyBG, compress } = req.body;
-        const player = new Player(playerId, mainServer)
-        await player.initFull(false, 3)
-        if (player.initError) {
-            //使用缓存查询，如果失败则返回失败
-            await player.initFull(false, 0)
-            if (player.initError || !player.isExist) {
-                res.send(listToBase64Old([`错误: 查询玩家时发生错误`]));
-                return
-            }
-        }
-
-        const cardList = player.profile.mainDeckUserSituations.entries.map((card) => {
-            return {
-                id: card.situationId,
-                illustTrainingStatus: card.illust == "after_training",
-                limitBreakRank: card.limitBreakRank,
-                skillLevel: card.skillLevel
-            }
-        })
-        await playerDB.addCard(playerId, cardList)
-
-        const characterBounsList = player.profile.mainDeckUserSituations.entries.map((data) => {
-            const card = new Card(data.situationId), append = data.userAppendParameter
-            const base: Stat = {
-                performance: append.performance,
-                technique: append.technique,
-                visual: append.visual
-            }
-            addStat(base, card.stat[card.getMaxLevel().toString()])
-            const potential: Stat = {
-                performance: Math.ceil(1000 * (append.characterPotentialPerformance || 0) / base.performance) / 1000,
-                technique: Math.ceil(1000 * (append.characterPotentialTechnique || 0) / base.technique) / 1000,
-                visual: Math.ceil(1000 * (append.characterPotentialVisual || 0) / base.visual) / 1000,
-            }, characterTask: Stat = {
-                performance: Math.ceil(1000 * (append.characterBonusPerformance || 0) / base.performance) / 1000,
-                technique: Math.ceil(1000 * (append.characterBonusTechnique || 0) / base.technique) / 1000,
-                visual: Math.ceil(1000 * (append.characterBonusVisual || 0) / base.visual) / 1000,
-            }
-            return {
-                characterId: card.characterId,
-                potential,
-                characterTask
-            }
-        })
-        await playerDB.updateCharacterBouns(playerId, characterBounsList)
-
-        if (!player.profile.enabledUserAreaItems) {
-            res.send(listToBase64Old(['无法获取区域道具信息，请公开显示主乐队综合能力']))
-            return
-        }
-        const areaItemList = player.profile.enabledUserAreaItems.entries.map((item) => {
-            return {
-                id: item.areaItemCategory,
-                level: item.level
-            }
-        })
-        await playerDB.updateAreaItem(playerId, areaItemList)
-
-        try {
-            const result = await commandTeamBuildDetail(playerId, getServerByServerId(mainServer), useEasyBG, compress);
-            res.send(listToBase64Old(result));
-        } catch (e) {
-            console.log(e);
-            res.status(500).send({ status: 'failed', data: '内部错误' });
-        }
-    }
-)
-
-router.post('/updateSong',
-    [
-        body('playerId').isInt(), // Validation for 'playerId' field
-        body('mainServer').custom(isServer), // Custom validation for 'server' field
-        body('useEasyBG').isBoolean(), // Validation for 'useEasyBG' field
-        body('compress').optional().isBoolean(),
-        body('id').isInt(),     // 这个是组曲中的第几首歌，对应0，1，2（共三首）
-        body('songId').isInt(), // 歌曲id
-        body('difficulty').isInt()  // 这个是歌曲难度，其中0对应Easy，2对应HD，3对应EX，4对应SP
-    ],
-    middleware,
-    async (req: Request, res: Response) => {
-        const { playerId, mainServer, useEasyBG, compress, id, songId, difficulty } = req.body;
-        let player: playerDetail = await playerDB.getPlayer(playerId)
-        const eventId = player?.currentEvent
-        if (!eventId) {
-            res.send(listToBase64Old['未选择活动，请发送 组队计算+活动id'])
-            return
-        }
-        await playerDB.updateSong(playerId, eventId, id, songId, difficulty)
-        try {
-            const result = await commandTeamBuildDetail(playerId, getServerByServerId(mainServer), useEasyBG, compress);
-            res.send(listToBase64Old(result));
-        } catch (e) {
-            console.log(e);
-            res.status(500).send({ status: 'failed', data: '内部错误' });
-        }
-    }
-)
-
-
-router.post('/resetSong',
-    [
-        body('playerId').isInt(), // Validation for 'playerId' field
-        body('mainServer').custom(isServer), // Custom validation for 'server' field
-        body('useEasyBG').isBoolean(), // Validation for 'useEasyBG' field
-        body('compress').optional().isBoolean()
-    ],
-    middleware,
-    async (req: Request, res: Response) => {
-        const { playerId, mainServer, useEasyBG, compress } = req.body;
-        let player: playerDetail = await playerDB.getPlayer(playerId)
-        const eventId = player?.currentEvent
-        if (!eventId) {
-            res.send(listToBase64Old['未选择活动，请发送 组队计算+活动id'])
-            return
-        }
-        await playerDB.resetSong(playerId, mainServer, eventId)
-        try {
-            const result = await commandTeamBuildDetail(playerId, getServerByServerId(mainServer), useEasyBG, compress);
-            res.send(listToBase64Old(result));
-        } catch (e) {
-            console.log(e);
-            res.status(500).send({ status: 'failed', data: '内部错误' });
-        }
-    }
-)
-
-router.post('/levelUp',
-    [
-        body('playerId').isInt(), // Validation for 'playerId' field
-        body('mainServer').custom(isServer), // Custom validation for 'server' field
-        body('useEasyBG').isBoolean(), // Validation for 'useEasyBG' field
-        body('compress').optional().isBoolean(),
-    ],
-    middleware,
-    async (req: Request, res: Response) => {
-        const { playerId, mainServer, useEasyBG, compress } = req.body;
-
-        const areaItemList = Object.keys(mainAPI['areaItems']).map((areaItemId) => {
-            const item = new AreaItem(parseInt(areaItemId))
-            return {
-                id: areaItemId,
-                level: item.level[mainServer]
-            }
-        })
-        await playerDB.updateAreaItem(playerId, areaItemList)
-
-        const characterBounsList = Object.keys(mainAPI['characters']).map((characterId) => {
-            return {
-                characterId,
-                potential: {
-                    performance: 0.05,
-                    technique: 0.05,
-                    visual: 0.05
-                },
-                characterTask: {
-                    performance: 0.06,
-                    technique: 0.06,
-                    visual: 0.06
-                }
-            }
-        })
-        await playerDB.updateCharacterBouns(playerId, characterBounsList)
-
-        try {
-            const result = await commandTeamBuildDetail(playerId, getServerByServerId(mainServer), useEasyBG, compress);
-            res.send(listToBase64Old(result));
-        } catch (e) {
-            console.log(e);
-            res.status(500).send({ status: 'failed', data: '内部错误' });
-        }
-    }
-)
-
-router.post('/levelReset',
-    [
-        body('playerId').isInt(), // Validation for 'playerId' field
-        body('mainServer').custom(isServer), // Custom validation for 'server' field
-        body('useEasyBG').isBoolean(), // Validation for 'useEasyBG' field
-        body('compress').optional().isBoolean(),
-    ],
-    middleware,
-    async (req: Request, res: Response) => {
-        const { playerId, mainServer, useEasyBG, compress } = req.body;
-
-        const areaItemList = Object.keys(mainAPI['areaItems']).map((areaItemId) => {
-            const item = new AreaItem(parseInt(areaItemId))
-            return {
-                id: areaItemId,
-                level: 0
-            }
-        })
-        await playerDB.updateAreaItem(playerId, areaItemList)
-
-        const characterBounsList = Object.keys(mainAPI['characters']).map((characterId) => {
-            return {
-                characterId,
-                potential: emptyStat(),
-                characterTask: emptyStat()
-            }
-        })
-        await playerDB.updateCharacterBouns(playerId, characterBounsList)
-
-        try {
-            const result = await commandTeamBuildDetail(playerId, getServerByServerId(mainServer), useEasyBG, compress);
-            res.send(listToBase64Old(result));
-        } catch (e) {
-            console.log(e);
-            res.status(500).send({ status: 'failed', data: '内部错误' });
-        }
-    }
-)
-
-router.post('/addCard',
-    [
-        body('playerId').isInt(), // Validation for 'playerId' field
-        body('mainServer').custom(isServer), // Custom validation for 'server' field
-        body('useEasyBG').isBoolean(), // Validation for 'useEasyBG' field
-        body('compress').optional().isBoolean(),
-        body('skill_level').isInt(),    // 技能等级
-        body('break_rank').isInt(),     // 破
-        body('text').isString(),        // 搜索关键字，最好是卡牌id
-    ],
-    middleware,
-    async (req: Request, res: Response) => {
-        const { playerId, mainServer, useEasyBG, compress, skill_level, break_rank, text } = req.body;
-
-        const cardList = matchCardList(fuzzySearch(text), [3, 0]).map((card) => {
-            return {
-                id : card.cardId,
-                illustTrainingStatus: true,
-                limitBreakRank: break_rank,
-                skillLevel: skill_level
-            }
-        })
-        await playerDB.addCard(playerId, cardList)
-
-        try {
-            const result = await commandTeamBuildDetail(playerId, getServerByServerId(mainServer), useEasyBG, compress);
-            res.send(listToBase64Old(result));
-        } catch (e) {
-            console.log(e);
-            res.status(500).send({ status: 'failed', data: '内部错误' });
-        }
-    }
-)
-
-router.post('/delCard',
-    [
-        body('playerId').isInt(), // Validation for 'playerId' field
-        body('mainServer').custom(isServer), // Custom validation for 'server' field
-        body('useEasyBG').isBoolean(), // Validation for 'useEasyBG' field
-        body('compress').optional().isBoolean(),
-        body('text').isString(),
-    ],
-    middleware,
-    async (req: Request, res: Response) => {
-        const { playerId, mainServer, useEasyBG, compress, text } = req.body;
-        const cardList = matchCardList(fuzzySearch(text), [3, 0]).map((card) => {
-            return card.cardId
-        })
-        await playerDB.delCard(playerId, cardList)
-
-        try {
-            const result = await commandTeamBuildDetail(playerId, getServerByServerId(mainServer), useEasyBG, compress);
-            res.send(listToBase64Old(result));
-        } catch (e) {
-            console.log(e);
-            res.status(500).send({ status: 'failed', data: '内部错误' });
-        }
-    }
-)
-
-
-
-export async function commandTeamBuildDetail(playerId: number, mainServer: Server, useEasyBG: boolean, compress: boolean, eventId?: number)/*: Promise<Array<Buffer | string>>*/ {
-    let player :playerDetail  = await playerDB.getPlayer(playerId)
-    var currentEvent = player.currentEvent
-    if (eventId) {
-        currentEvent = eventId
-    }
-    if (!currentEvent) {
-        currentEvent = getPresentEvent(mainServer).eventId
-    }
-    if (currentEvent != player.currentEvent) {
-        player = await playerDB.updCurrentEvent(playerId, mainServer, currentEvent)
-    }
-    //console.log(player)
-    return await drawTeamBuildDetail(player, mainServer, useEasyBG, compress)
+interface TeamRequest {
+    playerId: number
+    mainServer: Server
+    eventId?: number
+    useEasyBG: boolean
+    compress?: boolean
 }
 
+function profileRoute<T extends object>(
+    path: string,
+    checks: RequestHandler[],
+    update?: (data: TeamRequest & T) => Promise<void>
+) {
+    router.post(path, [
+        body('playerId').isInt().toInt(),
+        body('mainServer').custom(isServer),
+        body('useEasyBG').isBoolean().toBoolean(),
+        body('compress').optional().isBoolean().toBoolean(),
+        ...checks,
+    ], middleware, async (req, res) => {
+        const { playerId, mainServer, useEasyBG, compress, eventId, page } = req.body
+        let updated = false
+        try {
+            await update?.(req.body)
+            updated = !!update
+            const result = await commandTeamBuildDetail(playerId, mainServer, useEasyBG, compress,
+                path === '/' ? eventId : undefined, path === '/' ? page : 1)
+            res.send(listToBase64Old(result))
+        } catch (error) {
+            if (error instanceof TeamProfileError) {
+                res.send(listToBase64Old([updated ? `配置已更新。${error.message}` : error.message]))
+                return
+            }
+            console.error(error)
+            if (updated) {
+                res.send(listToBase64Old(['配置已更新，但未能生成预览。请用「组队计算」查看。']))
+                return
+            }
+            res.status(500).send({ status: 'failed', data: '内部错误' })
+        }
+    })
+}
+
+profileRoute('/', [
+    body('eventId').optional().isInt({ min: 1 }).toInt(),
+    body('page').optional().isInt({ min: 1 }).toInt(),
+])
+
+profileRoute('/importPlayerData', [], async ({ playerId, mainServer }) => {
+    const player = new Player(playerId, mainServer)
+    await player.initFull(false, 3)
+    if (player.initError) await player.initFull(false, 0)
+    if (player.initError || !player.isExist) throw new TeamProfileError('查询玩家时发生错误')
+
+    const profile = await importMainBand(player.profile)
+    await playerDB.updateProfile(playerId, profile)
+    if (!profile.areaItems) {
+        throw new TeamProfileError('已导入主乐队卡牌。无法获取区域道具信息，请公开显示主乐队综合能力')
+    }
+})
+
+profileRoute<{ id?: number, slot?: number, songId?: number, songName?: string, difficulty: number }>('/updateSong', [
+    // The standalone plugin also used -1 to indicate all three slots.
+    body('id').if(body('slot').not().exists()).isInt({ min: -1, max: 7 }).toInt(),
+    body('slot').optional().isInt({ min: 0, max: 2 }).toInt(),
+    body('songId').if(body('songName').not().exists()).isInt({ min: 1 }).toInt(),
+    body('songName').optional().isString().trim().notEmpty().custom((_, { req }) => req.body.songId === undefined),
+    body('difficulty').isInt({ min: 0, max: 4 }).toInt(),
+], async ({ playerId, mainServer, id, slot, songId, songName, difficulty }) => {
+    const mask = slot !== undefined ? 1 << slot : id === -1 ? 7 : id || 1
+    if (songName) {
+        const { resolveSongsForQuery } = await import('@/routers/searchTextInfo')
+        const match = await resolveSongsForQuery([mainServer, Server.jp], songName, mainServer)
+        if (match.ok === false) throw new TeamProfileError(match.error)
+        if (match.songs.length !== 1) {
+            const ids = match.songs.slice(0, 8).map(song => song.songId).join('、')
+            throw new TeamProfileError(`匹配到 ${match.songs.length} 首歌曲（${ids}），请改用歌曲 ID。选曲未修改。`)
+        }
+        songId = match.songs[0].songId
+    }
+    await playerDB.updateSong(playerId, mask, songId, difficulty)
+})
+
+profileRoute('/resetSong', [], async ({ playerId, mainServer }) => {
+    await playerDB.updCurrentEvent(playerId, mainServer, undefined, true)
+})
+
+async function setBonuses({ playerId, mainServer }: TeamRequest, max: boolean) {
+    const caps = getReferenceCharacterBonusCaps(mainServer)
+    const allStats = (value: number) => ({ performance: value, technique: value, visual: value })
+    const potential = max ? (caps.potential || 50) / 1000 : 0
+    const task = max ? (caps.mission || 60) / 1000 : 0
+    await playerDB.updateProfile(playerId, {
+        areaItems: Object.keys(mainAPI['areaItems']).map(Number).map(id => ({
+            id,
+            level: max ? new AreaItem(id).level[mainServer] ?? 0 : 0,
+        })),
+        bonuses: Object.keys(mainAPI['characters']).map(Number).map(characterId => ({
+            characterId,
+            potential: allStats(potential),
+            characterTask: allStats(task),
+        })),
+    })
+}
+
+profileRoute('/levelUp', [], data => setBonuses(data, true))
+profileRoute('/levelReset', [], data => setBonuses(data, false))
+
+interface AddCardRequest {
+    text: string
+    skill_level: number
+    break_rank: number
+    level?: number
+    training?: boolean
+    illustTrainingStatus?: boolean
+    episodes?: [boolean, boolean]
+}
+
+profileRoute<AddCardRequest>('/addCard', [
+    body('skill_level').isInt({ min: 1, max: 5 }).toInt(),
+    body('break_rank').isInt({ min: 0, max: 4 }).toInt(),
+    body('text').isString().trim().notEmpty(),
+    body('level').optional().isInt({ min: 0, max: 255 }).toInt(),
+    body('training').optional().isBoolean().toBoolean(),
+    body('illustTrainingStatus').optional().isBoolean().toBoolean(),
+    body('episodes').optional().isArray({ min: 2, max: 2 }),
+    body('episodes.*').isBoolean().toBoolean(),
+], async ({ playerId, mainServer, skill_level, break_rank, text, level, training, illustTrainingStatus, episodes }) => {
+    const cards = matchTeamCards(text, mainServer).map(card => {
+        if (level && level > card.getMaxLevel()) {
+            throw new TeamProfileError(`卡牌 ${card.cardId} 的最高等级为 ${card.getMaxLevel()}`)
+        }
+        return {
+            id: card.cardId,
+            illustTrainingStatus: illustTrainingStatus ?? training ?? true,
+            limitBreakRank: break_rank,
+            skillLevel: skill_level,
+            ...(level !== undefined && { level }),
+            ...(training !== undefined && { training }),
+            ...(episodes && { episodes }),
+        }
+    })
+    if (!cards.length) throw new TeamProfileError('没有搜索到符合条件的卡牌')
+    await playerDB.updateProfile(playerId, { cards })
+})
+
+profileRoute<{ text: string }>('/delCard', [body('text').isString().trim().notEmpty()], async ({ playerId, mainServer, text }) => {
+    if (/^(?:all|>0|&gt;0)$/i.test(text)) {
+        await playerDB.clearCards(playerId)
+        return
+    }
+    const ids = explicitCardIds(text) ?? matchTeamCards(text, mainServer).map(card => card.cardId)
+    if (!ids.length) throw new TeamProfileError('没有搜索到符合条件的卡牌')
+    await playerDB.delCard(playerId, ids)
+})
+
+export async function commandTeamBuildDetail(playerId: number, mainServer: Server, useEasyBG: boolean, compress: boolean, eventId?: number, page = 1) {
+    const player = await playerDB.updCurrentEvent(playerId, mainServer, eventId)
+    return drawTeamBuildDetail(player, mainServer, useEasyBG, compress, page)
+}
 
 export { router as teamBuildDetailRouter }

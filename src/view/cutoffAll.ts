@@ -19,7 +19,7 @@ export async function drawCutoffAll(eventId: number, mainServer: Server, compres
     if (!event.isExist) {
         return ['活动不存在']
     }
-    checkCutoffEventIfNeedFallbackToUpperServer(eventId,mainServer)
+    mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId,mainServer)
     /*
     if (event.startAt[mainServer] == undefined) {
         return ['活动在该服务器不存在']
@@ -113,9 +113,8 @@ export async function drawCutoffAll(eventId: number, mainServer: Server, compres
     all.push(await drawTitle('档线列表', `${serverNameFullList[mainServer]}`))
     all.push(await bannerImageBox)
     all.push(listImage)
-        // 检查当前活动是否已经开始
-    const nowTime = new Date().getTime()
-    const isEndEvent = (nowTime - event.endAt[mainServer] > 0)    // true为已举办
+    // 检查当前活动是否已经开始
+    const isEndEvent = cutoffList[0]?.status === 'ended'    // true为已举办
     if (isEndEvent) all.push(await drawTips({
             text: `当期顶配：${Math.round(await getTop10AvgScore(event,mainServer,null))}`
         }))

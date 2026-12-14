@@ -1,4 +1,4 @@
-import { Event, getRecentEventListByEventAndServer } from '@/types/Event';
+import { Event, getRecentEventListByEventAndServer, getResolvedEventTimeWindow } from '@/types/Event';
 import { drawDailyIncrementList, drawList, line } from '@/components/list';
 import { drawDatablock } from '@/components/dataBlock'
 import { Image, Canvas } from 'skia-canvas'
@@ -6,7 +6,7 @@ import { changeTimefomant } from '@/components/list/time';
 import { Server } from '@/types/Server';
 import { drawTitle } from '@/components/title'
 import { outputFinalBuffer } from '@/image/output'
-import { Cutoff } from "@/types/Cutoff";
+import { checkCutoffEventIfNeedFallbackToUpperServer, Cutoff } from "@/types/Cutoff";
 import { drawCutoffChart } from '@/components/chart/cutoffChart'
 import { assetsRootPath, serverNameFullList } from '@/config';
 import { drawEventDatablock } from '@/components/dataBlock/event';
@@ -25,7 +25,8 @@ export async function drawCutoffListOfRecentEvent(eventId: number, tier: number,
     if (!event.isExist) {
         return ['活动不存在']
     }
-    if (event.startAt[mainServer] == undefined) {
+    mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer)
+    if (!getResolvedEventTimeWindow(event, mainServer)) {
         return ['活动在该服务器不存在']
     }
     var tempcutoff = new Cutoff(eventId, mainServer, tier)
@@ -78,7 +79,7 @@ export async function drawCutoffListOfRecentEvent(eventId: number, tier: number,
         const cutoff = cutoffList[i]
         const tempEvent = new Event(cutoff.eventId)
         list.push(await drawList({
-            key: `ID:${cutoff.eventId} ${tempEvent.eventName[mainServer]}`,
+            key: `ID:${cutoff.eventId} ${tempEvent.eventName[mainServer] ?? tempEvent.eventName[Server.jp] ?? ''}`,
         }))
         //添加活动粗略信息，包括Attribute，Charactor
         //attribute

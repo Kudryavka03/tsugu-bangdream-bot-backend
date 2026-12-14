@@ -32,7 +32,7 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
         const tempEvent = isMonthly ? null : new Event(cutoff.eventId);
         const eventTitle = isMonthly
             ? getMonthlyRankingDisplayName(cutoff.server ?? server, cutoff.eventId)
-            : tempEvent.eventName[server];
+            : (tempEvent.eventName[server] ?? tempEvent.eventName[Server.jp] ?? '');
 
         let lableName: string
         if (setStartToZero) {

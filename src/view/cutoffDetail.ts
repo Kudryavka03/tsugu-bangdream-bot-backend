@@ -35,8 +35,7 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
     var cutoffT10AvgScoreWorkGroup = []
     var cutoffT10Record = new Map<number,number>()
     // 检查当前活动是否已经开始
-    const nowTime = new Date().getTime()
-    const isEndEvent = (nowTime - event.endAt[mainServer] > 0)    // true为已举办
+    const isEndEvent = cutoff.status === 'ended'    // true为已举办
     if (isEndEvent) cutoffGroup.push(await getTop10AvgScore(event,mainServer,cutoffT10Record))
 
 

@@ -803,13 +803,145 @@ export function getEventIdBySchedule(server: Server, offset?: number, time: numb
     return pending[targetIndex - schedule.length]?.id;
 }
 
+export interface ResolvedEventTimeWindow {
+    startAt: number;
+    endAt: number;
+    isPredicted: boolean;
+}
+
+export function getPredictionBaseEvent(server: Server): Event | null {
+    if (!canEstimateEventStart(server)) return null;
+
+    let bestId: number | null = null;
+    let bestStartAt = -Infinity;
+    for (const [id, data] of Object.entries<EventSummary>(mainAPI['events'] ?? {})) {
+        const eventId = Number(id);
+        if (!Number.isSafeInteger(eventId) || eventId <= 0 || eventId >= 1000) continue;
+        const rawStartAt = data?.startAt?.[server];
+        const rawEndAt = data?.endAt?.[server];
+        if (rawStartAt == null || rawStartAt === '' || rawEndAt == null || rawEndAt === '') continue;
+        const startAt = Number(rawStartAt);
+        const endAt = Number(rawEndAt);
+        if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt < startAt) continue;
+        if (startAt > bestStartAt || (startAt === bestStartAt && eventId > (bestId ?? -1))) {
+            bestId = eventId;
+            bestStartAt = startAt;
+        }
+    }
+
+    return bestId != null ? new Event(bestId) : null;
+}
+
+export function getResolvedEventTimeWindow(
+    eventOrId: Event | number,
+    server: Server,
+    baseEvent?: Event | null,
+): ResolvedEventTimeWindow | null {
+    const event = typeof eventOrId === 'number' ? new Event(eventOrId) : eventOrId;
+    if (!event?.isExist) return null;
+
+    const startAt = event.startAt?.[server];
+    const endAt = event.endAt?.[server];
+    const jpStartAt = event.startAt?.[Server.jp];
+    const jpEndAt = event.endAt?.[Server.jp];
+
+    if (startAt != null && Number.isFinite(startAt)) {
+        if (endAt != null && Number.isFinite(endAt) && endAt >= startAt) {
+            return { startAt, endAt, isPredicted: false };
+        }
+        if (jpStartAt != null && jpEndAt != null && Number.isFinite(jpStartAt) && Number.isFinite(jpEndAt) && jpEndAt > jpStartAt) {
+            return { startAt, endAt: startAt + (jpEndAt - jpStartAt), isPredicted: false };
+        }
+        return null;
+    }
+
+    if (!canEstimateEventStart(server)) return null;
+    const anchor = baseEvent !== undefined ? baseEvent : getPredictionBaseEvent(server);
+    if (!anchor) return null;
+
+    const predictedStartAt = GetProbablyTimeDifference(event.eventId, anchor, server);
+    if (!Number.isFinite(predictedStartAt)) return null;
+    if (jpStartAt == null || jpEndAt == null || !Number.isFinite(jpStartAt) || !Number.isFinite(jpEndAt) || jpEndAt <= jpStartAt) {
+        return null;
+    }
+
+    return {
+        startAt: predictedStartAt,
+        endAt: predictedStartAt + (jpEndAt - jpStartAt),
+        isPredicted: true,
+    };
+}
+
+export function getDefaultCutoffEvent(server: Server, time: number = Date.now()): Event | null {
+    const activeId = getActiveEventId(server, time);
+    if (activeId !== undefined) return new Event(activeId);
+
+    let bestId = getLatestStartedEventId(server, time);
+    let bestStartAt = bestId !== undefined ? Number(mainAPI['events']?.[bestId]?.startAt?.[server]) : -Infinity;
+
+    if (canEstimateEventStart(server)) {
+        const anchor = getPredictionBaseEvent(server);
+        if (anchor) {
+            for (const [id, data] of Object.entries<EventSummary>(mainAPI['events'] ?? {})) {
+                const eventId = Number(id);
+                if (!Number.isSafeInteger(eventId) || eventId <= 0 || eventId >= 1000) continue;
+                if (data?.startAt?.[server] != null) continue;
+                if (anchor.eventId < 1000 && eventId <= anchor.eventId) continue;
+
+                const window = getResolvedEventTimeWindow(eventId, server, anchor);
+                if (!window || window.startAt > time) continue;
+                if (window.startAt > bestStartAt || (window.startAt === bestStartAt && eventId > (bestId ?? -1))) {
+                    bestStartAt = window.startAt;
+                    bestId = eventId;
+                }
+            }
+        }
+    }
+
+    if (bestId !== undefined) return new Event(bestId);
+    return getPresentEvent(server, time);
+}
+
+export function getDefaultCutoffEventId(server: Server, time: number = Date.now()): number | undefined {
+    return getDefaultCutoffEvent(server, time)?.eventId;
+}
+
 export function getLatestSongRankingEventId(server: Server, songId?: number, time: number = Date.now()): number | undefined {
-    return getLatestStartedEventId(server, time, event => {
+    let bestId = getLatestStartedEventId(server, time, event => {
         if (!hasSongRanking(event.eventType)) return false;
         const songIds = getEventSongIds(event.musics?.[server]);
         if (songId === undefined) return songIds.length > 0;
         return event.eventType !== 'medley' && songIds.includes(songId);
     });
+    let bestStartAt = bestId !== undefined ? Number(mainAPI['events']?.[bestId]?.startAt?.[server]) : -Infinity;
+
+    if (canEstimateEventStart(server) && getActiveEventId(server, time) === undefined) {
+        const anchor = getPredictionBaseEvent(server);
+        if (anchor) {
+            for (const [id, data] of Object.entries<EventSummary>(mainAPI['events'] ?? {})) {
+                const eventId = Number(id);
+                if (!Number.isSafeInteger(eventId) || eventId <= 0 || eventId >= 1000) continue;
+                if (data?.startAt?.[server] != null) continue;
+                if (anchor.eventId < 1000 && eventId <= anchor.eventId) continue;
+                if (!hasSongRanking(data.eventType)) continue;
+
+                const window = getResolvedEventTimeWindow(eventId, server, anchor);
+                if (!window || window.startAt > time) continue;
+
+                const serverSongIds = getEventSongIds(data.musics?.[server]);
+                const songIds = serverSongIds.length > 0 ? serverSongIds : getEventSongIds(data.musics?.[Server.jp]);
+                const matches = songId === undefined ? songIds.length > 0 : (data.eventType !== 'medley' && songIds.includes(songId));
+                if (!matches) continue;
+
+                if (window.startAt > bestStartAt || (window.startAt === bestStartAt && eventId > (bestId ?? -1))) {
+                    bestStartAt = window.startAt;
+                    bestId = eventId;
+                }
+            }
+        }
+    }
+
+    return bestId;
 }
 
 //获取当前进行中的活动,如果期间没有活动，则返回上一个刚结束的活动
@@ -901,31 +1033,30 @@ export function sortEventList(tempEventList: Event[], displayedServerList: Serve
 
 //通过活动与服务器，获得活动类型相同的 前5期活动
 export function getRecentEventListByEventAndServer(event: Event, server: Server, count: number, sameType: boolean = false) {
-    const eventIdList: Array<number> = Object.keys(mainAPI['events']).map(Number)
-    //对活动列表进行排序,从新到旧
-    eventIdList.sort((a, b) => {
-        const eventA = new Event(a)
-        const eventB = new Event(b)
-        if (eventA.startAt[server] == null || eventB.startAt[server] == null) {
-            return 0
-        }
-        return eventB.startAt[server] - eventA.startAt[server]
-    })
-    var tempEventList: Array<Event> = []
-    for (var i = 0; i < eventIdList.length; i++) {
-        var tempEvent = new Event(eventIdList[i])
-        if (tempEvent.startAt[server] != null) {
-            if (sameType && tempEvent.eventType != event.eventType) {
-                continue
-            }
-            if (tempEvent.startAt[server] > event.startAt[server]) {
-                continue
-            }
-            tempEventList.push(tempEvent)
-        }
+    const anchor = getPredictionBaseEvent(server);
+    const targetStartAt = getResolvedEventTimeWindow(event, server, anchor)?.startAt ?? event.startAt[server];
+    if (targetStartAt == null || !Number.isFinite(targetStartAt)) {
+        return [];
     }
-    sortEventList(tempEventList, [server])
-    return tempEventList.slice(tempEventList.length - count, tempEventList.length)
+
+    const eventIdList: Array<number> = Object.keys(mainAPI['events'] ?? {}).map(Number);
+    const candidates: Array<{ event: Event; startAt: number }> = [];
+    for (let i = 0; i < eventIdList.length; i++) {
+        const tempEvent = new Event(eventIdList[i]);
+        if (tempEvent.startAt[server] == null && tempEvent.eventId !== event.eventId) {
+            continue;
+        }
+        if (sameType && tempEvent.eventType != event.eventType) {
+            continue;
+        }
+        const startAt = getResolvedEventTimeWindow(tempEvent, server, anchor)?.startAt ?? tempEvent.startAt[server];
+        if (startAt == null || !Number.isFinite(startAt) || startAt > targetStartAt) {
+            continue;
+        }
+        candidates.push({ event: tempEvent, startAt });
+    }
+    candidates.sort((a, b) => a.startAt - b.startAt || a.event.eventId - b.event.eventId);
+    return candidates.slice(Math.max(0, candidates.length - count)).map(item => item.event);
 }
 
 class Frame {

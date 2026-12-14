@@ -1,5 +1,5 @@
 import { Server } from "@/types/Server";
-import { Event } from '@/types/Event';
+import { Event, getResolvedEventTimeWindow } from '@/types/Event';
 import { getCutoffEventTopData } from "@/api/cutoffDataSource";
 import { buildLttbSeriesFromTimeline, MAX_CHART_POINTS_PER_DATASET } from "@/components/chart_Timeline";
 import {
@@ -51,13 +51,14 @@ export class CutoffEventTop{
         this.eventId = eventId;
         this.server = server;
         this.isExist = true;
-        this.startAt = event.startAt[server]
-        this.endAt = event.endAt[server]
-        var time = new Date().getTime()
-        if (time < event.startAt[this.server]) {
+        const resolvedWindow = getResolvedEventTimeWindow(event, server);
+        this.startAt = resolvedWindow ? resolvedWindow.startAt : event.startAt[server];
+        this.endAt = resolvedWindow ? resolvedWindow.endAt : event.endAt[server];
+        var time = Date.now();
+        if (this.startAt == null || !Number.isFinite(this.startAt) || time < this.startAt) {
             this.status = 'not_start';
         }
-        else if (time > event.endAt[this.server]) {
+        else if (this.endAt != null && Number.isFinite(this.endAt) && time > this.endAt) {
             this.status = 'ended';
         }
         else {

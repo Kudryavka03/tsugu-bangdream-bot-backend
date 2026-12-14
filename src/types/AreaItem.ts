@@ -74,20 +74,14 @@ export class AreaItem {
         }
         return AreaItemType.attribute
     }
-    getPercent(level: number): Stat {
-        if (level == 0) {
-            return {
-                performance: 0,
-                technique: 0,
-                visual: 0
-            }
+    getPercent(level: number, server: Server = Server.jp): Stat {
+        const rate = (values?: Array<string | null>) =>
+            Number(values?.[server] ?? values?.find(value => value != null) ?? 0) / 100
+        return {
+            performance: rate(this.performance[level]),
+            technique: rate(this.technique[level]),
+            visual: rate(this.visual[level])
         }
-        let res: Stat = {
-            performance: parseFloat(this.performance[level.toString()][0]) / 100,
-            technique: parseFloat(this.technique[level.toString()][0]) / 100,
-            visual: parseFloat(this.visual[level.toString()][0]) / 100
-        }
-        return res
     }
 
 

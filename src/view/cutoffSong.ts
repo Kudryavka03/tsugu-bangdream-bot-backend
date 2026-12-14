@@ -1,6 +1,6 @@
 import { canUseFlatSongCutoffs, formatSongCutoffRatio, getSongCutoffData, getSongCutoffPoints } from '@/api/songCutoffData';
 import { getSongT1History, SongTopCorrection } from '@/api/songTopScoreData';
-import { Event, hasSongRanking } from '@/types/Event';
+import { Event, getResolvedEventTimeWindow, hasSongRanking } from '@/types/Event';
 import { Server } from '@/types/Server';
 import { Song } from '@/types/Song';
 import { Image, Canvas } from 'skia-canvas';
@@ -90,11 +90,12 @@ export async function drawCutoffSongsDetail(
     const summaryList: Array<Image | Canvas> = [];
 
     summaryList.push(new Canvas(800, 30));
-    summaryList.push(await drawList({ key: '活动名称', text: event.eventName[mainServer] || '' }));
+    summaryList.push(await drawList({ key: '活动名称', text: event.eventName[mainServer] || event.eventName[Server.jp] || '' }));
 
     const now = Date.now();
-    const startAt = event.startAt[mainServer];
-    const endAt = event.endAt[mainServer];
+    const resolvedWindow = getResolvedEventTimeWindow(event, mainServer);
+    const startAt = resolvedWindow?.startAt ?? event.startAt[mainServer];
+    const endAt = resolvedWindow?.endAt ?? event.endAt[mainServer];
     const hasEnded = endAt != null && now >= endAt;
     if (!hasEnded) {
         const remainingText = endAt != null

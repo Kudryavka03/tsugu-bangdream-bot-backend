@@ -294,6 +294,7 @@ export function fuzzySearch(keyword: string, splitKeywords: boolean | 'event' | 
     }
 
     for (const type in config) {
+      if (type === 'stampGroup') continue;
       if (songSearch && type === 'difficulty') continue;
       const typeConfig = config[type];
       for (const key in typeConfig) {

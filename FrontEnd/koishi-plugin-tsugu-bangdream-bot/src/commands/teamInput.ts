@@ -1,0 +1,167 @@
+import { TeamError } from '../api/teamBuilder'
+import { Server } from '../types/Server'
+
+export function integer(value: unknown, name: string, min = 1, max = 2147483647): number {
+    const n = Number(value)
+    if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(n) || n < min || n > max) {
+        const range = max === 2147483647 ? (min ? '正整数' : '非负整数') : `${min} 至 ${max} 之间的整数`
+        throw new TeamError(`${name}应为${range}。`)
+    }
+    return n
+}
+
+const difficulties = [
+    ['ez', 'easy', '简单', '简', '0'], ['nm', 'normal', '普通', '普', '1'],
+    ['hd', 'hard', '困难', '困', '2'], ['ex', 'expert', '专家', '专', '3'],
+    ['sp', 'special', '特殊', '特', '4'],
+]
+
+export function difficultyId(name: string): number {
+    return difficulties.findIndex(list => list.includes(name.toLowerCase()))
+}
+
+export function songMask(input: string): number {
+    if (/^(all|全部|全)$/i.test(input)) return 7
+    if (!/^[123]{1,3}$/.test(input) || new Set(input).size !== input.length) {
+        throw new TeamError('曲位请填 1、2、3 或组合，如 13、123、all。')
+    }
+    return [...input].reduce((mask, digit) => mask | (1 << (Number(digit) - 1)), 0)
+}
+
+export function temporarySongs(text?: string) {
+    if (text === undefined) return undefined
+    const parts = text.split(/[,，、]/)
+    if (parts.length > 16) throw new TeamError('一次最多指定 16 张谱面。')
+    return parts.map(part => {
+        const match = /^(\d+)(?:[:：/](\d+)|[:：/]?([^\d\s]+))$/.exec(part.trim())
+        const difficulty = match ? difficultyId(match[2] ?? match[3]) : -1
+        if (difficulty < 0) throw new TeamError('临时曲目请写成 --songs 232ex 或 --songs 232ex,86sp,669hd。')
+        return { songId: integer(match[1], '歌曲 ID'), difficulty }
+    })
+}
+
+function toggle(value: string, name: string) {
+    if (/^(1|on|true|是|开|已特训|后)$/i.test(value)) return true
+    if (/^(0|off|false|否|关|未特训|前)$/i.test(value)) return false
+    throw new TeamError(`${name}请填 1 或 0。`)
+}
+
+export interface GrowthOptions {
+    skill_level?: number
+    break_rank?: number
+    level?: number
+    training?: string
+    illust?: string
+    episodes?: string
+}
+
+export function cardGrowth(options: GrowthOptions) {
+    const { training, illust, episodes, level } = options
+    if (episodes !== undefined && !/^[01]{2}$/.test(episodes)) {
+        throw new TeamError('剧情请用两个 0 或 1 表示，如 --episodes 10 表示只读第一段。')
+    }
+    return {
+        skill_level: integer(options.skill_level ?? 5, '技能等级', 1, 5),
+        break_rank: integer(options.break_rank ?? 4, '突破等级', 0, 4),
+        level: level === undefined ? undefined : integer(level, '卡牌等级', 0, 255),
+        training: training === undefined ? undefined : toggle(training, '特训状态'),
+        illustTrainingStatus: illust === undefined ? undefined : toggle(illust, '特训插画'),
+        episodes: episodes?.split('').map(bit => bit === '1'),
+    }
+}
+
+export function solverPreference(value = 'auto') {
+    switch (value.toLowerCase()) {
+        case 'auto': case '自动': return 'auto'
+        case 'exact': case 'strictexact': case '精确': return 'strictExact'
+        case 'fast': case 'fastapproximate': case '快速': return 'fastApproximate'
+        default: throw new TeamError('求解方式请填 auto、exact 或 fast。')
+    }
+}
+
+interface PtOptions {
+    mode?: string
+    support?: number
+    rank?: number
+    outcome?: string
+    mates?: string
+    minStat?: number
+    cards?: string
+    items?: string
+    autoPlay?: boolean
+}
+
+export function supportBonus(value?: number) {
+    return value === undefined ? undefined : Math.floor(integer(value, '支援综合力', 0, 10000000) / 3000)
+}
+
+function teammates(text?: string) {
+    const parts = text?.split(/[|｜]/) ?? []
+    const usage = '协力请填 --mates 300000/130/7，表示队友综合力、队长加分百分比和秒数。可用 | 分隔四位队友。'
+    if (parts.length !== 1 && parts.length !== 4) throw new TeamError(usage)
+    const parsed = parts.map(part => {
+        const match = /^(\d+)\/(\d+(?:\.\d+)?)%?\/(\d+(?:\.\d+)?)$/.exec(part)
+        if (!match || !Number.isFinite(Number(match[2])) || !Number.isFinite(Number(match[3]))) throw new TeamError(usage)
+        return { expectedStat: integer(match[1], '队友综合力', 0), leaderScoreUp: Number(match[2]) / 100, leaderSkillDuration: Number(match[3]) }
+    })
+    return parsed.length === 1 ? parsed[0] : parsed
+}
+
+function specifiedTeam(cards?: string, items?: string) {
+    if (!cards || !items) throw new TeamError('请指定站位和道具，例「队伍PT --cards 1,5,9,13,17 --items 1/cool/performance」。第 3 张为队长。')
+    const teams = cards.split(/[|｜]/).map(ids => {
+        const cardIds = ids.split(/[,，、]/).map(id => integer(id, '卡牌 ID'))
+        if (cardIds.length !== 5) throw new TeamError('每队正好 5 张卡，按站位从左到右填写，第 3 张为队长。')
+        return { cardIds, captainCardId: cardIds[2] }
+    })
+    if (![1, 3].includes(teams.length)) throw new TeamError('单曲需要 1 队，组曲需要 3 队，用 | 分隔。')
+    if (new Set(teams.flatMap(team => team.cardIds)).size !== teams.length * 5) {
+        throw new TeamError('同一张卡不能重复上场。')
+    }
+    const fields = items.toLowerCase().replace(/[，、]/g, ',').split('/')
+    const [band, attribute, magazine] = fields
+    if (fields.length !== 3 || !/^\d+(,\d+)*$/.test(band) ||
+        !(attribute === '~all' || attribute.split(',').every(a => ['powerful', 'cool', 'happy', 'pure'].includes(a))) ||
+        !['performance', 'technique', 'visual'].includes(magazine)) {
+        throw new TeamError('道具请按 乐队/颜色/杂志 填写，可复制「组队PT」给出的 --items 参数。')
+    }
+    return { teams, items: { band, attribute, magazine } }
+}
+
+const liveModes = new Map([
+    ['solo', 'solo'], ['自由', 'solo'], ['单人', 'solo'],
+    ['medley', 'medley'], ['组曲', 'medley'],
+    ['cp', 'challenge_cp'], ['挑战', 'challenge_cp'], ['challenge_cp', 'challenge_cp'],
+    ['对邦', 'versus'], ['versus', 'versus'],
+    ['协力', 'cooperative'], ['coop', 'cooperative'], ['cooperative', 'cooperative'],
+    ['5v5', 'festival'], ['festival', 'festival'],
+])
+
+export function ptRequest(options: PtOptions, server: Server, evaluate: boolean) {
+    const { rank, outcome, mates, support, minStat, autoPlay } = options
+    const mode = options.mode === undefined ? undefined : liveModes.get(options.mode.toLowerCase())
+    if (options.mode !== undefined && !mode) throw new TeamError('演出模式支持自由、组曲、CP、对邦、协力和 5v5。')
+    if (evaluate && (mode === 'festival' || mode === 'cooperative')) throw new TeamError('协力和 5v5 仅支持「组队PT」。')
+    if (autoPlay && mode && mode !== 'solo' && mode !== 'medley') throw new TeamError('自动演出仅支持自由和组曲。')
+    if (mates !== undefined && mode !== 'cooperative') throw new TeamError('队友参数需要 --mode 协力。')
+    if (outcome !== undefined && mode !== 'festival') throw new TeamError('胜负参数需要 --mode 5v5。')
+    if (rank !== undefined && mode !== 'festival' && mode !== 'versus') throw new TeamError('名次参数仅适用于对邦和 5v5。')
+    const request: Record<string, unknown> = { missionSupportPtBonus: supportBonus(support) }
+    // Omit the variant for automatic selection by the event-aware backend.
+    if (mode) request.liveVariant = mode
+    if (minStat !== undefined) request.minimumPersonalStat = integer(minStat, '最低综合力', 0)
+    if (mode === 'cooperative') request.cooperative = { teammates: teammates(mates) }
+    if (mode === 'versus' || mode === 'festival') {
+        const teamRank = integer(rank, '名次 --rank', 1, 5) - 1
+        if (mode === 'versus') request.versus = { teamRank }
+        else {
+            if (!/^(胜|负|赢|输|win|lose)$/i.test(outcome ?? '')) throw new TeamError('5v5 请用 --outcome 胜 或 --outcome 负 指定胜负。')
+            request.festival = { teamRank, won: /^(胜|赢|win)$/i.test(outcome) }
+        }
+    }
+    if (evaluate) {
+        Object.assign(request, specifiedTeam(options.cards, options.items))
+        request.scoreMode = autoPlay ? { mode: 'auto', baseMultiplier: server === Server.jp ? 0.75 : 0.5 } : { mode: 'manual' }
+    }
+    return request
+}

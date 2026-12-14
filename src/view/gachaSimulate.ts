@@ -2,18 +2,19 @@ import { Gacha } from "@/types/Gacha";
 import { Card } from "@/types/Card";
 import { drawCardIcon } from "@/components/card";
 import { drawTitle } from "@/components/title";
-import { Canvas } from 'skia-canvas';
+import { Canvas, CanvasRenderingContext2D } from 'skia-canvas';
 import { drawTextWithImages, drawTextMeasureText, drawTextToCtx } from "@/image/text";
 import { outputFinalBuffer } from '@/image/output'
-import { getServerByPriority } from "@/types/Server";
+import { getServerByPriority, Server } from "@/types/Server";
 import { drawDatablock } from "@/components/dataBlock";
 import { drawGachaDatablock } from "@/components/dataBlock/gacha";
 import { logger } from "@/logger";
 import { drawTips } from "@/components/tips";
 import { parentPort, threadId,isMainThread  } from'worker_threads';
 import { setMainAPI } from "@/types/_Main";
-import { inheritSurfaceDecorations } from '@/image/surfaceShadow';
+import { inheritSurfaceDecorations, roundedRectPath } from '@/image/surfaceShadow';
 import { runWithRenderScope } from '@/image/renderScope';
+import { GUIDE_THEME, guideGradient, drawGuideStar } from '@/image/theme';
 
 if (!isMainThread && parentPort) {
     console.log = (...args) => {
@@ -26,6 +27,49 @@ if (!isMainThread && parentPort) {
   }
 const maxWidth = 230 * 5
 const immediate = () => new Promise(res => setImmediate(res));// 降低优先级用
+
+/**
+ * Resolve the set of pick-up card IDs for the active gacha server.
+ */
+export function getGachaPickUpCardIdSet(gacha: Gacha, server?: Server): Set<number> {
+    const targetServer = server ?? getServerByPriority(gacha.publishedAt);
+    const details = targetServer != null ? gacha.details?.[targetServer] : undefined;
+    if (details) {
+        const pickUpSet = new Set<number>();
+        for (const cardId in details) {
+            if (!Object.prototype.hasOwnProperty.call(details, cardId)) continue;
+            const entry = details[cardId];
+            if (entry?.pickup || entry?.pickUp) {
+                pickUpSet.add(Number(cardId));
+            }
+        }
+        return pickUpSet;
+    }
+    if (Array.isArray(gacha.pickUpCardId)) {
+        return new Set(gacha.pickUpCardId);
+    }
+    return new Set();
+}
+
+/**
+ * Sort aggregated gacha result card IDs by rarity descending, pick-up cards first within the same rarity, then ID ascending.
+ */
+export function sortGachaResultCardIds(
+    cardIds: string[],
+    getRarity: (cardId: number) => number,
+    pickUpCardIdSet: Set<number>,
+): string[] {
+    return [...cardIds].sort((a, b) => {
+        const idA = parseInt(a, 10);
+        const idB = parseInt(b, 10);
+        const rarityDiff = getRarity(idB) - getRarity(idA);
+        if (rarityDiff !== 0) return rarityDiff;
+        const pickUpDiff = Number(pickUpCardIdSet.has(idB)) - Number(pickUpCardIdSet.has(idA));
+        if (pickUpDiff !== 0) return pickUpDiff;
+        return idA - idB;
+    });
+}
+
 export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress: boolean,apiData?:object): Promise<Array<Buffer | string>> {
     return runWithRenderScope(async () => {
     //console.log(gacha)
@@ -48,13 +92,16 @@ export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress
         console.error('drawGachaBanner error:', err);
         return null;
     });
-    if (gacha.rates[getServerByPriority(gacha.publishedAt)] == null) return ['错误: 该卡池未提供概率分布数据']
+    const server = getServerByPriority(gacha.publishedAt)
+    if (server == null || gacha.rates?.[server] == null) return ['错误: 该卡池未提供概率分布数据']
+    const pickUpCardIdSet = getGachaPickUpCardIdSet(gacha, server)
     let gachaImage: Canvas;
     if (times <= 10) {
         const cardImageList: Canvas[] = []
         var promiseLess10 = []
         for (let i = 0; i < times; i++) {
-            promiseLess10.push(drawGachaCard(getGachaRandomCard(gacha, i)))
+            const card = getGachaRandomCard(gacha, i, server)
+            promiseLess10.push(drawGachaCard(card, 1, 230, pickUpCardIdSet.has(card.cardId)))
         }
         var pl10Result = await Promise.all(promiseLess10)
         for(var pl10 of pl10Result){
@@ -83,7 +130,7 @@ export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress
                     if (times >300) 
                         await immediate();  // 降低优先级
                     */
-                    const card = getGachaRandomCard(gacha, i);
+                    const card = getGachaRandomCard(gacha, i, server);
                     if (!gachaList[card.cardId]) {
                         gachaList[card.cardId] = 1;
                     } else {
@@ -96,19 +143,27 @@ export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress
         await Promise.all(promises);
 
         const cardImageList: Canvas[] = [];
-        const cardIdList = Object.keys(gachaList);
-        cardIdList.sort((a, b) => {
-            const cardA = new Card(parseInt(a));
-            const cardB = new Card(parseInt(b));
-            return cardB.rarity - cardA.rarity;
-        });
+        const cardCache = new Map<number, Card>();
+        const getCard = (cardId: number) => {
+            let card = cardCache.get(cardId);
+            if (!card) {
+                card = new Card(cardId);
+                cardCache.set(cardId, card);
+            }
+            return card;
+        };
+        const cardIdList = sortGachaResultCardIds(
+            Object.keys(gachaList),
+            (cardId) => getCard(cardId).rarity,
+            pickUpCardIdSet,
+        );
 
         const cardPromises: Promise<Canvas>[] = [];
-        for (let i = 0; i < cardIdList.length; i++) {
-            const cardId = cardIdList[i];
+        for (const cardId of cardIdList) {
             if (Object.prototype.hasOwnProperty.call(gachaList, cardId)) {
-                const card = new Card(parseInt(cardId));
-                cardPromises.push(drawGachaCard(card, gachaList[cardId], 115));
+                const numericCardId = parseInt(cardId, 10);
+                const card = getCard(numericCardId);
+                cardPromises.push(drawGachaCard(card, gachaList[cardId], 115, pickUpCardIdSet.has(numericCardId)));
             }
         }
 
@@ -144,8 +199,112 @@ export async function drawRandomGacha(gacha: Gacha, times: number = 10, compress
     });
 }
 
+function drawPickUpPlate(
+    ctx: CanvasRenderingContext2D,
+    cardX: number,
+    cardY: number,
+    cardWidth: number,
+    size: number,
+    scale: number,
+    numberOfCard: number,
+) {
+    const stackLayers = numberOfCard > 1 ? Math.min(6, numberOfCard - 1) : 0;
+    const stackOffset = Math.round(stackLayers * 4 * scale);
+    const pad = Math.round(8 * scale);
+    const edgeMargin = Math.max(2, Math.round(3 * scale));
+    const plateLeft = Math.max(edgeMargin, cardX - Math.max(pad, stackOffset + Math.round(4 * scale)));
+    const plateTop = Math.max(edgeMargin, cardY - Math.max(pad, stackOffset + Math.round(4 * scale)));
+    const plateRight = Math.min(size - edgeMargin, cardX + cardWidth + pad);
+    const plateBottom = size - Math.max(1, Math.round(2 * scale));
+    const plateWidth = Math.max(1, plateRight - plateLeft);
+    const plateHeight = Math.max(1, plateBottom - plateTop);
+    const plateRadius = Math.max(6, Math.round(14 * scale));
+
+    ctx.save();
+    const fillGrad = ctx.createLinearGradient(0, plateTop, 0, plateBottom);
+    fillGrad.addColorStop(0, '#fff1f6');
+    fillGrad.addColorStop(1, '#ffe0ec');
+    ctx.fillStyle = fillGrad;
+    roundedRectPath(ctx, plateLeft, plateTop, plateWidth, plateHeight, plateRadius);
+    ctx.fill();
+
+    const lineWidth = Math.max(1.5, 2.5 * scale);
+    const inset = lineWidth / 2;
+    ctx.strokeStyle = GUIDE_THEME.primary;
+    ctx.lineWidth = lineWidth;
+    roundedRectPath(
+        ctx,
+        plateLeft + inset,
+        plateTop + inset,
+        plateWidth - lineWidth,
+        plateHeight - lineWidth,
+        Math.max(1, plateRadius - inset),
+    );
+    ctx.stroke();
+    ctx.restore();
+}
+
+function drawPickUpBadge(
+    ctx: CanvasRenderingContext2D,
+    cardX: number,
+    cardY: number,
+    cardWidth: number,
+    scale: number,
+) {
+    const badgeScale = scale < 1 ? Math.max(scale, 0.62) : scale;
+    const badgeHeight = Math.round(30 * badgeScale);
+    const badgeWidth = Math.round(68 * badgeScale);
+    const margin = Math.max(3, Math.round(6 * scale));
+    const badgeX = cardX + cardWidth - badgeWidth - margin;
+    const badgeY = cardY + cardWidth - badgeHeight - margin;
+    const badgeRadius = badgeHeight / 2;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(130, 0, 45, 0.36)';
+    ctx.shadowBlur = Math.max(2, Math.round(4 * badgeScale));
+    ctx.shadowOffsetY = Math.max(1, Math.round(1.5 * badgeScale));
+    ctx.fillStyle = guideGradient(ctx, badgeX, badgeY, badgeWidth, badgeHeight);
+    roundedRectPath(ctx, badgeX, badgeY, badgeWidth, badgeHeight, badgeRadius);
+    ctx.fill();
+    ctx.restore();
+
+    const strokeWidth = Math.max(1.5, 2.5 * badgeScale);
+    const inset = strokeWidth / 2;
+    ctx.save();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = strokeWidth;
+    roundedRectPath(
+        ctx,
+        badgeX + inset,
+        badgeY + inset,
+        badgeWidth - strokeWidth,
+        badgeHeight - strokeWidth,
+        Math.max(1, badgeRadius - inset),
+    );
+    ctx.stroke();
+    ctx.restore();
+
+    const fontSize = Math.max(11, Math.round(19 * badgeScale));
+    const starRadius = 5.5 * badgeScale;
+    const gap = Math.max(2, Math.round(3.5 * badgeScale));
+    ctx.save();
+    ctx.font = `${fontSize}px Montserrat, sans-serif`;
+    const metrics = ctx.measureText('UP');
+    const textWidth = metrics.width;
+    const totalContentWidth = starRadius * 2 + gap + textWidth;
+    const contentStartX = badgeX + (badgeWidth - totalContentWidth) / 2;
+    const centerY = badgeY + badgeHeight / 2;
+    drawGuideStar(ctx, contentStartX + starRadius, centerY, starRadius, '#fff4a8', false);
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    const textBaselineY = centerY + (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2;
+    ctx.fillText('UP', contentStartX + starRadius * 2 + gap, textBaselineY);
+    ctx.restore();
+}
+
 //画抽卡模拟的卡牌
-async function drawGachaCard(card: Card, numberOfCard = 1, size = 230): Promise<Canvas> {
+export async function drawGachaCard(card: Card, numberOfCard = 1, size = 230, isPickUp = false): Promise<Canvas> {
     const scale = size / 230;
     const cardWidth = Math.round(180 * scale);
     const cardIconWithId = await drawCardIcon({
@@ -153,17 +312,30 @@ async function drawGachaCard(card: Card, numberOfCard = 1, size = 230): Promise<
         trainingStatus: false,
         cardTypeVisible: false,
         cardIdVisible: true,
+        cardIdColor: isPickUp ? '#d6285f' : '#a7a7a7',
     }, cardWidth);
     const canvas = new Canvas(size, size);
     const ctx = canvas.getContext('2d');
     const cardX = Math.round(35 * scale);
     const cardY = Math.round(20 * scale);
+    if (isPickUp) {
+        drawPickUpPlate(ctx, cardX, cardY, cardWidth, size, scale, numberOfCard);
+    }
     if (numberOfCard > 1) {
         for (let layer = Math.min(6, numberOfCard - 1); layer > 0; layer--) {
             const offset = Math.round(layer * 4 * scale);
             ctx.drawImage(cardIconWithId, 0, 0, cardWidth, cardWidth,
                 cardX - offset, cardY - offset, cardWidth, cardWidth);
         }
+    }
+    if (isPickUp) {
+        ctx.save();
+        ctx.shadowColor = 'rgba(255, 59, 114, 0.32)';
+        ctx.shadowBlur = Math.max(4, Math.round(8 * scale));
+        ctx.fillStyle = 'rgba(255, 59, 114, 0.12)';
+        roundedRectPath(ctx, cardX, cardY, cardWidth, cardWidth, Math.max(4, Math.round(10 * scale)));
+        ctx.fill();
+        ctx.restore();
     }
     ctx.drawImage(cardIconWithId, cardX, cardY);
     if (numberOfCard > 1) {
@@ -175,15 +347,17 @@ async function drawGachaCard(card: Card, numberOfCard = 1, size = 230): Promise<
             text,
             textSize,
             maxWidth,
-            color: '#A7A7A7',
+            color: isPickUp ? '#d6285f' : '#A7A7A7',
         });
+    }
+    if (isPickUp) {
+        drawPickUpBadge(ctx, cardX, cardY, cardWidth, scale);
     }
     return canvas;
 }
 
 //从该卡池随机抽取一张卡牌,返回卡牌id,第10发保底
-function getGachaRandomCard(gacha: Gacha, times: number) {
-    const server = getServerByPriority(gacha.publishedAt)
+function getGachaRandomCard(gacha: Gacha, times: number, server = getServerByPriority(gacha.publishedAt)) {
     const gachaDetails = gacha.details[server]
     const gachaRates = gacha.rates[server]
     if (gachaRates == null) return null
