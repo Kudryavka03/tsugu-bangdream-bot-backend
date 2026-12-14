@@ -24,7 +24,7 @@ import { logger } from "@/logger";
 import { drawTips } from "@/components/tips";
 import { getLogicalHeight } from '@/image/surfaceShadow';
 import { getEventListPageRanges, planEventListLayout, type EventListColumn, type EventListPage } from './eventListLayout';
-import { appendEventListRewardStamps, drawEventListHeading } from './eventListVisual';
+import { appendEventListRewardStamps, drawEventListHeading, eventCardGrid, eventColumnMinWidth } from './eventListVisual';
 import { scheduleQueryList, type QueryListCheckpoint } from './queryListPriority';
 import { runWithRenderScope } from '@/image/renderScope';
 const configuredEventConcurrency = Number(process.env.TSUGU_EVENT_LIST_CONCURRENCY)
@@ -39,11 +39,6 @@ const eventTextSize = 26;
 const eventTextMaxWidth = 720;
 const eventBannerHeight = 140;
 const eventBannerGap = 24;
-const eventCardLineHeight = 156;
-const eventCardMaxWidth = 1140;
-const eventColumnMinWidth = 1160;
-// The 1100px card row fits eight 180×210 card icons scaled to ~140px tall, including spacing.
-const cardsPerRow = 8;
 import { parentPort, threadId,isMainThread  } from'worker_threads';
 import { loadImageOnce } from "@/components/card";
 
@@ -169,7 +164,7 @@ async function renderEventList(tempEventList: Event[], displayedServerList: Serv
             return prepareEventListRow(event, displayedServerList, mainServer);
         }), checkpoint);
         if (checkpoint) await checkpoint();
-        const ranges = getEventListPageRanges(rows.map(measureEventListRowHeight), eventListPageLimits);
+        const ranges = getEventListPageRanges(rows.map(row => measureEventListRowHeight(row, mainServer)), eventListPageLimits);
         const releaseAfterEncode = ranges.length > 1;
         for (const [index, range] of ranges.entries()) {
             const pageRows = await mapEventBatches(rows.slice(range.start, range.end), row =>
@@ -299,7 +294,7 @@ async function prepareEventListRow(event: Event, displayedServerList: Server[], 
     return { event, heading, content, cards };
 }
 
-function measureEventListRowHeight(row: EventListRow): number {
+function measureEventListRowHeight(row: EventListRow, mainServer: Server): number {
     const textHeight = measureTextWithImagesHeight({
         content: row.content,
         textSize: eventTextSize,
@@ -307,8 +302,9 @@ function measureEventListRowHeight(row: EventListRow): number {
     });
     const headingHeight = eventTextSize * 4 / 3;
     const bannerAndTextHeight = Math.max(eventBannerHeight, headingHeight + textHeight);
-    const iconRows = Math.max(1, Math.ceil((row.cards.length + 1) / cardsPerRow));
-    return bannerAndTextHeight + iconRows * eventCardLineHeight;
+    const iconCount = row.cards.length + row.event.getRewardStampIds(mainServer).length;
+    const iconRows = Math.max(1, Math.ceil(iconCount / eventCardGrid.cardsPerRow));
+    return bannerAndTextHeight + iconRows * eventCardGrid.lineHeight;
 }
 
 async function drawEventInList(event: Event, displayedServerList: Server[], mainServer: Server, prepared?: EventListRow): Promise<Canvas> {
@@ -317,12 +313,9 @@ async function drawEventInList(event: Event, displayedServerList: Server[], main
         event.getBannerImage([...new Set([mainServer, ...displayedServerList])]),
         event.getRewardStamp(mainServer),
         drawCardListInList({
+            ...eventCardGrid,
             cardList: row.cards,
-            lineHeight: eventCardLineHeight,
             trainingStatus: false,
-            cardIdVisible: true,
-            leftPadding: 3,
-            maxWidth: eventCardMaxWidth,
         }),
     ]);
     const title = drawEventListHeading(row.heading, eventTextSize, eventTextMaxWidth);
@@ -331,11 +324,9 @@ async function drawEventInList(event: Event, displayedServerList: Server[], main
     const textX = bannerW + eventBannerGap;
     const topW = textX + Math.max(title.width, text.width);
     const topH = Math.max(eventBannerHeight, title.height + text.height);
-    const cardsWithStamps = appendEventListRewardStamps(cards, stamps ?? [], eventCardLineHeight, {
+    const cardsWithStamps = appendEventListRewardStamps(cards, stamps ?? [], eventCardGrid.lineHeight, {
+        ...eventCardGrid,
         cardCount: row.cards.length,
-        cardsPerRow,
-        leftPadding: 3,
-        cardIdVisible: true,
     });
 
     const rowCanvas = new Canvas(Math.max(topW, cardsWithStamps.width), topH + cardsWithStamps.height);

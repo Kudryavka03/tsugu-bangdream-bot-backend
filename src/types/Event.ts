@@ -412,20 +412,24 @@ export class Event {
         }
         return (memberList)
     }
-    async getRewardStamp(server:Server): Promise<Image[]> {
+    getRewardStampIds(server: Server): number[] {
         const stampRewardIds = new Set<number>();
-        const allStamps = mainAPI['stamps'] ?? {};
         // 各服奖励可能不同；只有该服数据缺失时才使用日服备份。
         const rewards = (this.pointRewards?.[server] ?? this.pointRewards?.[Server.jp] ?? []).filter(Boolean)
         const rankingRewards = (this.rankingRewards?.[server] ?? this.rankingRewards?.[Server.jp] ?? []).filter(Boolean)
         for (const reward of [...rewards, ...rankingRewards]) {
+            if (reward.rewardId == null) continue;
             if (reward.rewardType === 'stamp' || reward.rewardType === 'voice_stamp') stampRewardIds.add(reward.rewardId);
         }
+        return [...stampRewardIds];
+    }
+    async getRewardStamp(server:Server): Promise<Image[]> {
+        const allStamps = mainAPI['stamps'] ?? {};
         const preferredServer = this.startAt[server] != null && this.startAt[server] <= Date.now() ? server : Server.jp;
         // Future activities prefer already available JP assets, but CN-exclusive
         // rewards still retain their CN asset instead of disappearing.
         const assetServers = [...new Set([preferredServer, server, Server.jp])];
-        const images = await Promise.all([...stampRewardIds].map(async stampId => {
+        const images = await Promise.all(this.getRewardStampIds(server).map(async stampId => {
             const urls = assetServers.flatMap(assetServer => {
                 const name = allStamps[stampId]?.imageName?.[assetServer];
                 return name ? [`${Bestdoriurl}/assets/${Server[assetServer]}/stamp/01_rip/${name}.png`] : [];

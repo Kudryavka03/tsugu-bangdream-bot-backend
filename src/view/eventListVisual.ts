@@ -1,6 +1,19 @@
 import { Canvas, Image } from 'skia-canvas';
+import { getCardIconMetrics } from '@/components/list/cardIconLayout';
 import { drawCrispImage } from '@/image/resample';
 import { drawText } from '@/image/text';
+
+export const eventColumnMinWidth = 1160;
+const lineHeight = 156;
+const { cardWidth, spacing } = getCardIconMetrics(lineHeight, true);
+export const eventCardGrid = {
+    lineHeight,
+    cardIdVisible: true,
+    leftPadding: 0,
+    // drawList subtracts 40px for its default margins. Use the full event column.
+    maxWidth: eventColumnMinWidth + 40,
+    cardsPerRow: Math.floor((eventColumnMinWidth + spacing) / (cardWidth + spacing)),
+};
 
 /** Keep the complete ID, type and localized name on one line at normal size. */
 export function drawEventListHeading(text: string, textSize = 25 * 3 / 4, maxWidth = 500): Canvas {
@@ -49,12 +62,7 @@ export function appendEventListRewardStamps(
         return canvas;
     }
 
-    const spacing = Math.max(1, Math.round(lineHeight / 200 * 13));
-    const cardIdVisible = grid.cardIdVisible ?? true;
-    const textSize = cardIdVisible
-        ? Math.max(1, Math.round((lineHeight / 200 * 180) / 7)) * 7
-        : Math.max(1, Math.round(lineHeight / 200 * 180));
-    const cardWidth = cardIdVisible ? textSize * 6 / 7 : textSize;
+    const { textSize, cardWidth, spacing } = getCardIconMetrics(lineHeight, grid.cardIdVisible ?? true);
     const thumbnailSize = cardWidth;
     const thumbnailTop = Math.round((lineHeight - textSize) / 2);
     const leftPadding = grid.leftPadding ?? 0;
