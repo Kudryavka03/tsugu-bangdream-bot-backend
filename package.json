@@ -21,6 +21,8 @@
   ],
   "license": "MIT",
   "scripts": {
+    "team:prepare": "git -C bangdream-optimize-portTsugu apply --reverse --check --quiet ../team-server/medley-seed.patch || git -C bangdream-optimize-portTsugu apply ../team-server/medley-seed.patch",
+    "preteam:server": "npm run team:prepare",
     "team:server": "cargo run --release --locked --manifest-path team-server/Cargo.toml",
     "team:smoke": "node team-server/smoke.cjs",
     "start": "set \"UV_THREADPOOL_SIZE=8\" && set \"SKIA_CANVAS_THREADS=2\" && ts-node -r tsconfig-paths/register src/boot.ts",
@@ -28,7 +30,7 @@
     "start2": "node dist/boot.js",
     "cpu": "set \"UV_THREADPOOL_SIZE=8\" && node --inspect-brk -r ts-node/register -r tsconfig-paths/register src/app.ts",
     "cpu2": "node --inspect-brk dist/boot.js",
-    "build": "npx tsc && npx tsc-alias && node -e \"require('fs').copyFileSync('src/components/BestdoriPreview.cjs','dist/components/BestdoriPreview.cjs')\"",
+    "build": "npx tsc && npx tsc-alias && node scripts/copyBuildAssets.cjs",
     "test": "tsc --noEmit && node --test --test-concurrency=3 tests/*.test.js"
   },
   "keywords": [

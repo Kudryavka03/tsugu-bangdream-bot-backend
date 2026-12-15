@@ -1,2 +1,3 @@
 kernel.patch -text
+medley-seed.patch -text
 *.service text eol=lf

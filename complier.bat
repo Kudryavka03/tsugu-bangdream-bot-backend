@@ -1,2 +1,2 @@
-npx tsc && npx tsc-alias
+call npm run build
 pause

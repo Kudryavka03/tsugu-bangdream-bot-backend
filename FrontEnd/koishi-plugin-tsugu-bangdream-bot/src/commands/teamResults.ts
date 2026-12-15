@@ -1,4 +1,6 @@
 import type { TeamMode } from '../api/teamBuilder'
+import { normalHitNotice } from './teamTiming'
+
 type Row = Record<string, unknown>
 
 const difficulties = ['EZ', 'NM', 'HD', 'EX', 'SP']
@@ -43,13 +45,13 @@ function cards(value: unknown) {
     return value.map(id => integer(id, 1))
 }
 
-function equipment(value: unknown) {
+function equipment(value: unknown, optional = false) {
     const { band, attribute, magazine } = row(value)
-    requireResult(typeof band === 'string' && /^\d+(,\d+)*$/.test(band))
-    requireResult(typeof attribute === 'string' && (attribute === '~all' ||
-        attribute.split(',').every(key => ['cool', 'pure', 'happy', 'powerful'].includes(key))))
-    requireResult(typeof magazine === 'string' && ['visual', 'technique', 'performance'].includes(magazine))
-    return `${band}/${attribute}/${magazine}`
+    requireResult((optional && band == null) || (typeof band === 'string' && /^\d+(,\d+)*$/.test(band)))
+    requireResult((optional && attribute == null) || (typeof attribute === 'string' && (attribute === '~all' ||
+        attribute.split(',').every(key => ['cool', 'pure', 'happy', 'powerful'].includes(key)))))
+    requireResult((optional && magazine == null) || (typeof magazine === 'string' && ['visual', 'technique', 'performance'].includes(magazine)))
+    return [band, attribute, magazine].map(item => item ?? '未装备').join('/')
 }
 
 function placement(team: Row, recommendation?: unknown) {
@@ -74,16 +76,23 @@ function parameters(teams: number[][], items: unknown) {
 
 function scoreResult(result: Row, songs: Row[], uncertain: boolean) {
     const timed = !!result.hitTiming
+    const fixedCards = timed && result.solver === 'fixedMainDeck'
+    const original = fixedCards && result.mainDeck != null ? cards(row(result.mainDeck).cardIds) : undefined
     const metrics = result.metrics != null ? row(result.metrics).medley : null
+    const selectedTeams = timed && result.solver === 'timingSelectedTeams'
     const approximate = uncertain || result.solver === 'seed' || String(result.solver).startsWith('randomBucket') ||
         (timed && row(result.hitTiming).complete === false) ||
         (metrics != null && row(metrics).solverQuality === 'approximate')
+    const label = timed ? '击打优化 · ' : ''
     const lines = [
-        `活动 ${integer(result.eventId)} · ${timed ? '击打优化 · ' : ''}${approximate ? '方案总分' : '最高总分'} ${integer(result.totalScore)} · 综合力 ${integer(result.totalStat)}`,
+        `活动 ${integer(result.eventId)} · ${label}${selectedTeams || approximate ? '方案总分' : '最高总分'} ${integer(result.totalScore)} · 综合力 ${integer(result.totalStat)}`,
     ]
+    if (!timed) lines.push(normalHitNotice)
     const timing = timed ? row(result.hitTiming) : undefined
+    let cumulative = 0
     const teams = songs.map((song, i) => {
         const order = row(song.teamOrder)
+        if (fixedCards) requireResult(order.recommendedTeamCardIds != null)
         const positions = placement(song, order.recommendedTeamCardIds)
         const slots = cards(order.skillOrderCardIds).map(id => positions.indexOf(id) + 1)
         requireResult(slots.every(Boolean))
@@ -91,8 +100,28 @@ function scoreResult(result: Row, songs: Row[], uncertain: boolean) {
         const paths = integer(order.maxScorePathCount, 1)
         const total = integer(order.totalPathCount, 1)
         requireResult(paths <= total)
-        lines.push(`${songLabel(song)} · ${integer(song.score)} 分 · 队长 ${positions[2]}`,
-            `技能位 ${slots.join('→')} · 最高分${timed ? '顺序权重' : '概率'} ${(100 * paths / total).toFixed(2)}%`)
+        const chance = `${(100 * paths / total).toFixed(2)}%`
+        const changed = original && positions.some((id, slot) => id !== original[slot])
+        const probability = timed ? `${paths}/${total}（${chance}）` : chance
+        const score = integer(song.score)
+        cumulative += score
+        const progress = songs.length === 3 ? ` · 累计 ${cumulative}` : ''
+        lines.push(`${songLabel(song)} · ${score} 分${progress} · 队长 ${positions[2]}`,
+            `技能位 ${slots.join(timed ? '>' : '→')} · 最高分概率 ${probability}`)
+        if (fixedCards) {
+            lines.push('推荐站位（从左到右） ' + positions.join('、'))
+            if (changed && song.originalPlacement != null) {
+                const prior = row(song.originalPlacement)
+                const priorScore = integer(prior.score)
+                const priorPaths = integer(prior.maxScorePathCount, 1)
+                const priorTotal = integer(prior.totalPathCount, 1)
+                requireResult(priorPaths <= priorTotal)
+                // A deterministic tie-break alone is not an improvement.
+                if (score > priorScore || (score === priorScore && paths * priorTotal > priorPaths * total)) {
+                    lines.push('您资料卡中的站位非最优，建议按照上述卡牌顺序摆放。')
+                }
+            }
+        }
         if (Array.isArray(timing?.songs) && timing.songs[i]) {
             const replay = row(row(timing.songs[i]).result)
             const fps = integer(timing.fps, 1)
@@ -102,7 +131,15 @@ function scoreResult(result: Row, songs: Row[], uncertain: boolean) {
         return positions
     })
     if (approximate && !uncertain) lines.push('本次未确认全局最优，可能存在更高分的队伍。')
-    lines.push(parameters(teams, result.items))
+    if (fixedCards) {
+        // Every chart can have a different layout of the same five cards.
+        // Old servers omit the original layout, so never infer a warning.
+        const members = original ?? teams[0]
+        requireResult(teams.every(ids => ids.every(id => members.includes(id))))
+        lines.push('区域道具（乐队/属性/杂志） ' + equipment(result.items, true))
+    } else {
+        lines.push(parameters(teams, result.items))
+    }
     return lines
 }
 

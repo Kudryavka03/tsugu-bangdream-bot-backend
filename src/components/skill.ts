@@ -28,6 +28,16 @@ function getSkillAssets() {
     }
     return skillAssets;
 }
+// Use the same shorthand for the badge and for its timed skill band.
+export function skillScoreLabel(skill: Skill, score = skill.getScoreUpMaxValue()): string {
+    const types = skill.getEffectTypes()
+    if (types.includes('score_continued_note_judge')) return score + 'G'
+    if (types.includes('score_over_life')) return score + (types.includes('score_under_life') ? 'L' : '/')
+    if (types.includes('score_under_great_half') || types.includes('score_perfect')) return score + 'P'
+    if (types.includes('score_rate_up_with_perfect')) return score + '+0.5*P'
+    return String(score)
+}
+
 //卡牌Icon右下角的技能描述图标
 export async function drawCardIconSkill(skill: Skill, scale = 1): Promise<Canvas> {
     const EffectTypes = skill.getEffectTypes();
@@ -38,25 +48,7 @@ export async function drawCardIconSkill(skill: Skill, scale = 1): Promise<Canvas
     const content: Array<Image | string> = [];
     //画数字部分
     if (ScoreUpMaxValue != 0) {
-        var skillValue = ScoreUpMaxValue.toString()
-        if (EffectTypes.includes('score_continued_note_judge')) {
-            skillValue += 'G'
-        }
-        else if (EffectTypes.includes('score_over_life')) {
-            if (EffectTypes.includes('score_under_life')) {
-                skillValue += 'L'
-            }
-            else {
-                skillValue += '/'
-            }
-        }
-        else if (EffectTypes.includes('score_under_great_half') || EffectTypes.includes('score_perfect')) {
-            skillValue += 'P'
-        }
-        else if (EffectTypes.includes('score_rate_up_with_perfect')) {
-            skillValue += '+0.5*P'
-        }
-        content.push(skillValue)
+        content.push(skillScoreLabel(skill, ScoreUpMaxValue))
     }
     //图标部分
     const assets = await getSkillAssets();

@@ -1,13 +1,9 @@
 import type { Session } from 'koishi'
 import type { Config } from './index'
 import type { QQPanel } from './commands/qqActions'
-import { isDirectSession } from './reminder'
+import { isDirectSession, qqLine } from './reminder'
+import { markTeamCommand, sendSequenced, teamAddress, type QQSession } from './teamReply'
 import { paresMessageList } from './utils'
-
-type QQSession = Session & {
-    seq?: number
-    qq?: { d?: { id?: string, group_openid?: string, author?: { member_openid?: string, user_openid?: string } } }
-}
 
 export function qqButtonsEnabled(session: Session, config: Config, scope: 'team' | 'query' = 'query') {
     return session.platform === 'qq' && config.qqButtons !== 'off' &&
@@ -28,7 +24,10 @@ export async function replyWithActions(
     if (!panel?.rows.length || (list.length && !list.some(Buffer.isBuffer))) return plain()
     const manual = () => [panel.rows.flat().map(btn => `「${prefix}${btn.command}」`).join('  ')]
     const textPanel = () => panel.fallback ? [panel.fallback] : [panel.description, '\n', ...manual()]
-    const fallback = () => list.length ? plain() : textPanel()
+    // Keep the calculation mode notice if QQ refuses the detail keyboard.
+    const rejected = () => !list.length || (scope === 'team' && panel.fallback) ? textPanel() : manual()
+    const fallback = () => !list.length ? textPanel() :
+        panel.fallback ? [...plain(), '\n', panel.fallback] : plain()
     if (!qqButtonsEnabled(session, config, scope)) return fallback()
     const msgId = session.messageId || session.qq?.d?.id || session.event?.message?.id
     const direct = isDirectSession(session) || !!session.channelId?.startsWith('private:')
@@ -38,7 +37,6 @@ export async function replyWithActions(
     const method = direct ? internal?.sendPrivateMessage : internal?.sendMessage
     const uid = session.qq?.d?.author?.member_openid || session.userId
     if (!msgId || !target || typeof method !== 'function' || (panel.personal && !direct && !uid)) return fallback()
-
     const permission = panel.personal && !direct ? { type: 0, specify_user_ids: [uid] } : { type: 2 }
     const rows = panel.rows.map((row, r) => ({
         buttons: row.map(({ label, command, prefillOnly }, i) => ({
@@ -53,24 +51,27 @@ export async function replyWithActions(
     }))
 
     if (list.length) {
-        if (typeof session.send !== 'function') return plain()
-        const nextSeq = (session.seq || 0) + 1
-        const sent = await session.send(plain())
-        if (Array.isArray(sent) && !sent.length) return plain()
-        // Match adapter-qq's per-message counter, even on versions that don't expose it.
-        session.seq = Math.max(session.seq || 0, nextSeq)
+        if (typeof session.send !== 'function') return fallback()
+        const sent = await sendSequenced(session, plain())
+        if (Array.isArray(sent) && !sent.length) return fallback()
     }
+    // Raw keyboards bypass before-send. After a team image, use the public
+    // detail context for both the keyboard and its text-only fallback.
+    if (scope === 'team' && panel.replyCommand) markTeamCommand(session, panel.replyCommand)
+    const address = scope === 'team' ? teamAddress(session, config) : undefined
+    const mention = address?.mention ? qqLine([address.mention], '') : ''
     try {
         session.seq = (session.seq || 0) + 1
         const response = await method.call(internal, target, {
             msg_type: 2, msg_id: msgId, msg_seq: session.seq,
-            markdown: { content: `**${panel.title}**\n${panel.description}` },
+            markdown: { content: `${mention}**${panel.title}**\n${panel.description}` },
+            ...(address?.quote && { message_reference: { message_id: address.quote } }),
             keyboard: { content: { rows } },
         })
-        if (response?.code || (Array.isArray(response) && !response.length)) return list.length ? manual() : textPanel()
+        if (response?.code || (Array.isArray(response) && !response.length)) return rejected()
         return []
     } catch {
         // If QQ refuses dynamic keyboards, never repeat the query or the original reply.
-        return list.length ? manual() : textPanel()
+        return rejected()
     }
 }

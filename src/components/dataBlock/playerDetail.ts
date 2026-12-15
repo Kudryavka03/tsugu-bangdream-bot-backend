@@ -1,10 +1,9 @@
 import { Player } from '@/types/Player';
 import { drawImageListCenter } from "@/components/list";
 import { drawDatablock } from '@/components/dataBlock'
-import { drawText, drawTextWithImages, releaseCanvas } from "@/image/text";
+import { drawText, drawTextWithImages } from "@/image/text";
 import { Image, Canvas } from 'skia-canvas';
-import { drawDegree } from '@/components/degree';
-import { Degree } from '@/types/Degree';
+import { drawPlayerDegrees } from '@/components/list/playerDegrees';
 import { Card } from '@/types/Card';
 import { drawTitle } from '@/components/title';
 import { getIcon } from '@/types/Server';
@@ -14,31 +13,12 @@ import { drawCrispImage } from '@/image/resample';
 export async function drawPlayerDetailBlockWithIllust(player: Player): Promise<Canvas> {
     var list: Array<Canvas | Image> = []
 
-    // 获取玩家牌子
-    var userProfileDegreeMap = player.profile.userProfileDegreeMap.entries
-    var drawDegreePromise = []
-    for (var i in userProfileDegreeMap) {
-        var tempDegree = userProfileDegreeMap[i]
-        const drawDegreeAsyncGet = (async()=>{
-            return drawDegree(new Degree(tempDegree.degreeId), player.server)
-        })()
-        drawDegreePromise.push(drawDegreeAsyncGet)
-    }
-    //var drawDegreeResult = await Promise.all(drawDegreePromise)   // 需要改为全部的
-
-    //获取玩家首页卡面插画
-    var getCardTrimImagePromise = []
     const userIllustData = player.profile.userIllust
     const illustCard = new Card(userIllustData.cardId)
-    getCardTrimImagePromise.push(illustCard.getCardTrimImage(userIllustData.trainingStatus))
-
-    const results = await Promise.all([
-        Promise.all(drawDegreePromise),
-        Promise.all(getCardTrimImagePromise),
-    ]);
-    const [drawDegreeResult,getCardTrimImageResult] = results
-
-
+    const [degrees, illust] = await Promise.all([
+        drawPlayerDegrees(player),
+        illustCard.getCardTrimImage(userIllustData.trainingStatus),
+    ])
 
     //玩家名
     var playerText = await drawText({
@@ -56,19 +36,13 @@ export async function drawPlayerDetailBlockWithIllust(player: Player): Promise<C
     })
     list.push(drawImageListCenter([levelText]))
     list.push(new Canvas(1, 25))
-    //degree(牌子)列表
-    var degreeImageList: Array<Canvas | Image> = []
-
-    for(var dGR of drawDegreeResult){
-        degreeImageList.push(dGR)
-        degreeImageList.push(new Canvas(20, 1))
+    if (degrees.length) {
+        const badges = degrees.flatMap((badge, index) => index ? [new Canvas(20, 1), badge] : [badge])
+        list.push(drawImageListCenter(badges), new Canvas(1, 25))
     }
-    degreeImageList.pop()
-    list.push(drawImageListCenter(degreeImageList))
-    list.push(new Canvas(1, 25))
     //玩家描述
     var introductionText = await drawText({
-        text: player.profile.introduction,
+        text: player.profile.introduction ?? '',
         maxWidth: 800,
         textSize: 35
     })
@@ -77,7 +51,7 @@ export async function drawPlayerDetailBlockWithIllust(player: Player): Promise<C
 
     //玩家ID与服务器
     let userId: string
-    if (player.profile.publishUserIdFlg) {
+    if (player.profile.publishUserIdFlg && player.profile.userId != null) {
         userId = player.profile.userId.toString()
     }
     else {
@@ -91,8 +65,6 @@ export async function drawPlayerDetailBlockWithIllust(player: Player): Promise<C
     list.push(drawImageListCenter([idText]))
 
     var dataBlock = drawDatablock({ list, opacity: 1 })
-    //获取玩家首页卡面插画
-    var illust = getCardTrimImageResult[0]
 
     //最终绘图
     var titleImage = drawTitle('查询', '玩家信息')

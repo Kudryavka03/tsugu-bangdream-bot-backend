@@ -1,4 +1,8 @@
-use bangdream_optimize_core::{ScoreRangeChartMeta, ScoreRangeChartMetaFile};
+use crate::main_deck::{FixedTeams, MainDeck, TimingTeams};
+use bangdream_optimize_core::{
+    hit_timing::{replay, ReplayInput},
+    BuildResult, ScoreRangeChartMeta, ScoreRangeChartMetaFile,
+};
 use bangdream_optimize_data::chart_from_bestdori;
 use bangdream_optimize_web_wasm::{
     calculate_payload, pt_evaluate_payload, pt_maximize_payload, score_range_payload,
@@ -23,15 +27,69 @@ pub enum Mode {
 pub struct Calculation {
     #[serde(flatten)]
     pub input: WebCalculationPayload,
+    #[serde(default, rename = "mainDeck")]
+    main_deck: Option<MainDeck>,
+    #[serde(
+        default,
+        rename = "timingTeams",
+        deserialize_with = "read_timing_teams"
+    )]
+    timing_teams: Option<TimingTeams>,
     #[serde(default)]
     request: Value,
 }
 
+// Only omission selects the full-pool solver. A malformed selection must fail
+// instead of silently running a different, much larger search.
+fn read_timing_teams<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<TimingTeams>, D::Error> {
+    TimingTeams::deserialize(de).map(Some)
+}
+
+// Hold the winning team, items, skill permutation and incoming combo fixed.
+// Restore the chart's native tie order as well as its Perfect reference frames.
+// Individually valid references can conflict with a routing/chain constraint.
+// In that case the chart is still useful, but has no legal baseline score.
+fn reference_score(input: &ReplayInput) -> Option<u64> {
+    let mut reference = input.clone();
+    reference.hit_frames = input.chart_reference_frames().ok()?;
+    reference.hit_order.clear();
+    replay(&reference).ok().map(|result| result.total)
+}
+
+pub(crate) fn serialize_build(build: &BuildResult) -> Value {
+    let mut output = json!(build);
+    if let Some(timing) = &build.hit_timing {
+        for (i, song) in timing.songs.iter().enumerate() {
+            output["songs"][i]["baselineScore"] = json!(reference_score(&song.input));
+        }
+    }
+    output
+}
+
 impl Calculation {
     pub fn run(self, mode: Mode) -> Result<Value, Box<dyn std::error::Error>> {
-        let Self { input, request } = self;
+        let Self {
+            input,
+            request,
+            main_deck,
+            timing_teams,
+        } = self;
+        let fixed = match (main_deck, timing_teams) {
+            (Some(_), Some(_)) => return Err("mainDeck 和 timingTeams 不能同时指定".into()),
+            (Some(deck), None) => Some(FixedTeams::Main(deck)),
+            (None, Some(selected)) => Some(FixedTeams::Selected(selected)),
+            (None, None) => None,
+        };
+        if let Some(teams) = fixed {
+            if !matches!(mode, Mode::Maximize) || !input.options.hit_timing {
+                return Err("mainDeck 和 timingTeams 只能用于微操计算".into());
+            }
+            return teams.calculate(input);
+        }
         let result = match mode {
-            Mode::Maximize => json!(calculate_payload(input)?),
+            Mode::Maximize => serialize_build(&calculate_payload(input)?),
             Mode::PtMaximize => json!(pt_maximize_payload(WebPtMaximizePayload {
                 cards: input.cards,
                 characters: input.characters,

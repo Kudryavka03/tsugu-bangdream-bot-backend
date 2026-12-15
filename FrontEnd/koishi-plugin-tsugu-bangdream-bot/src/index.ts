@@ -49,6 +49,7 @@ import { registerEventSettlementCommands } from "./commands/eventSettlement";
 import { registerTeamBuilderCommands, teamBuilderKeywords } from './commands/teamBuilder';
 import { controlScorePanel } from './commands/qqActions';
 import { qqButtonsEnabled, replyWithActions } from './qqCards';
+import { addressTeamReply, teamSendContext, type TeamReplyMode } from './teamReply';
 import { withPanelSender } from './api/replyPanel';
 import { plateListenerConfigSchema, registerPlateListener } from "./plateListener";
 import { cutoffLiveConfigSchema, registerCutoffLive, type CutoffLiveConfig } from "./cutoffLive";
@@ -99,6 +100,7 @@ export interface Config extends TsuguHttpConfig, CutoffLiveConfig {
     bandoriStationDescriptionDedupSeconds: number;
     backendUrl: string;
     teamBuilderEnabled?: boolean;
+    teamReplyMode?: TeamReplyMode;
     qqButtons?: 'all' | 'team' | 'off';
     teamBuilderToken?: string;
     calcBackendUrl?: string;
@@ -133,6 +135,13 @@ export const Config = koishi_1.Schema.intersect([
     }).description('Tsugu BangDream Bot 配置'),
     koishi_1.Schema.object({
         teamBuilderEnabled: koishi_1.Schema.boolean().default(true).description('注册组队计算、组曲选歌、PT 配队和方案查询指令。使用独立旧插件时可关闭。'),
+        teamReplyMode: koishi_1.Schema.union([
+            koishi_1.Schema.const('at').description('艾特发起人'),
+            koishi_1.Schema.const('quote').description('引用原消息'),
+            koishi_1.Schema.const('both').description('艾特发起人并引用原消息'),
+            koishi_1.Schema.const('off').description('不艾特也不引用'),
+            koishi_1.Schema.const('global').description('沿用全局 at 和 reply 设置'),
+        ]).default('at').description('组队菜单与计算结果的回复方式。私聊不艾特。击打计算、击打详情和计算中的提示不艾特也不引用。'),
         qqButtons: koishi_1.Schema.union([
             koishi_1.Schema.const('all').description('玩家绑定、组队、表情冲突、档线建议和翻页'),
             koishi_1.Schema.const('team').description('仅组队和组队方案翻页'),
@@ -1603,9 +1612,13 @@ export function apply(ctx: Context, config: Config) {
   */
     // 为bot添加回复/at功能
     ctx.before('send', (session, options) => {
-        const event = options?.session?.event;
-        if (!event || !session.elements?.length) return;
+        const source = options?.session;
+        if (!source || !session.elements?.length) return;
         if (session.elements.some((el) => el?.type === 'audio' || el?.type === 'file')) return;
+        const command = teamSendContext(source);
+        if (command) return addressTeamReply(source, session, config, command);
+        const event = source.event;
+        if (!event) return;
         if (config.at && event.user?.id && !isDirectSession(options.session) && !isDirectSession(session)) {
             session.elements.unshift((0, koishi_1.h)('at', { id: event.user.id }));
         }

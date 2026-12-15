@@ -73,7 +73,7 @@ export async function drawPlayerRankingInList(
     });
     const degreeImages = user.degrees.map(id => loadAsset(async () => {
         const degree = new Degree(id);
-        if (options && !degree.isExist) return undefined;
+        if (!degree.isExist) return undefined;
         return drawDegree(degree, server, undefined, Math.max(1, Math.round(25 * scale)));
     }));
     const [badge, headShot, degrees] = await Promise.all([badgeImage, headShotImage, Promise.all(degreeImages)]);

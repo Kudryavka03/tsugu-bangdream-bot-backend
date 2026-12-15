@@ -11,7 +11,7 @@ const fixture = name => JSON.parse(readFileSync(join(__dirname,
 
 async function post(mode, payload) {
     const response = await fetch(api(mode), {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(90000),
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(payload.options?.hitTiming ? 600000 : 90000),
         headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
         body: JSON.stringify(payload),
     })
@@ -54,6 +54,16 @@ async function main() {
     const scalar = await post('maximize', medley)
     assert.deepEqual(scalar.songs, triple.songs)
     assert.equal(scalar.totalScore, triple.totalScore)
+    if (process.argv.includes('--timing')) {
+        medley.options = { solverPreference: 'auto', hitTiming: true }
+        const timed = await post('maximize', medley)
+        assert.equal(timed.totalScore, 6117616)
+        assert.equal(timed.hitTiming.complete, true)
+        assert.equal(timed.hitTiming.songs.length, 3)
+        assert.deepEqual(timed.songs.map(s => s.baselineScore), [1781497, 1995069, 2257206])
+        assert.equal(new Set(timed.songs.flatMap(song => song.teamCardIds)).size, 15)
+        console.log({ timing: timed.totalScore, solver: timed.solver })
+    }
     console.log({ health, single: result.totalScore, medley: triple.totalScore,
         solver: triple.solver, reference: scalar.solver, averagePt: pt.team.evaluation.averagePt })
 }

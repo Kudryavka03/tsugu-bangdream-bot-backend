@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { SkillQueueNotice, SongSelection, TeamOrder } from './types'
+import type { MainDeck, SkillQueueNotice, SongSelection, TeamOrder } from './types'
 
 export type SolverPreference = 'auto' | 'strictExact' | 'fastApproximate'
 export const calculationModes = ['maximize', 'pt-maximize', 'pt-evaluate', 'score-range'] as const
@@ -14,9 +14,12 @@ export interface OptimizerResult {
     eventType: string
     totalScore: number
     totalStat: number
-    items: { band: string, attribute: string, magazine: string }
+    mainDeck?: MainDeck
+    items: { band: string | null, attribute: string | null, magazine: string | null }
     songs: Array<SongSelection & {
         score: number
+        baselineScore?: number | null
+        originalPlacement?: { score: number, maxScorePathCount: number, totalPathCount: number }
         stat: number
         teamCardIds: number[]
         captainCardId: number
@@ -24,6 +27,7 @@ export interface OptimizerResult {
     }>
     skillQueueNotices?: SkillQueueNotice[]
     solver?: string
+    placementRevision?: string
     metrics?: { medley?: { solverQuality?: string } }
     scoringRevision?: string
     hitTiming?: { complete: boolean }
@@ -66,7 +70,7 @@ export async function requestCalculation(payload: object, mode: CalculationMode 
     } catch (error) {
         if (error instanceof CalculationError) throw error
         // Axios errors include the Authorization header and player payload. Never log them.
-        if (signal.aborted) throw new CalculationError('组队计算超时，请缩小卡池或关闭击打优化后重试', 504)
+        if (signal.aborted) throw new CalculationError('组队计算超时，请缩小卡池后重试', 504)
         throw new CalculationError('无法连接组队计算服务，请稍后再试', 503)
     }
 }

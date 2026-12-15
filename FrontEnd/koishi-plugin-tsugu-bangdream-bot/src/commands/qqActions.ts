@@ -12,6 +12,8 @@ export interface QQPanel {
     description: string
     rows: QQAction[][]
     personal?: boolean
+    // A follow-up keyboard can belong to a different command than the image.
+    replyCommand?: string
     fallback?: string
 }
 

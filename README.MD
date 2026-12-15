@@ -56,11 +56,15 @@ npm install
 # 此时安装时间可能较长，并且需要可以完善编译 canvas 的环境
 # 编译并启动后端
 # 对于Windows环境，请使用NodeJS 16 + Python 3.10 执行npm install后再升级到NodeJS 18+ + Python 3.13
-npx tsc && npx tsc-alias
+npm run build
 ```
 根目录下建议先执行complier.bat再执行run_windows_complied.bat
 
 组队功能使用[独立 Rust 计算服务](team-server/README.md)。在另一个终端执行 `npm run team:server`，或把 `TEAM_SERVER_URL` 指向已部署的计算服务。Tsugu 保管玩家配置、保存方案并绘图，计算端仅接收本次所需的游戏数据。无需复制 DLL。未启用组队计算时可以单独运行 Tsugu。
+
+发送 `开始计算` 按已选活动、卡池和歌曲计算队伍。普通结果的 `击打详情` 显示正常击打的分数、最佳站位和原谱。单曲选择「击打优化」或在组队时加 `--timing`，才会优化按键时机。用 `击打详情 计算ID 2` 查看组曲第二首的谱面及累计连击、分数。计算 ID 有效期为 24 小时，任何持有 ID 的用户均可查看，无需指定区服或绑定账号。详见[开始计算与击打详情](team-server/README.md#开始计算与击打详情)。
+
+发送 `击打计算` 用最新主队查看当前活动歌榜曲的整首谱面。多首时先选歌，也可用 `击打计算 Amore ex` 指定曲名和难度。详细用法见[击打计算](FrontEnd/koishi-plugin-tsugu-bangdream-bot/docs/api.md#击打计算)。`npm run build` 会将子模块中的谱面判定与回放校验逻辑打包进 dist。
 
 > 对于预测线2，请安装Python 3.13+版本，然后进入MYCX_1000目录运行predictMain.bat脚本
 ## 📖 文章

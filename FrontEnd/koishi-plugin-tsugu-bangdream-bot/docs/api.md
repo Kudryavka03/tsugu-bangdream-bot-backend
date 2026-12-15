@@ -765,6 +765,53 @@ main().catch(error => {
 
 如需结构化 JSON，可使用 `POST /calcResult/maximize`、`/calcResult/pt-maximize`、`/calcResult/pt-evaluate` 或 `/calcResult/score-range`。它们只要求 `playerId`、`mainServer` 及对应模式参数，不绘图、不上传方案。可传 `songs` 指定临时曲目。参数和示例见[计算服务说明](../../../team-server/README.md)。
 
+#### 计算菜单、组队结果和击打详情
+
+以下三个接口使用 POST，可选 `eventId`，成功返回 `{ "status": "ok", "data": ... }`。按计算 ID 查看详情无需指定账号或区服。其他请求必填 `playerId`、`mainServer`，启用 `RemoteDBSwitch` 时，Koishi 会一并发送 `binding: { platform, userId }`。使用本地用户数据库时由插件验证绑定。
+
+| 路径 | 请求与响应 |
+|:--|:--|
+| `/calcResult/context` | 按指定活动、已选活动、当前活动的顺序查找，返回 `eventId` 和 `eventType`（`challenge`、`versus` 或 `medley`）。只读，不更新选曲。 |
+| `/calcResult/team` | 使用已配置的卡池、道具和歌曲。支持 `hitTiming`、`solverPreference`、`fps`（60 或 120）、`useEasyBG`、`compress`。临时选曲可传 `songs` 数组，每项包含 `songId` 和 `difficulty`。单曲传一首，组曲传三首。结果图放在 `items` 中，`text: true` 时改为返回 `result`。插件仅允许权限等级 5 的非文字、非临时选曲请求附加 `save: true` 与 `description`。 |
+| `/calcResult/detail` | 按 `calculationId` 查看本次谱面，可选 `slot`（1–3）、`text`、`useEasyBG`、`compress`。省略 ID 时取同服同账号最近一次结果，可用 `eventId` 限定活动。组曲未传曲位时返回 `choices`，每项包含 `songId`、`name`、`difficulty`、`slot`。再次请求时请带回实际 `calculationId` 和所选曲位。选定曲位后返回 `slot` 和 `items`。 |
+
+`/team` 和 `/detail` 都返回 `calculationId`（T 加 12 位十六进制字符）、`eventId`、`songCount`、`fps` 和布尔值 `hitTiming`。记录有效期为 24 小时，持有 ID 即可公开查看详情。插件请求时保留组队接口鉴权，不传 `playerId`、`mainServer` 或 `binding`。显式指定的 ID 不存在或已过期时返回错误。详情始终沿用原计算模式。`hitTiming: false` 时展示正常击打的得分、最佳站位和谱面，不计算按键偏移。只有 `hitTiming: true` 的详情才会使用击打优化回放。
+
+组曲的三队卡牌不能重复，共用道具，后续曲目继承前面曲目的连击数，总分为三曲得分之和。相同的谱面也按 `slot` 区分。`solverPreference` 的 `auto`、`fastApproximate`、`strictExact` 只用于组队。开启 `hitTiming` 后，后端对该次组队结果优化击打时机。`solver: "timingSelectedTeams"` 表示沿用选定的阵容，不同组队模式使用相同的击打优化算法。组队是否采用近似搜索见 `metrics.medley.solverQuality`。
+
+#### 击打计算
+
+`POST /calcResult/micro` 沿用组队接口的鉴权和服务器配置。必填 `playerId`、`mainServer`，使用 `useEasyBG`、`compress` 控制图片样式与压缩。调用前须确认玩家已绑定到当前账号。计算前自动刷新状态，获取最新站位、属性和装备。刷新失败时返回错误，不使用旧快照。无需导入卡池，本次临时选曲不会更新组队档案或上传方案。
+
+启用 `RemoteDBSwitch` 时，Koishi 同样会把查询远端用户绑定所用的 `binding: { platform, userId }` 发送给击打计算接口。启用 `LOCAL_DB` 的计算后端会复核对应账号和服务器的绑定。使用 Koishi 本地数据库时由插件验证绑定，不传 `binding`。
+
+击打优化固定五张卡和道具，逐曲搜索站位与队长。先最大化分数，再最大化达到该分数的概率。同分同概率时按统一规则选定展示顺序。「最高分概率」先显示路径数，再用括号标出百分比。仅当实时主队的推荐站位提高分数或在同分时提高概率，才另行提示调整建议。
+
+在 `/calcResult/maximize` 的 `data` 中，`solver` 为 `fixedMainDeck` 时，`mainDeck.cardIds` 记录原站位。`songs[i].teamOrder.recommendedTeamCardIds` 按从左到右给出该曲推荐站位，第三张为 `songs[i].captainCardId`。按推荐站位解读 `teamOrder.skillOrderCardIds`，第六次固定由队长发动。最高分概率取 `teamOrder.maxScorePathCount / teamOrder.totalPathCount`，例如 `66/1024（6.45%）`。旧版响应缺少原站位时仅展示计算结果，不推断是否需要调整。
+
+| 字段 | 作用 |
+|:--|:--|
+| `eventId` | 可选活动编号。默认本服当前歌榜活动，本期无歌榜时匹配最近已开始的歌榜活动。 |
+| `songId`、`songName` | 可选歌曲 ID 或曲名，至多传一个，省略则使用歌榜曲。 |
+| `difficulty` | 可选整数 0–4，依次为 EZ、NM、HD、EX、SP。省略时按无 Fever 效率选难度，资料不全优先 EX，其次取最高可用难度。 |
+| `slot` | 可选组曲曲位 1–3。按活动顺序累计前序连击，展示对应曲位的击打优化谱面。新曲默认仅本次替换第一首。 |
+| `fps`、`text` | 内核按 120 帧/秒计算。`fps` 仅控制显示单位，120（默认）或 60，分别对应 `-120` 和 `-60`。传入 `text: true` 获取文字回复。 |
+
+例如在国服用指定活动和歌曲计算 EX 谱面。
+
+```json
+{
+  "mainServer": 3,
+  "playerId": 123456,
+  "useEasyBG": true,
+  "eventId": 332,
+  "songName": "Amore",
+  "difficulty": 3
+}
+```
+
+成功返回 `{ "status": "ok", "data": ... }`。计算完成时 `data.items` 是原版 JSON 图文列表。需要选曲时返回 `data.eventId` 和 `data.choices`，每个候选包含 `songId`、`name`、`difficulty`，组曲另带 `slot`。确认后沿用玩家、服务器和显示参数，带上实际活动编号和所选项的 `songId`、`difficulty` 及可选的 `slot` 重发请求，省略原查询的 `songName`。
+
 ## 活动文章 API
 
 两个端口均在 `ARTICLE=true` 时提供以下 POST 接口。按[响应结构](#响应结构)返回文章组件的图片或文字。绘图抛出异常时，文章接口可能直接返回含错误文本的 JSON 列表。

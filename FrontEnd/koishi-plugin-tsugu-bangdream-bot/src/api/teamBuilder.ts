@@ -5,7 +5,7 @@ import { requestWithTiming } from './requestWithTiming'
 
 export type TeamMode = 'maximize' | 'pt-maximize' | 'pt-evaluate' | 'score-range'
 type TeamPath = '/teamBuildDetail' | `/teamBuildDetail/${'importPlayerData' | 'updateSong' | 'resetSong' | 'levelUp' | 'levelReset' | 'addCard' | 'delCard'}`
-    | '/searchComposition' | '/calcResult'
+    | '/searchComposition' | '/calcResult' | `/calcResult/${'micro' | 'context' | 'team' | 'detail'}`
 
 export class TeamError extends Error {}
 
@@ -24,9 +24,11 @@ async function post(config: Config, path: TeamPath | `/calcResult/${TeamMode}`, 
         }))
         if (status === 200) return result
         if (status === 401 || status === 403) throw new TeamError('组队接口鉴权失败，请检查插件的 teamBuilderToken 配置。')
-        if (status === 404) throw new TeamError('后端没有此组队接口，请检查 Tsugu 后端版本和地址。')
+        if (status === 404 && !(calculation && result?.status === 'error' && typeof result.message === 'string')) {
+            throw new TeamError('后端没有此组队接口，请检查 Tsugu 后端版本和地址。')
+        }
         if (status === 429) throw new TeamError('组队计算服务正忙，请稍后再试。')
-        if (status === 504) throw new TeamError('组队计算超时，请缩小卡池或关闭击打优化。')
+        if (status === 504) throw new TeamError('组队计算超时，请缩小卡池后重试。')
         if (typeof result?.message === 'string') throw new TeamError(result.message)
         throw new TeamError(status === 400 ? '组队参数有误，请查看「组队帮助」。' : `组队后端请求失败（HTTP ${status}）。`)
     } catch (error) {
@@ -42,11 +44,117 @@ export async function teamReply(config: Config, path: TeamPath, payload: object)
     const reply = await post(config, path, {
         useEasyBG: config.useEasyBG, compress: config.compress, ...payload,
     })
+    return decodeItems(reply)
+}
+
+function decodeItems(reply: unknown) {
     if (!Array.isArray(reply) || !reply.length || !reply.every(item =>
         (item?.type === 'string' || item?.type === 'base64') && typeof item.string === 'string')) {
         throw new TeamError('组队后端返回的图文格式不正确，请检查 Tsugu 后端版本。')
     }
     return base64ToList(reply)
+}
+
+export interface MicroChoice {
+    songId: number
+    name: string
+    difficulty: number
+    slot?: number
+}
+
+export interface TeamContext {
+    eventId: number
+    eventType: 'challenge' | 'versus' | 'medley'
+}
+
+export async function teamContext(config: Config, payload: object): Promise<TeamContext> {
+    const reply = await post(config, '/calcResult/context', payload)
+    const data = reply?.data
+    if (reply?.status !== 'ok' || !Number.isSafeInteger(data?.eventId) || data.eventId < 1 ||
+        !['challenge', 'versus', 'medley'].includes(data.eventType)) {
+        throw new TeamError('无法确认组队活动类型，请检查后端版本。')
+    }
+    return { eventId: data.eventId, eventType: data.eventType }
+}
+
+// Only validated IDs and numbers are ever interpolated into QQ commands.
+export function isCalculationId(value: unknown): value is string {
+    return typeof value === 'string' && /^T[0-9a-f]{12}$/i.test(value)
+}
+
+export interface TeamRun {
+    calculationId: string
+    eventId: number
+    songCount: 1 | 3
+    hitTiming?: boolean
+}
+
+function runMetadata(reply: any, requestedTiming?: boolean): TeamRun {
+    const data = reply?.data
+    if (reply?.status !== 'ok' || !Number.isSafeInteger(data?.eventId) || data.eventId < 1 ||
+        !isCalculationId(data.calculationId) || ![1, 3].includes(data.songCount) ||
+        (data.hitTiming !== undefined && typeof data.hitTiming !== 'boolean')) {
+        throw new TeamError('组队计算记录不完整，请检查后端版本。')
+    }
+    // Older backends omit the flag. Only the original request knows the
+    // mode in that case. Never guess when looking up a shared result.
+    const hitTiming = data.hitTiming ?? requestedTiming
+    return { calculationId: data.calculationId, eventId: data.eventId, songCount: data.songCount, hitTiming }
+}
+
+export async function teamCalculation(config: Config, payload: { text: boolean, hitTiming?: boolean, [key: string]: unknown }) {
+    const reply = await post(config, '/calcResult/team', {
+        useEasyBG: config.useEasyBG, compress: config.compress, ...payload,
+    })
+    const run = runMetadata(reply, payload.hitTiming ?? false)
+    if (payload.text) {
+        const result = reply.data.result
+        if (result?.eventId !== run.eventId || result?.songs?.length !== run.songCount ||
+            !!result.hitTiming !== run.hitTiming) {
+            throw new TeamError('组队计算结果与记录不一致，请检查后端版本。')
+        }
+        return { ...run, result: result as unknown }
+    }
+    return { ...run, list: decodeItems(reply.data.items) }
+}
+
+export async function teamDetail(config: Config, payload: { calculationId?: string, slot?: number, eventId?: number, [key: string]: unknown }) {
+    const reply = await post(config, '/calcResult/detail', {
+        useEasyBG: config.useEasyBG, compress: config.compress, ...payload,
+    })
+    const run = runMetadata(reply)
+    const { choices, items, slot } = reply.data
+    if ((payload.calculationId && payload.calculationId !== run.calculationId) ||
+        (payload.eventId && payload.eventId !== run.eventId) || (payload.slot && payload.slot !== slot)) {
+        throw new TeamError('击打详情与所选计算记录不一致，请重新选择。')
+    }
+    if (choices === undefined) return { ...run, list: decodeItems(items) }
+    if (run.songCount !== 3 || !validChoices(choices) || choices.length !== 3 ||
+        new Set(choices.map(c => c.slot)).size !== 3 || choices.some(c => !c.slot)) {
+        throw new TeamError('组曲选曲信息不完整，请检查后端版本。')
+    }
+    return { ...run, choices: choices.sort((a, b) => a.slot - b.slot) }
+}
+
+function validChoices(value: unknown): value is MicroChoice[] {
+    return Array.isArray(value) && value.length > 0 && value.every(choice =>
+        Number.isSafeInteger(choice?.songId) && choice.songId > 0 && typeof choice.name === 'string' &&
+        Number.isInteger(choice.difficulty) && choice.difficulty >= 0 && choice.difficulty <= 4 &&
+        (choice.slot === undefined || [1, 2, 3].includes(choice.slot)))
+}
+
+export async function microCalculation(config: Config, payload: object) {
+    const reply = await post(config, '/calcResult/micro', {
+        useEasyBG: config.useEasyBG, compress: config.compress, ...payload,
+    })
+    const data = reply?.data
+    if (reply?.status !== 'ok' || !data) throw new TeamError('击打计算结果不完整，请检查后端版本。')
+    if (data.choices === undefined) return { list: decodeItems(data.items) }
+    // Keep display names out of commands. Buttons only use numeric IDs and validated flags.
+    if (!Number.isSafeInteger(data.eventId) || data.eventId < 1 || !validChoices(data.choices)) {
+        throw new TeamError('微操选曲信息不完整，请检查后端版本。')
+    }
+    return { eventId: data.eventId as number, choices: data.choices }
 }
 
 export async function teamData(config: Config, mode: TeamMode, payload: object): Promise<unknown> {

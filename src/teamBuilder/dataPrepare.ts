@@ -47,14 +47,16 @@ async function chartData({ songId, difficulty }: SongSelection) {
 export async function preparePayload(
     player: playerDetail, server: Server, options: CalculationOptions = {},
     mode: CalculationMode = 'maximize', selectedSongs?: SongSelection[],
+    event = new Event(player.currentEvent),
 ) {
     const eventId = player.currentEvent
-    const event = new Event(eventId)
+    if (event.eventId !== eventId) throw new CalculationError('活动与选曲不匹配，请重新选曲。')
     if (!event.isExist) throw new CalculationError('活动不存在')
     const supported = eventTypeList.includes(event.eventType) ||
         (mode !== 'maximize' && ['mission_live', 'festival', 'live_try'].includes(event.eventType))
     if (!supported) throw new CalculationError(`活动 ${eventId} 不支持该计算模式`)
-    const message = checkCard(player, event.eventType, mode === 'score-range')
+    const mainDeck = mode === 'maximize' && options.hitTiming ? player.mainDeck : undefined
+    const message = checkCard(player, event.eventType, mode === 'score-range' || !!mainDeck)
     if (message) throw new CalculationError(message)
 
     const selections = (selectedSongs ?? player.eventSongs[eventId])?.map(({ songId, difficulty }) =>
@@ -107,6 +109,7 @@ export async function preparePayload(
     return {
         server: Server[server],
         eventId,
+        ...(mainDeck && { mainDeck }),
         options: { solverPreference: options.solverPreference ?? 'auto', hitTiming: options.hitTiming ?? false },
         player: {
             playerId: 0, currentEvent: eventId, eventSongs: { [eventId]: selections },
@@ -145,10 +148,17 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
     verify(result?.eventId === eventId && result.eventType === payload.event.eventType &&
         Array.isArray(result.songs) && result.songs.length === selections.length)
     const items = result.items
-    verify(typeof items?.band === 'string' && /^\d+(,\d+)*$/.test(items.band) &&
-        typeof items.attribute === 'string' && (items.attribute === '~all' ||
-            items.attribute.split(',').every(a => ['cool', 'happy', 'powerful', 'pure'].includes(a))) &&
-        ['performance', 'technique', 'visual'].includes(items.magazine))
+    const deck = payload.mainDeck
+    if (deck) {
+        verify(result.solver === 'fixedMainDeck' && result.mainDeck?.slot === deck.slot &&
+            deck.cardIds.length === 5 && result.mainDeck.cardIds?.length === 5 &&
+            deck.cardIds.every((id, i) => id === result.mainDeck.cardIds[i]))
+    }
+    verify(items && ((deck && items.band === null) ||
+        (typeof items.band === 'string' && /^\d+(,\d+)*$/.test(items.band))))
+    verify((deck && items.attribute === null) || (typeof items.attribute === 'string' &&
+        (items.attribute === '~all' || items.attribute.split(',').every(a => ['cool', 'happy', 'powerful', 'pure'].includes(a)))))
+    verify((deck && items.magazine === null) || ['performance', 'technique', 'visual'].includes(items.magazine))
 
     const used = new Set<number>()
     const team = result.songs.map((song, index) => {
@@ -156,7 +166,8 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
             Number.isSafeInteger(song.score) && song.score >= 0 && Number.isSafeInteger(song.stat) && song.stat >= 0)
         const ids = song.teamCardIds
         verify(Array.isArray(ids) && ids.length === 5 && new Set(ids).size === 5 && ids.includes(song.captainCardId))
-        verify(ids.every(id => Number.isSafeInteger(id) && player.cardList[id] && !used.has(id)))
+        verify(ids.every(id => Number.isSafeInteger(id) && player.cardList[id] &&
+            (deck ? deck.cardIds.includes(id) : !used.has(id))))
         verify(new Set(ids.map(id => payload.cards[id].characterId)).size === 5)
         ids.forEach(id => used.add(id))
         const order = song.teamOrder
@@ -167,6 +178,22 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
             verify(order.recommendedTeamCardIds[2] === song.captainCardId &&
                 Number.isSafeInteger(order.totalPathCount) && Number.isSafeInteger(order.maxScorePathCount) &&
                 order.maxScorePathCount > 0 && order.maxScorePathCount <= order.totalPathCount)
+        }
+        if (deck || result.solver === 'timingSelectedTeams') {
+            // Both entry points use the same deterministic tie break. A
+            // different card order may be equally good, never worse.
+            const original = song.originalPlacement
+            verify(order && original && Number.isSafeInteger(original.score) && original.score >= 0 &&
+                original.totalPathCount === order.totalPathCount &&
+                Number.isSafeInteger(original.maxScorePathCount) && original.maxScorePathCount > 0 &&
+                original.maxScorePathCount <= original.totalPathCount)
+            const unchanged = deck?.cardIds.every((id, i) => order.recommendedTeamCardIds[i] === id)
+            // If the original lineup's ceiling is lower, it has zero paths
+            // to the new high score, regardless of its own path count.
+            verify(unchanged
+                ? song.score === original.score && order.maxScorePathCount === original.maxScorePathCount
+                : song.score > original.score ||
+                    (song.score === original.score && order.maxScorePathCount >= original.maxScorePathCount))
         }
         return (order?.skillOrderCardIds ?? ids).map(id => ({ card: new Card(id), ...player.cardList[id] }))
     })

@@ -20,6 +20,12 @@ export interface SongSelection {
     difficulty: number
 }
 
+export interface MainDeck {
+    cardIds: number[]
+    slot: number
+    memberStats?: Record<number, [number, number, number]>
+}
+
 export interface cardInfo extends PlayerCard {
     card: Card
 }
@@ -46,7 +52,7 @@ export interface buildResult {
     stat: number[]
     team: cardInfo[][]
     capital: cardInfo[]
-    item: Record<AreaItemType, string>
+    item: Record<AreaItemType, string | null>
     orders?: Array<TeamOrder | null>
     skillQueueNotices?: SkillQueueNotice[]
     approximate?: boolean
@@ -66,6 +72,8 @@ export function kernelAreaItemId(id: number): number {
 }
 
 export class playerDetail {
+    // Transient. Never restored from the optimizer's editable card pool.
+    mainDeck?: MainDeck
     // Legacy clients could store a numeric player ID as a MongoDB string.
     _id?: number | string
     eventSongs: Record<number, SongSelection[]> = {}

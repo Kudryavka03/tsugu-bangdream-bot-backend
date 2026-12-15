@@ -139,3 +139,175 @@ test('network boundary keeps bot replies and handles busy, bad credentials, time
     const out = await dataPrepare(example(), 3, { solverPreference: 'strictExact' })
     assert.equal(out.totalScore, 3000)
 })
+
+test('timing refreshes the player-status deck and actual stats, never exposes the profile or falls back to stale data', async t => {
+    const lookup = require('@/api/getApi')
+    const original = lookup.callAPIAndCacheResponse
+    const { loadMainDeck } = require('@/teamBuilder/mainDeck')
+    const requests = []
+    const entries = [1, 2, 3, 4, 5].map(id => ({
+        situationId: id, level: 60, skillLevel: id, limitBreakRank: 2, trainingStatus: 'done', illust: 'normal',
+        userAppendParameter: { performance: 201, technique: 202, visual: 203,
+            characterPotentialPerformance: 5, characterBonusPerformance: 4 },
+    }))
+    const profile = {
+        userId: '753159', userName: 'PRIVATE_NAME', userProfileSituation: {}, publishTotalDeckPowerFlg: true,
+        mainDeckUserSituations: { entries },
+        mainUserDeck: { deckName: 'PRIVATE_TEAM', leader: 4, member1: 2, member2: 3, member3: 5, member4: 1 },
+        enabledUserAreaItems: { entries: [{ areaItemCategory: 61, level: 2 }, { areaItemCategory: 62, level: 0 }] },
+    }
+    const before = entries.map(e => api.cards[e.situationId].stat[60])
+    entries.forEach(({ situationId: id }) => {
+        api.cards[id].stat[60] = { performance: 10000 + id, technique: 11000, visual: 12000 }
+    })
+    let response = { result: true, data: { profile } }
+    lookup.callAPIAndCacheResponse = async (...args) => {
+        if (!args[0].includes('/player/')) return original(...args)
+        requests.push(args)
+        if (response instanceof Error) throw response
+        return structuredClone(response)
+    }
+    t.after(() => {
+        lookup.callAPIAndCacheResponse = original
+        entries.forEach(({ situationId: id }, i) => { api.cards[id].stat[60] = before[i] })
+    })
+    const player = await loadMainDeck(3, 753159)
+    player.currentEvent = 287
+    const p = await preparePayload(player, 3, { hitTiming: true }, 'maximize',
+        [10, 10, 11].map(songId => ({ songId, difficulty: 3 })))
+    assert.deepEqual(p.mainDeck.cardIds, [5, 2, 4, 3, 1])
+    assert.deepEqual(p.mainDeck.memberStats[4], [10214, 11202, 12203])
+    assert.deepEqual(Object.keys(p.player.cardList), ['1', '2', '3', '4', '5'])
+    assert.equal(p.player.cardList[4].skillLevel, 4)
+    assert.deepEqual(p.player.areaItem, { 59: { level: 2 } })
+    assert.equal(p.player.playerId, 0)
+    assert.doesNotMatch(JSON.stringify([p, player]), /753159|PRIVATE_NAME|PRIVATE_TEAM/)
+    const fixed = result()
+    Object.assign(fixed, { solver: 'fixedMainDeck', mainDeck: { slot: 1, cardIds: p.mainDeck.cardIds }, hitTiming: { complete: true },
+        items: { band: null, attribute: null, magazine: null } })
+    fixed.songs = fixed.songs.map(s => ({ ...s, captainCardId: 4, teamCardIds: p.mainDeck.cardIds,
+        originalPlacement: { score: s.score, maxScorePathCount: 5, totalPathCount: 1024 },
+        teamOrder: { ...s.teamOrder, recommendedTeamCardIds: p.mainDeck.cardIds, skillOrderCardIds: [1, 5, 4, 3, 2] } }))
+    assert.deepEqual(adaptResult(p, fixed).capital.map(c => c.card.cardId), [4, 4, 4])
+    fixed.songs[0].teamOrder.recommendedTeamCardIds = [2, 5, 4, 3, 1]
+    // Equivalent layouts use the same canonical representative across inputs.
+    assert.doesNotThrow(() => adaptResult(p, fixed))
+    fixed.songs[0].teamOrder.maxScorePathCount = 12
+    fixed.songs[1].teamOrder.recommendedTeamCardIds = [5, 2, 3, 4, 1]
+    fixed.songs[1].captainCardId = 3
+    fixed.songs[1].originalPlacement = { score: 999, maxScorePathCount: 20, totalPathCount: 1024 }
+    const recommended = adaptResult(p, fixed)
+    assert.deepEqual(recommended.capital.map(c => c.card.cardId), [4, 3, 4])
+    assert.deepEqual(recommended.orders[0].recommendedTeamCardIds, [2, 5, 4, 3, 1])
+    assert.deepEqual(recommended.team[0].map(m => m.card.cardId), [1, 5, 4, 3, 2])
+    assert.deepEqual(p.mainDeck.cardIds, [5, 2, 4, 3, 1])
+    for (const breakOrder of [
+        s => { s.teamOrder.maxScorePathCount = 4 },
+        s => { s.originalPlacement.score++ },
+        s => { delete s.originalPlacement },
+        s => { s.teamOrder.recommendedTeamCardIds[1] = 6 },
+        s => { s.captainCardId = 3 },
+    ]) {
+        const invalid = structuredClone(fixed)
+        breakOrder(invalid.songs[0])
+        assert.throws(() => adaptResult(p, invalid), /方案与本次配置不符/)
+    }
+
+    profile.mainUserDeck = undefined
+    entries[3].userAppendParameter.performance += 17
+    const changed = await loadMainDeck(3, 753159)
+    assert.deepEqual(changed.mainDeck.cardIds, [4, 2, 1, 3, 5])
+    assert.equal(changed.mainDeck.memberStats[4][0], 10231)
+    assert.equal(requests.length, 2)
+    assert(requests.every(([url, age, , forceCache]) => url.includes('/player/cn/') && age === 0 && !forceCache))
+    profile.publishTotalDeckPowerFlg = false
+    await assert.rejects(loadMainDeck(3, 753159), /公开综合力/)
+    profile.publishTotalDeckPowerFlg = true
+    for (const invalid of [{ result: true, data: { profile, cache: true } },
+        { result: true, data: { profile: { ...profile, userId: '333999' } } }, new Error('PRIVATE_NAME 753159')]) {
+        response = invalid
+        await assert.rejects(loadMainDeck(3, 753159), error =>
+            /最新状态/.test(error.message) && !/PRIVATE|753159|333999/.test(error.message))
+    }
+})
+
+test('each team mode runs once with timing off and saves only the selected cards for detail', async t => {
+    const { calculateTeamRun, selectedPayload } = require('@/teamBuilder/teamRun')
+    const client = require('@/teamBuilder/client')
+    const original = client.requestCalculation
+    t.after(() => { client.requestCalculation = original })
+    for (const solverPreference of ['auto', 'fastApproximate', 'strictExact']) {
+        const calls = []
+        client.requestCalculation = async p => { calls.push(p); return result() }
+        const payload = await preparePayload(example(), 3, { solverPreference })
+        const run = await calculateTeamRun(payload)
+        assert.equal(calls.length, 1)
+        assert.deepEqual(calls[0].options, { solverPreference, hitTiming: false })
+        assert.equal(run.plan, undefined)
+        const chosen = selectedPayload(payload, run.result)
+        assert.equal(Object.keys(payload.player.cardList).length, 70)
+        assert.equal(Object.keys(chosen.cards).length, 15)
+        assert.equal(Object.keys(chosen.player.cardList).length, 15)
+        assert.deepEqual(chosen.charts.map(c => c.songId), [10, 10, 11])
+    }
+})
+
+test('timing can improve positions but cannot move cards between songs or substitute gear', async t => {
+    const { timeSelectedTeams, selectedPayload, matchesSelection } = require('@/teamBuilder/teamRun')
+    const client = require('@/teamBuilder/client')
+    const original = client.requestCalculation
+    t.after(() => { client.requestCalculation = original })
+    const selection = result()
+    const payload = selectedPayload(await preparePayload(example(), 3), selection)
+    const replay = { ...result(), solver: 'timingSelectedTeams', placementRevision: 'canonical-v1' }
+    assert.equal(matchesSelection(selection, replay), true)
+    replay.songs[0].teamOrder.recommendedTeamCardIds = [2, 1, 3, 4, 5]
+    assert.equal(matchesSelection(selection, replay), true)
+    for (const mismatch of ['band', 'teams', 'solver', 'version', 'captain']) {
+        const calls = []
+        client.requestCalculation = async p => {
+            calls.push(p)
+            const output = structuredClone(replay)
+            if (mismatch === 'band') output.items.band = '1000'
+            if (mismatch === 'teams') [output.songs[0], output.songs[1]] = [output.songs[1], output.songs[0]]
+            if (mismatch === 'solver') output.solver = 'timingExact'
+            if (mismatch === 'version') delete output.placementRevision
+            if (mismatch === 'captain') output.songs[0].captainCardId = 2
+            return output
+        }
+        await assert.rejects(timeSelectedTeams(payload, selection), /击打优化的队伍、道具或站位算法/)
+        assert.equal(calls.length, 1)
+        assert.deepEqual(calls[0].timingTeams, {
+            teams: selection.songs.map(s => s.teamOrder.recommendedTeamCardIds),
+            items: selection.items,
+        })
+        assert.equal(calls[0].mainDeck, undefined)
+        assert.equal(calls[0].options.hitTiming, true)
+        assert.equal(calls[0].charts.length, 3)
+    }
+})
+
+test('all --timing modes use the exact same replay step regardless of pool size', async t => {
+    const { calculateTeamRun, selectedPayload } = require('@/teamBuilder/teamRun')
+    const client = require('@/teamBuilder/client')
+    const original = client.requestCalculation
+    t.after(() => { client.requestCalculation = original })
+    let previous
+    for (const solverPreference of ['auto', 'fastApproximate', 'strictExact']) {
+        const calls = []
+        client.requestCalculation = async p => {
+            calls.push(p)
+            if (p.options.hitTiming) throw new Error('reached replay')
+            return result()
+        }
+        const payload = await preparePayload(example(), 3, { hitTiming: true, solverPreference })
+        const input = solverPreference === 'fastApproximate' ? selectedPayload(payload, result()) : payload
+        await assert.rejects(calculateTeamRun(input), /reached replay/)
+        assert.equal(calls.length, 2)
+        assert.deepEqual(calls[0].options, { hitTiming: false, solverPreference })
+        assert.equal(calls[1].options.hitTiming, true)
+        assert.ok(calls[1].timingTeams)
+        if (previous) assert.deepEqual(calls[1], previous)
+        previous = calls[1]
+    }
+})

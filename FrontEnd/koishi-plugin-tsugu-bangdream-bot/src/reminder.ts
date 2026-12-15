@@ -40,7 +40,7 @@ function groupLine(ids: string[], text: string) {
   return [...mentions, h.escape(mentions.length ? ' ' + text : text)]
 }
 
-function qqLine(ids: string[], text: string) {
+export function qqLine(ids: string[], text: string) {
   const labels = ids.map(id => `<qqbot-at-user id="${id.replace(/"/g, '')}" />`)
   const escaped = text.replace(/[\\`*_{}\[\]()#+\-.!|<>]/g, char => '\\' + char)
   return [...labels, escaped].join(' ')

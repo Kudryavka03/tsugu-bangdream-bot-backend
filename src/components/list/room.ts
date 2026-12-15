@@ -9,8 +9,7 @@ import { stackImage, stackImageHorizontal } from "@/components/utils";
 import { changeTimefomant } from '@/components/list/time'
 import { drawCardIcon } from '@/components/card'
 import { Card } from '@/types/Card'
-import { drawDegree } from '@/components/degree'
-import { Degree } from "@/types/Degree";
+import { drawPlayerDegrees } from '@/components/list/playerDegrees'
 import { drawRoundedRectWithText } from "@/image/drawRect";
 import { drawCrispImage } from "@/image/resample";
 
@@ -170,7 +169,6 @@ async function drawPlayerDetailInRoomList(player: Player) {
     const ctx = canvas.getContext('2d')
 
     const deckEntries = player.profile.mainDeckUserSituations.entries
-    const userProfileDegreeMap = player.profile.userProfileDegreeMap.entries
 
     const cardPromises = ROOM_DECK_SORT.map(idx => {
         const cardData = deckEntries[idx]
@@ -187,16 +185,10 @@ async function drawPlayerDetailInRoomList(player: Player) {
         }, ROOM_CARD_WIDTH)
     })
 
-    const degreePromises: Promise<Canvas>[] = []
-    for (const key in userProfileDegreeMap) {
-        const tempDegree = userProfileDegreeMap[key]
-        degreePromises.push(drawDegree(new Degree(tempDegree.degreeId), player.server, undefined, 35))
-    }
-
     const [cards, stat, degreeImages] = await Promise.all([
         Promise.all(cardPromises),
         player.calcStat(),
-        Promise.all(degreePromises),
+        drawPlayerDegrees(player, 35),
     ])
 
     for (let i = 0; i < cards.length; i++) {

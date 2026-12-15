@@ -1,4 +1,6 @@
 import { MongoClient } from 'mongodb';
+import { TimingPlanDB } from './timingPlanDB'
+import { TeamRunDB } from './teamRunDB'
 import { Server } from '@/types/Server';
 import { Event, getPresentEvent } from '@/types/Event';
 import { Song, defaultSongMetaSkill } from '@/types/Song';
@@ -16,15 +18,40 @@ function teamEvent(eventId: number) {
 
 export class PlayerDB {
   private db
+  readonly timingPlans: TimingPlanDB
+  readonly teamRuns: TeamRunDB
 
   constructor(uri: string, dbName: string) {
     this.db = new MongoClient(uri).db(dbName)
+    this.timingPlans = new TimingPlanDB(this.db)
+    this.teamRuns = new TeamRunDB(this.db)
   }
 
   private getCollection() {
     return this.db.collection('players');
   }
 
+  async verifyBinding(platform: string, userId: string, server: Server, playerId: number) {
+    const source = platform === 'onebot' || platform === 'chronocat' ? 'red' : platform
+    const bound = await this.db.collection('users_1').findOne({
+      _id: `${source}:${userId}`,
+      userPlayerList: { $elemMatch: { server, playerId } },
+    }, { projection: { _id: 1 } })
+    if (!bound) throw new TeamProfileError('当前账号未绑定该服务器的玩家，请先使用「绑定玩家」。')
+  }
+
+
+  async calculationContext(playerId: number, server: Server, eventId?: number) {
+    if (!eventId) {
+      const current = await this.getCollection().findOne(
+        { _id: { $in: [playerId, String(playerId)] } },
+        { projection: { currentEvent: 1 }, sort: { _id: 1 } },
+      )
+      eventId = Number(current?.currentEvent || getPresentEvent(server)?.eventId)
+    }
+    if (!Number.isSafeInteger(eventId) || eventId < 1) throw new TeamProfileError('请先指定活动序号。')
+    return { eventId, eventType: teamEvent(eventId).eventType }
+  }
 
   async updCurrentEvent(playerId: number, server: Server, eventId?: number, reset = false) {
     const data = await this.getPlayer(playerId)

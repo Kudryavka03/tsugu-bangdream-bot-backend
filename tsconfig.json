@@ -1,4 +1,7 @@
 {
+  "ts-node": {
+    "ignore": ["(?:^|/)node_modules/", "/teamBuilder/timingWeb\\.cjs$"]
+  },
   "compilerOptions": {
     "rootDir": "src",
     "outDir": "./dist",

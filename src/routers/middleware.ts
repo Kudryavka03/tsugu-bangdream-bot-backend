@@ -5,6 +5,12 @@ import { formatLogTime, logger } from '@/logger';
 
 // Express 4 can populate req.body with {} even when the request is empty.
 const requestsWithJsonBody = new WeakSet<IncomingMessage>();
+
+// Team requests can contain binding details, card inventories and shareable calculation IDs.
+function isTeamRequest(req: Request) {
+    return /^\/(?:calcResult|teamBuildDetail)(?:\/|$)/i.test(req.baseUrl + req.path);
+}
+
 export const jsonRequestBodyMiddleware: RequestHandler[] = [
     express.json({
         verify(req, _res, body) {
@@ -12,11 +18,11 @@ export const jsonRequestBodyMiddleware: RequestHandler[] = [
         },
     }),
     (req, _res, next) => {
-        if (requestsWithJsonBody.delete(req)) {
+        if (requestsWithJsonBody.delete(req) && !isTeamRequest(req)) {
             let body: string;
             try {
                 body = JSON.stringify(req.body, (key, value) =>
-                    key === 'bandoriStationToken' || key === 'bindingId' ? '[REDACTED]' : value);
+                    key === 'bandoriStationToken' || key === 'bindingId' || key === 'binding' ? '[REDACTED]' : value);
             } catch {
                 body = '[Unserializable JSON]';
             }
@@ -33,8 +39,10 @@ export const middleware = (req: Request, res: Response, next: NextFunction) => {
 
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-        console.log(`[${formatLogTime()}] [Validation Failed] ${req.ip} ${req.baseUrl}${req.path}`, errors.array());
-        return res.status(400).send({ status: 'failed', data: `参数错误`, error: errors.array() });
+        const details = errors.array();
+        console.log(`[${formatLogTime()}] [Validation Failed] ${req.ip} ${req.baseUrl}${req.path}`,
+            isTeamRequest(req) ? `${details.length} error(s)` : details);
+        return res.status(400).send({ status: 'failed', data: `参数错误`, error: details });
     }
 
     // 保存原始的 send 方法

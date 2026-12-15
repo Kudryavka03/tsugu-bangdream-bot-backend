@@ -68,7 +68,9 @@ tests/current-events.test.js
 tests/cutoff-points.test.js
 tests/legacy-tsugu.test.js
 !/tests/team-optimizer.test.js
+!/tests/team-timing.test.js
 !/tests/team-profile.test.js
+!/tests/player-header.test.js
 !/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/teamBuilder.test.js
 !/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/teamResults.test.js
 !/FrontEnd/koishi-plugin-tsugu-bangdream-bot/tests/qqActions.test.js

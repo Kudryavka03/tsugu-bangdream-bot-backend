@@ -10,6 +10,7 @@ Tsugu 使用 MongoDB 保存配置和方案，从自身的 Bestdori 缓存取活�
 git submodule update --init --recursive
 npm run team:server
 # 也可以直接构建
+npm run team:prepare
 cargo build --locked --release --manifest-path team-server/Cargo.toml
 ./team-server/target/release/tsugu-team-server
 ```
@@ -50,12 +51,15 @@ TEAM_SERVER_URL=http://10.0.0.12:3100
 
 子模块已包含 ARM64 优化。`kernel.patch` 仅供单独维护原始内核提交 `7b8452f6b1276771b5b70d58df5fc06020c2b5c7` 的用户参考，无需对已初始化的子模块重复应用。
 
+主仓库固定的内核版本 `c422e38` 有一个组曲初始选队问题。当逐曲筛选没找到三队互不重卡的组合时，击打优化可能提前失败。`medley-seed.patch` 为这一步补充按角色分配的可行初始组合，保留后续搜索和 NEON 路径。`npm run team:server` 启动前会自动检查并应用修复。直接使用 Cargo 时请先在主仓库执行一次 `npm run team:prepare`。可以重复执行，未合入子模块上游前会看到子模块工作区有本地改动。仅使用 Rust 工具链的全新检出也可以执行 `git -C bangdream-optimize-portTsugu apply ../team-server/medley-seed.patch`。
+
 内核的 `crates/web-wasm` 同时导出 Rust 原生库和浏览器绑定。服务只链接原生库。Rust 会在构建时读取内核的 `apps/web/package.json` 和 `var/game-data` 中的修正表，需保留完整的内核目录。服务使用 `/v1/{mode}/from-data` 路由，区别于该仓库自带的网页后端。
 
 可在目标机直接用 Cargo 构建。交叉编译 Linux 静态版本可使用以下命令，需安装相应目标和链接器。
 
 ```sh
 rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl
+npm run team:prepare
 cargo build --release --locked --manifest-path team-server/Cargo.toml --target aarch64-unknown-linux-musl
 cargo build --release --locked --manifest-path team-server/Cargo.toml --target x86_64-unknown-linux-musl
 ```
@@ -67,6 +71,8 @@ cargo build --release --locked --manifest-path team-server/Cargo.toml --target x
 ```sh
 curl http://127.0.0.1:3100/health
 npm run team:smoke
+# 可选，额外验证 15 卡三曲微操求解，可能耗时数分钟
+npm run team:smoke -- --timing
 ```
 
 健康检查返回 `arch`、`simd` 和空闲任务数 `available`。实算的 `solver` 字段显示该任务所用的求解器。自检脚本需要 Node 18+、运行中的服务和内核自带的基准样本，读取当前终端的 `TEAM_SERVER_URL` 与 `TEAM_SERVER_TOKEN`。它校验单曲分数 1,951,151、三曲 15 张卡子集分数 6,054,673、PT 最大化与指定队伍的平均 PT 一致性，以及自动和标量求解的逐曲结果。
@@ -92,12 +98,42 @@ npm run team:smoke
 - 服务器编号 `0/1/2/3/4` 依次对应日、国际、台、国、韩服。未传 `eventId` 时优先采用已选活动，再取本服当前活动。
 - 旧档案缺少等级、特训或剧情状态时，默认满级、特训、已读两段剧情。插画状态独立保留。重新导入主乐队可取得实际等级和特训，剧情用三围追加值扣除突破和特训后匹配，无法确定时沿用双开默认。手动参数详见[组队接口](../FrontEnd/koishi-plugin-tsugu-bangdream-bot/docs/api.md#组队计算)。
 - 角色加成沿用数据库的 `characterBouns` 小数倍率。道具在发送时将旧 ID 61、62、71 分别转换为 59、72、68，重复记录取较高等级。活动偏科加成优先使用实际详情，缺失时补本地和内核修正表。
-- 组曲 `auto` 会依候选数选用精确或近似算法。`strictExact` 选择精确搜索，`fastApproximate` 选择近似搜索。击打优化 `hitTiming` 默认关闭，开启时会额外联合搜索击打时机，大卡池可能需要数分钟。
+- 组曲 `auto` 会依候选数选用精确或近似算法。`strictExact` 选择精确搜索，`fastApproximate` 选择近似搜索。`hitTiming` 默认关闭，开启后会刷新状态并联合优化站位和击打时机。
 - 图片分别展示推荐站位、队长、技能触发顺序和最高分概率。击打优化下的概率表示各顺序分别优化时的权重。结果可能受近似搜索或连锁排队影响时会提示。
+
+## 开始计算与击打详情
+
+新版机器人调用 `POST /calcResult/context` 读取指定活动、已选活动或本服当前活动的类型。打开菜单不会创建或覆盖玩家配置。单曲显示常规和击打优化两种模式。组曲只在组队时区分自动、快速和完整。「击打详情」在计算成功后随结果提供，按钮指向本次计算 ID。
+
+`POST /calcResult/team` 使用玩家配置的卡池、加成、道具与选曲。临时 `songs` 仅用于当次计算。`hitTiming` 开启击打优化，`fps` 选择优化偏移显示单位（60 或 120，默认 120）。`text` 为真时返回文字排版需要的 `result`，否则返回图片列表 `items`。两者均包含 `eventId`、`songCount`、`calculationId` 和 `hitTiming`。
+
+- `solverPreference` 只决定如何组队。组曲三队各用五张卡，三队之间不能重复卡牌，共用一套区域道具。
+- 普通方案在结果和详情中标明「本次为正常击打出分，不包含击打优化。」详情直接读取原始分数、最佳站位、队长、技能发动顺序和概率，按原谱显示技能覆盖，不做击打优化，也不读取旧的优化缓存。
+- 单曲选择「击打优化」或组队使用 `--timing` 时，在同一请求中先组队，再向 Rust 的 `/v1/maximize/from-data` 传入 `options.hitTiming=true` 和 `timingTeams: { teams, items }`。
+- `teams` 按曲位传入每队从左到右的五个卡牌 ID，第三位为原队长。每队固定五张卡和共用道具，使用与实时主队相同的 120 种站位搜索，允许调整队长。先取击打优化最高分，再按所有并列最高分路径的总权重选站位，仍并列时按卡牌 ID 确定展示顺序。常规与击打优化的推荐站位可能不同。旧版可选 `skillOrders` 只做合法性检查。返回的 `timingSelectedTeams` 表示这套队伍的击打优化结果，`placementRevision` 标识站位算法版本。
+- 三首依次以 0、第一首可见键数、前两首可见键数之和作为起始连击。每首 `score` 已按继承后的连击判分。入场分为此前曲目得分之和，累计分加上本曲得分，最后一首的累计分与 `totalScore` 相等。
+
+`POST /calcResult/detail` 可只传 `calculationId` 查看该次公开结果，无需玩家 ID 或区服，也不会向查看者返回原账号、昵称或绑定信息。接口鉴权与其他组队接口相同。省略 ID 仅可按绑定玩家和区服读取本人最近的结果，可选 `eventId`。显式 ID 失效时不会回退。组曲省略 `slot` 时先返回三首 `choices`，指定 1 至 3 查看对应谱面。返回的 `hitTiming` 指明原计算是否开启击打优化。只对已开启优化的旧版记录迁移回放，普通记录保持原分数。即使三次选择同一首歌，也按曲位访问各自的队伍、连击和逐键回放。
+
+MongoDB 的 `teamCalculationRuns` 以每次计算的独立 ID 保存选中卡牌的培养数据、加成、谱面、道具和求解结果，24 小时后过期。上传公开方案不会公开计算 ID。
+
+## 击打计算
+
+先绑定玩家，发送 `击打计算` 查看当前歌榜曲的完整谱面。有多首时先选择曲目。可用 `击打计算 Amore ex` 临时选曲和指定难度，或加 `--text` 获取文字版。普通组队的配置和选曲不变。旧偏移编辑接口暂时关闭。
+
+Koishi 验证绑定。启用远端绑定时，使用同一用户库的 Tsugu 后端会复核绑定信息。每次选曲确认后，后端按「玩家状态」的方式刷新数据，使用同一次响应中的站位、队长、卡牌三围、技能等级和区域道具。若状态不完整、未公开或只能取得旧缓存，停止本次计算。图文结果不附带昵称、账号编号或自定义队名。
+
+Tsugu 调用 Rust 的 `/v1/maximize/from-data` 时附上 `mainDeck.cardIds`，按从左到右排列，中央为队长。`mainDeck.memberStats` 按卡牌 ID 提供演出、技巧和形象三项整数，已计入培养、潜能和角色任务。计算服务在此基础上叠加道具与活动加成，返回 `solver: "fixedMainDeck"`。组曲按曲序累计连击，使用同一支队伍分别计算三张练习谱。普通组曲配队仍需 15 张不同的卡。
+
+击打计算保留五张卡和已装备道具。内核逐曲比较包括更换队长在内的 120 种站位，先取最高分，再选达到该分数的路径占比最高的站位。仍并列时按卡牌 ID 确定展示顺序。`mainDeck.cardIds` 保留原顺序，`songs[].originalPlacement` 给出原站位自身的最高分和路径计数。图中的卡牌和技能位按 `teamOrder.recommendedTeamCardIds` 排列，第三张为推荐队长。「最高分概率」先显示路径计数，再用括号标出百分比，例如 `66/1024（6.45%）`。仅当推荐站位提高最高分或同分下的概率时，第一块白框左下角才会出现红底白字的站位建议。
+
+内核提供 120 FPS 的逐键判定、触发顺序和技能时段。Rust 服务在同一支队伍、相同道具与技能顺序下，将所有键恢复到各自最接近谱面时间的有效 Perfect 帧，按谱面原顺序处理同帧按键。该次回放总分写入 `songs[].baselineScore`。若参考帧组合无法合法回放或计算服务尚未更新，图中的基线和提升显示为「—」。最高分概率为各技能顺序分别优化后达到最高分的路径数占比。
+
+Tsugu 结合原始谱面绘制七轨全谱。默认或加 `-120` 按每秒 120 帧标注，`-60` 按每秒 60 帧显示，可出现半帧。两个选项使用同一份 120 FPS 回放。正值延后，负值提前，`p`、`g` 分别指 Perfect 和 Great。为避免切换曲位时重复求解，MongoDB 的 `teamTimingPlans` 集合按服务器和玩家缓存最近一组回放 24 小时，首次写入时创建 TTL 索引。只有计算输入与内核回放版本均匹配才会复用。详见[击打计算接口](../FrontEnd/koishi-plugin-tsugu-bangdream-bot/docs/api.md#击打计算)。
 
 ## 扩展 JSON 接口
 
-下表的路径均在 **Tsugu 端口** 接收 POST。通用字段为 `playerId`、`mainServer`、可选的 `eventId` 和临时 `songs`。临时选曲不改玩家档案。省略时沿用原组队选曲逻辑。返回 `{ "status": "ok", "data": ... }`，不绘图或保存方案。失败返回 HTTP 4xx/5xx。调用者无需上传游戏主表或谱面。
+下表的路径均在 **Tsugu 端口** 接收 POST。通用字段为 `playerId`、`mainServer`、可选的 `eventId` 和临时 `songs`。临时选曲不改玩家档案。省略时沿用原组队选曲逻辑。返回 `{ "status": "ok", "data": ... }`，不绘图或上传公开方案。失败返回 HTTP 4xx/5xx。调用者无需上传游戏主表或谱面。
 
 | 路径 | 用途 | 参数 |
 | --- | --- | --- |

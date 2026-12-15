@@ -11,6 +11,7 @@ import { outputFinalBuffer } from '@/image/output'
 import { runWithRenderScope } from '@/image/renderScope'
 import { GUIDE_THEME } from '@/image/theme'
 import type { buildResult } from '@/teamBuilder/types'
+import { maxScoreProbability, normalHitNotice } from '@/teamBuilder/timingText'
 import { AreaItemType } from '@/types/AreaItem'
 import { Attribute } from '@/types/Attribute'
 import { Band, getBandIcon } from '@/types/Band'
@@ -22,6 +23,7 @@ const columnWidth = width / 3
 
 async function drawBandItem(target: string) {
     const key = '乐队道具'
+    if (!target) return drawList({ key, text: '未装备', maxWidth: columnWidth })
     if (target === '1000') return drawList({ key, text: '全部乐队', maxWidth: columnWidth })
 
     // Each group is a list of eligible bands. Some sets exclude newer bands.
@@ -40,9 +42,9 @@ async function drawBandItem(target: string) {
 }
 
 async function drawAreaItems(items: buildResult['item']) {
-    const attribute = String(items[AreaItemType.attribute])
-    const attributeItem = attribute === '~all'
-        ? drawList({ key: '颜色道具', text: '全部颜色', maxWidth: columnWidth })
+    const attribute = items[AreaItemType.attribute]
+    const attributeItem = !attribute || attribute === '~all'
+        ? drawList({ key: '颜色道具', text: attribute ? '全部颜色' : '未装备', maxWidth: columnWidth })
         : drawListTextWithImages({
             key: '颜色道具',
             content: await Promise.all(attribute.split(',').map(value => new Attribute(value).getIcon(40))),
@@ -50,9 +52,9 @@ async function drawAreaItems(items: buildResult['item']) {
         })
     const magazine = statConfig[items[AreaItemType.magazine]]
     return drawListMerge([
-        await drawBandItem(String(items[AreaItemType.band])),
+        await drawBandItem(items[AreaItemType.band]),
         attributeItem,
-        drawList({ key: '杂志道具', text: magazine.name, maxWidth: columnWidth })
+        drawList({ key: '杂志道具', text: magazine?.name ?? '未装备', maxWidth: columnWidth })
     ], width)
 }
 
@@ -83,10 +85,12 @@ async function drawSongResult(data: buildResult, i: number) {
         content: [iconById.get(captainId)],
         maxWidth: columnWidth
     })
+    const medley = data.songList.length > 1
+    const stat = (key: string, value: number) => drawList({ key, text: String(value), maxWidth: columnWidth })
     const stats = stackImage([
-        drawList({ key: '分数', text: String(data.score[i]), maxWidth: columnWidth }),
-        new Canvas(1, 40),
-        drawList({ key: '综合力', text: String(data.stat[i]), maxWidth: columnWidth })
+        stat(medley ? '本曲得分' : '分数', data.score[i]),
+        medley ? stat('累计分', data.score.slice(0, i + 1).reduce((sum, score) => sum + score, 0)) : new Canvas(1, 40),
+        stat('综合力', data.stat[i]),
     ])
     const list = [drawListMerge([songImage, captainImage, stats], width), new Canvas(1, 16)]
 
@@ -94,18 +98,17 @@ async function drawSongResult(data: buildResult, i: number) {
     if (order) {
         const positions = order.recommendedTeamCardIds
         list.push(drawListTextWithImages({
-            key: '推荐站位（从左到右 1 至 5 号位）',
+            key: data.hitTiming ? '推荐站位（从左到右 1 至 5 号位）' : '最佳站位（从左到右 1 至 5 号位）',
             content: positions.map(id => iconById.get(id)),
             maxWidth: width,
             spacing: 20
         }))
         const slots = [...order.skillOrderCardIds, captainId].map(id => positions.indexOf(id) + 1)
-        const probability = (100 * order.maxScorePathCount / order.totalPathCount).toFixed(2)
         list.push(drawListMerge([
-            drawList({ key: '技能触发顺序（第 6 次为队长）', text: slots.join(' → '), textSize: 34, maxWidth: 580 }),
+            drawList({ key: '技能触发顺序（第 6 次为队长）', text: slots.join('>'), textSize: 34, maxWidth: 580 }),
             drawList({
-                key: data.hitTiming ? '最高分顺序权重' : '最高分概率',
-                text: `${probability}%（${order.maxScorePathCount}/${order.totalPathCount}）`,
+                key: '最高分概率',
+                text: maxScoreProbability(order),
                 textSize: 32,
                 maxWidth: width - 580
             })
@@ -132,22 +135,39 @@ async function drawSongResult(data: buildResult, i: number) {
     return drawDatablock({ list })
 }
 
-export async function drawResult(data: buildResult, eventId: number, useEasyBG: boolean, compress: boolean) {
+function timingNotice(data: buildResult) {
+    if (!data.hitTiming) return normalHitNotice
+    if (data.solver === 'timingSelectedTeams') return '本次已启用击打优化，详情可查看逐键谱面。'
+    return '本次已启用击打优化，各技能顺序分别优化击打时机。'
+}
+
+export async function drawResult(data: buildResult, eventId: number, useEasyBG: boolean, compress: boolean, calculationId?: string) {
     return runWithRenderScope(async () => {
+        const fixedTeam = data.solver === 'timingSelectedTeams'
         const approximate = data.approximate || data.skillQueueNotices?.some(n => n.searchMayBeSuboptimal)
+        const divider = drawDottedLine({
+            width, height: 30, startX: 5, startY: 15, endX: width - 5, endY: 15, radius: 2, gap: 10, color: GUIDE_THEME.divider,
+        })
         const summary = [
             drawListMerge([
-                drawList({ key: approximate ? '方案总分' : '最高总分', text: String(data.totalScore), maxWidth: width / 2 }),
+                drawList({ key: fixedTeam ? '本队击打优化总分' : approximate ? '方案总分' : '最高总分', text: String(data.totalScore), maxWidth: width / 2 }),
                 drawList({ key: '总综合力', text: String(data.totalStat), maxWidth: width / 2 })
             ], width),
-            drawDottedLine({ width, height: 30, startX: 5, startY: 15, endX: width - 5, endY: 15, radius: 2, gap: 10, color: GUIDE_THEME.divider }),
+            divider,
             await drawAreaItems(data.item)
         ]
+        if (calculationId) {
+            summary.push(divider, drawListMerge([
+                drawList({ key: '计算 ID（24 小时内有效）', text: calculationId, textSize: 34, maxWidth: width / 2 }),
+                drawList({ key: '查看本次方案', text: `击打详情 ${calculationId}`, textSize: 32, maxWidth: width / 2 }),
+            ], width))
+        }
+        summary.push(drawList({
+            text: timingNotice(data), textSize: 30, maxWidth: width,
+            color: data.hitTiming ? GUIDE_THEME.text : GUIDE_THEME.primary,
+        }))
         if (data.approximate) {
             summary.push(drawList({ text: '本次未确认全局最优，可能存在更高分的队伍。', textSize: 30, color: GUIDE_THEME.primary, maxWidth: width }))
-        }
-        if (data.hitTiming) {
-            summary.push(drawList({ text: '已开启击打优化，各技能顺序分别计算最佳击打时机。', textSize: 30, maxWidth: width }))
         }
         if (data.description) {
             summary.push(drawList({ key: '备注', text: data.description, maxWidth: width }))

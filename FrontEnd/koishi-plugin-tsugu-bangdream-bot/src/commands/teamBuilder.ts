@@ -6,11 +6,13 @@ import { getFuzzySearchResult, serverNameFuzzySearchResult } from '../api/fuzzyS
 import { getServerByName, isServer, Server } from '../types/Server'
 import { serverNameFullList } from '../config'
 import { paresMessageList } from '../utils'
-import { TeamError, teamData, teamReply } from '../api/teamBuilder'
+import { TeamError, isCalculationId, microCalculation, teamCalculation, teamContext, teamData, teamDetail, teamReply, type TeamContext } from '../api/teamBuilder'
 import { cardGrowth, difficultyId, integer, ptRequest, solverPreference, songMask, supportBonus, temporarySongs } from './teamInput'
 import { formatTeamResult } from './teamResults'
+import { detailPanel, detailRequest, frameArguments, microHelp, microPanel, microRequest, type MicroOptions } from './teamTiming'
 import { compositionPanel, type QQPanel } from './qqActions'
 import { replyWithActions } from '../qqCards'
+import { markTeamCommand, notifyCalculating } from '../teamReply'
 
 const modes = [
     { label: '自动模式', key: 'auto' },
@@ -36,6 +38,10 @@ const guide = [
     '　 开始计算 auto　按卡池规模自动选择',
     '　 开始计算 fast　快速搜索，可能漏掉更高分',
     '　 开始计算 full　完整搜索，耗时可能较长',
+    '　 开始计算 auto --timing　自动组队后按本次选卡和道具优化站位与击打时机',
+    '　 击打详情 计算ID [曲位]　公开查看本次得分与站位，组曲可选 1、2、3',
+    '　 击打计算　查看本服歌榜曲全谱及提前、延后的击打时机，无需导入卡池',
+    '　 击打计算 Amore ex -60　临时指定曲目和难度，按 60 帧/秒显示，默认 -120',
     '　 查组队 287 2　查看已保存的第 2 个方案',
     '组队PT　最大化平均 PT',
     '队伍PT　用 --cards 和 --items 评估指定队伍',
@@ -55,6 +61,8 @@ const aliases = {
     添加卡牌: [],
     删除卡牌: [],
     开始计算: ['计算组队'],
+    击打详情: ['微操详情'],
+    击打计算: ['微操计算', '打击优化', '击打优化', '击打方案', '微操方案', '打击方案'],
     组队PT: ['PT组队', '组队pt', 'pt组队'],
     队伍PT: ['计算队伍PT', '队伍pt', '计算队伍pt'],
     组队控分: ['卡池控分'],
@@ -73,26 +81,41 @@ class BindingRequired extends TeamError {
     }
 }
 
-function accountSuffix(options: AccountOptions, mainServer: number) {
-    return (options.server === undefined ? '' : ` --server ${Server[mainServer]}`) +
+function accountSuffix(options: AccountOptions, mainServer: number, pinServer = false) {
+    return (!pinServer && options.server === undefined ? '' : ` --server ${Server[mainServer]}`) +
         (options.index === undefined ? '' : ` -i ${options.index}`)
 }
 
-function modePanel(eventId: number | undefined, suffix: string): QQPanel {
-    return {
-        title: eventId ? `活动 ${eventId} · 选择计算模式` : '选择计算模式',
-        description: '自动模式按卡池规模选择。快速模式可能漏掉更高分，完整模式耗时较长。单曲使用同一种算法。',
-        rows: [modes.map(({ label, key }) => ({
-            label, command: `开始计算 ${key}${eventId ? ' ' + eventId : ''}${suffix}`,
-        }))],
-        personal: true,
-    }
+function calculationBinding(session: Session, config: Config) {
+    if (!config.RemoteDBSwitch) return {}
+    if (!session.platform || !session.userId) throw new TeamError('无法确认当前用户，请重新发送指令。')
+    return { binding: { platform: session.platform, userId: session.userId } }
+}
+
+function modePanel({ eventId, eventType }: TeamContext, suffix: string, fps?: number, prefix = ''): QQPanel {
+    const medley = eventType === 'medley'
+    const start = (key: string, timing = false) =>
+        `开始计算 ${key} ${eventId}${timing ? ' --timing' : ''}${fps ? ' -' + fps : ''}${suffix}`
+    const rows: QQPanel['rows'] = medley ? [
+        modes.map(({ label, key }) => ({ label, command: start(key) })),
+    ] : [[
+        { label: '常规模式', command: start('auto') },
+        { label: '击打优化', command: start('auto', true) },
+    ]]
+    const title = `活动 ${eventId} · 选择计算模式`
+    const description = [
+        medley ? '自动模式按候选队伍数量选择组队算法。' : '常规模式按标准击打时机计算最高分。',
+        medley ? '快速模式可能漏掉更高分的队伍，完整模式耗时较长。' : '击打优化会计算提前或延后按键的时机。',
+        medley ? '三首共用道具，按曲序累计连击和分数。' : '两种模式都使用已选的歌曲、难度和卡池。',
+    ].join('\n')
+    const manual = rows.flat().map(({ label, command }) => `${label}「${prefix}${command}」`)
+    return { title, description, rows, personal: true, fallback: [title, description, ...manual].join('\n') }
 }
 
 // Both legacy image replies and structured calculation errors can carry these messages.
 function invalidEventPanel(message: string, suffix: string): QQPanel | undefined {
     const reason = message.replace(/^配置已更新。/, '').replace(/^错误[:：]\s*/, '').trim()
-    const missing = /^(?:未选择活动[，。]|请先发送「组队计算 活动ID」选择活动|请指定活动序号)/.test(reason)
+    const missing = /^(?:未选择活动[，。]|请先发送「组队计算 活动ID」选择活动|请先?指定活动序号)/.test(reason)
     const invalid = /^(?:活动不存在|活动\s*\d+\s*(?:为\s*\w+，请选择组曲、对邦或挑战活动|不支持该计算模式)|活动序号\d+类型为\w+，请使用 组队计算\+活动序号 设置正确的活动)[。！]?$/.test(reason)
     if (!missing && !invalid) return
     const updated = message.startsWith('配置已更新。') ? '配置已更新。' : ''
@@ -150,16 +173,20 @@ const supportOption = '--support <综合力:integer> 任务活动所需的支援
 const ptHelp = '默认使用所选活动和歌曲。任务、试炼或 5v5 活动需用 --event 和 --songs 指定，任务活动还需 --support。'
 
 export function registerTeamBuilderCommands(config: Config, settings: Command.Config, register: Context['command']) {
-    function command(name: keyof typeof aliases, description: string) {
+    function command(name: keyof typeof aliases, description: string, overrides?: Command.Config) {
         const path = name === '组队计算' ? name : `组队计算/${name}`
-        const cmd = register(`${path} [...args:string]`, description, { ...settings, captureQuote: false })
+        const cmd = register(`${path} [...args:string]`, description, { ...settings, ...overrides, captureQuote: false })
+        cmd.action(({ session, next }) => {
+            markTeamCommand(session, name)
+            return next()
+        }, true)
         // Koishi normalizes Latin letters in the command name.
         const extra = aliases[name].filter(alias => alias.toLowerCase() !== name.toLowerCase())
         if (extra.length) cmd.alias(...new Set(extra.map(alias => alias.toLowerCase())))
         return cmd
     }
-    function bound(name: keyof typeof aliases, description: string) {
-        return command(name, description)
+    function bound(name: keyof typeof aliases, description: string, overrides?: Command.Config) {
+        return command(name, description, overrides)
             .userFields(['tsugu'])
             .option('server', '--server <服务器:string> 临时指定已绑定的服务器')
             .option('index', '-i, --index <序号:posint> 临时使用玩家状态列表中的账号')
@@ -277,21 +304,24 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
             return profile('/teamBuildDetail/delCard', { ...player, text })
         }))
 
-    bound('开始计算', '选择计算模式，计算最高分队伍、推荐站位和技能顺序')
+    bound('开始计算', '选择计算模式，计算最高分队伍、推荐站位和技能顺序', { strictOptions: true })
         .userFields(['authority'])
         .option('save', '-s, --save 将方案和后面的备注上传，需权限等级 5')
         .option('eventId', eventOption)
         .option('solver', '--solver <模式:string> 兼容旧版 auto、exact、fast')
-        .option('hitTiming', '-t, --timing 开启击打优化，可能耗时数分钟')
+        .option('hitTiming', '-t, --timing 组队后按本次选卡和道具优化站位与击打时机')
         .option('text', '--text 输出文字和可复制的配队参数')
         .option('songs', songsOption)
-        .usage('发送「开始计算」选择模式，或直接发送「开始计算 auto」「开始计算 fast」「开始计算 full」。模式只对本次生效。保存方案用 -e 指定活动，-s 后填写备注。')
+        .usage('发送「开始计算」选择模式。组曲可用 auto、fast 或 full 指定组队算法。默认按正常击打出分，只有加 --timing 才优化击打时机。用 -60 或 -120 设置详情显示帧率。用「击打详情 计算ID」查看谱面。保存方案用 -e 指定活动，-s 后填写备注。')
         .example('开始计算 full 287')
         .example('开始计算 fast --text')
+        .example('开始计算 fast --timing -60')
         .action(({ session, options, source }, ...args) => run(session, options, async player => {
             // Preserve remarks starting with a mode name, e.g. 开始计算 -s fast 方案.
             const beforeSave = source?.split(/(?:^|\s)(?:-s|--save)(?=\s|$)/, 1)[0]
             const modeBeforeSave = beforeSave?.split(/\s+/).some(isMode)
+            const { fps, args: remaining } = frameArguments(args, options.save ? beforeSave ?? '' : undefined)
+            args = remaining
             const selected = (options.save ? args.slice(0, modeBeforeSave ? 1 : 0) : args).filter(isMode)
             const mode = selected[0]
             if (selected.length > 1 || (mode && options.solver !== undefined)) return '请只选择一种计算模式。'
@@ -302,19 +332,80 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
             const eventId = options.eventId ?? (ids.length ? integer(ids[0], '活动 ID') : undefined)
             // Preserve direct calls using the legacy options. Never copy save options or remarks to a keyboard.
             if (!mode && options.solver === undefined && !options.save && !options.text && !options.hitTiming && options.songs === undefined) {
-                return replyWithActions(session, config, [], modePanel(eventId, accountSuffix(options, player.mainServer)), 'team')
+                const context = await teamContext(config, { ...player, eventId, ...calculationBinding(session, config) })
+                const panel = modePanel(context, accountSuffix(options, player.mainServer, true), fps, session.stripped?.prefix)
+                return replyWithActions(session, config, [], panel, 'team')
             }
-            const payload = { ...player, eventId, hitTiming: !!options.hitTiming, solverPreference: solverPreference(mode ?? options.solver) }
-            if (options.text || options.songs !== undefined) {
-                if (options.save) return '文字和临时选曲模式不上传方案。请先用「选择歌曲」设置曲目，再发送「开始计算 auto -s 备注」。'
-                return formatTeamResult('maximize', await teamData(config, 'maximize', { ...payload, songs: temporarySongs(options.songs) }))
-            }
+            const text = !!options.text || options.songs !== undefined
+            if (text && options.save) return '文字和临时选曲模式不上传方案。请先用「选择歌曲」设置曲目，再发送「开始计算 auto -s 备注」。'
             const save = !!options.save && session.user?.authority === 5
             const description = save ? args.slice(mode ? 1 : 0).join(' ').trim() || undefined : undefined
-            const replies = await teamReply(config, '/calcResult', { ...payload, save, description })
-            if (options.save && !save) replies.unshift('保存方案需要权限等级 5，本次仅计算。\n')
-            return paresMessageList(replies)
+            const songs = temporarySongs(options.songs)
+            if (songs && ![1, 3].includes(songs.length)) return '临时选曲请填写一首歌曲或三首组曲。'
+            const payload = {
+                ...player, ...calculationBinding(session, config), eventId, text, save, description, fps,
+                songs, hitTiming: !!options.hitTiming, solverPreference: solverPreference(mode ?? options.solver),
+            }
+            await notifyCalculating(session)
+            const result = await teamCalculation(config, payload)
+            const prefix = session.stripped?.prefix || ''
+            if ('result' in result) {
+                const hint = `击打详情 ${result.calculationId}`
+                return `${formatTeamResult('maximize', result.result)}\n计算 ID ${result.calculationId} · 查看谱面「${prefix}${hint}」`
+            }
+            if (options.save && !save) result.list.unshift('保存方案需要权限等级 5，本次仅计算。\n')
+            return replyWithActions(session, config, result.list, detailPanel(result, prefix), 'team')
         }))
+
+    async function showDetail(session: Session<'tsugu'>, args: string[], options: AccountOptions & MicroOptions) {
+        try {
+            const request = detailRequest(args, options)
+            const display = async (owner = {}) => {
+                const result = await teamDetail(config, { ...owner, ...request })
+                if ('list' in result) return paresMessageList(result.list)
+                const panel = detailPanel(result, session.stripped?.prefix, result.choices, request.text)
+                return replyWithActions(session, config, [], panel, 'team')
+            }
+            // An explicit ID is public and picks its own server. Only the
+            // caller's latest result requires looking up a bound account.
+            if (request.calculationId) return await display()
+            return run(session, options, player => display({ ...player, ...calculationBinding(session, config) }))
+        } catch (error) {
+            if (error instanceof TeamError) return error.message
+            throw error
+        }
+    }
+
+    bound('击打详情', '按原计算模式查看得分、最佳站位和谱面', { strictOptions: true })
+        .option('eventId', eventOption)
+        .option('slot', '--slot <曲位:posint> 组曲曲位 1 至 3')
+        .option('text', '--text 返回文字版')
+        .usage('击打详情 [计算ID] [曲位]。持有计算 ID 即可查看，无需绑定或指定服务器。省略 ID 查看自己最近一次计算。组曲可指定第 1、2 或 3 首。常规结果沿用正常击打得分，不计算按键偏移。记录有效期 24 小时。')
+        .example('击打详情')
+        .example('击打详情 T0123456789ab 2')
+        .action(({ session, options }, ...args) => showDetail(session, args, options))
+
+    bound('击打计算', '计算击打优化并展示谱面，帧率可选 -60 或 -120（默认）', { strictOptions: true })
+        .option('eventId', eventOption)
+        .option('difficulty', '-d, --difficulty <难度:string> EZ、NM、HD、EX 或 SP')
+        .option('slot', '--slot <曲位:posint> 组曲中查看或替换的曲位 1 至 3')
+        .option('text', '--text 返回文字版')
+        .usage(microHelp)
+        .example('击打计算')
+        .example('击打计算 Amore ex -60')
+        .example('击打计算 801 ex -e 332')
+        .action(({ session, options }, ...args) => {
+            if (isCalculationId(args[0])) return showDetail(session, args, options)
+            return run(session, options, async player => {
+                const request = microRequest(args, options)
+                const result = await microCalculation(config, { ...player, ...request, ...calculationBinding(session, config) })
+                if (result.list) return paresMessageList(result.list)
+                // Live song confirmation stays private and preserves the account.
+                const suffix = accountSuffix(options, player.mainServer, true)
+                const panel = microPanel(result.eventId, result.choices, request, suffix, session.stripped?.prefix)
+                return replyWithActions(session, config, [], panel, 'team')
+            })
+        })
 
     for (const evaluate of [false, true]) {
         const mode = evaluate ? 'pt-evaluate' : 'pt-maximize'
