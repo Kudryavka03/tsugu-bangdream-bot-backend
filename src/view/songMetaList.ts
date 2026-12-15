@@ -42,71 +42,106 @@ const line = drawDottedLine({
     color: "#a8a8a8"
 })
 
-export async function drawSongMetaList(mainServer: Server, compress: boolean, searchCondition?: string, timeOffset = 30, feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
-    return runWithRenderScope(async () => {
-        let difficultMask = 0b00000
-        let isRatioMode = false
-        if (searchCondition && searchCondition.includes('效率')) {
-            isRatioMode = true
-            searchCondition = searchCondition.replace(' 效率', '').replace('效率', '')
-        }
-        searchCondition = (searchCondition) ? searchCondition : ''
-        searchCondition = searchCondition.toLowerCase()
-        let difficultyCondition = searchCondition.split(' ')
-        for (const [i, d] of difficultyCondition.entries()) {
-            let cnDiffDesc = d.replace('谱', '').replace('铺', '')
-            if (d == 'easy' || d == 'ez' || cnDiffDesc == '蓝' || cnDiffDesc == '紫') {
-                difficultMask |= (1 << 0)
-                difficultyCondition[i] = ''
-            }
-            else if (d == 'normal' || d == 'nl' || d == 'nm' || cnDiffDesc == '绿') {
-                difficultMask |= (1 << 1)
-                difficultyCondition[i] = ''
-            }
-            else if (d == 'hard' || d == 'hd' || cnDiffDesc == '黄') {
-                difficultMask |= (1 << 2)
-                difficultyCondition[i] = ''
-            }
-            else if (d == 'expert' || d == 'ex' || cnDiffDesc == '红') {
-                difficultMask |= (1 << 3)
-                difficultyCondition[i] = ''
-            }
-            else if (d == 'special' || d == 'sp' || cnDiffDesc == '粉') {
-                difficultMask |= (1 << 4)
-                difficultyCondition[i] = ''
-            }
-        }
+const rowsPerColumn = 50
+const difficultyIds = new Map<string, number>([
+    ['easy', 0], ['ez', 0], ['蓝', 0], ['紫', 0],
+    ['normal', 1], ['nl', 1], ['nm', 1], ['绿', 1],
+    ['hard', 2], ['hd', 2], ['黄', 2],
+    ['expert', 3], ['ex', 3], ['红', 3],
+    ['special', 4], ['sp', 4], ['粉', 4],
+])
 
-        searchCondition = difficultyCondition.filter(x => (x != '')).join(' ')
-        const fuzzySearchResult: FuzzySearchResult = (searchCondition != '') ? fuzzySearch(searchCondition) : null
-        const matchedSongIds = fuzzySearchResult
-            ? new Set(matchSongList(fuzzySearchResult, [Server.jp]).map((s) => s.songId))
-            : null
-
-        const drawRanking = isRatioMode ? drawMetaTimeRatioRankListDatablock : drawMetaRankListDatablock
-        const tipText = `按${!isRatioMode ? '分数' : '周回效率'}排序 在一个周回内，歌曲本体时长 + ${timeOffset}秒选歌回房时间的周回效率，超出周回的结算分将被丢弃。`
-
-        const [imageList, titleImage, tipsImage] = await Promise.all([
-            Promise.all([true, false].map(withFever =>
-                drawRanking(withFever, mainServer, fuzzySearchResult, matchedSongIds, difficultMask, timeOffset, withFever ? feverSkill : undefined)
-            )),
-            drawTitle('查询', `${serverNameFullList[mainServer]} 分数排行榜`),
-            drawTips({ text: tipText, maxWidth: 1600 }),
-        ])
-
-        const all = [titleImage, stackImageHorizontal(imageList), tipsImage]
-        const buffer = await outputFinalBuffer({
-            imageList: all,
-            useEasyBG: true,
-            compress: compress
-        })
-        return [buffer]
-    })
+interface MetaQuery {
+    range?: { start: number; end: number }
+    isRatioMode: boolean
+    difficultyMask: number
+    levels?: FuzzySearchResult['songLevels']
+    songIds?: Set<number>
 }
 
-async function renderMetaColumnCanvas(
-    selectedRows: Array<{ song: Song; difficultyId: number; text: string }>,
-): Promise<Canvas[]> {
+function parseMetaQuery(input: string, server: Server): MetaQuery | string {
+    const isRatioMode = input.includes('效率')
+    const query = input.replace('效率', '').toLowerCase()
+    // 只提取带 # 的独立名次，保留普通的歌曲 ID 范围（如 50-100）。
+    const rankPattern = /(?:^|\s)[#＃](\d+)(?:\s*[-－]\s*[#＃]?(\d+))?(?=\s|$)/
+    const match = query.match(rankPattern)
+    const range = match && { start: Number(match[1]), end: Number(match[2] ?? match[1]) }
+    const remaining = query.replace(rankPattern, ' ').trim()
+    if (/(?:^|\s)[#＃]\d/.test(remaining) || (range && (
+        !Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) ||
+        range.start < 1 || range.end < range.start
+    ))) {
+        return '请指定一个有效的 Fever 名次或范围，例如 #100、#50-#100 或 #50-100。'
+    }
+
+    let difficultyMask = 0
+    const keywords: string[] = []
+    for (const token of remaining.split(/\s+/)) {
+        const id = difficultyIds.get(token.replace(/[谱铺]$/, ''))
+        if (id !== undefined) difficultyMask |= 1 << id
+        else if (token) keywords.push(token)
+    }
+    const matches = keywords.length ? fuzzySearch(keywords.join(' ')) : undefined
+    const songIds = matches && new Set(matchSongList(matches, [server]).map(song => song.songId))
+    return { range, isRatioMode, difficultyMask: difficultyMask || 0b11111, levels: matches?.songLevels, songIds }
+}
+
+interface MetaRow {
+    song: Song
+    difficultyId: number
+    text: string
+}
+
+export async function drawSongMetaList(mainServer: Server, compress: boolean, searchCondition = '', timeOffset = 30, feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
+    const query = parseMetaQuery(searchCondition, mainServer)
+    if (typeof query === 'string') return [query]
+
+    const { range, isRatioMode } = query
+    const feverRows = selectMetaRows(true, mainServer, query, timeOffset, feverSkill)
+    const rangeLabel = range && (range.start === range.end ? `#${range.start}` : `#${range.start}-#${range.end}`)
+    if (range && !feverRows.length) return [`有 Fever 出分 ${rangeLabel} 没有符合条件的谱面`]
+
+    // 均分页数，避免末尾的并列谱面单独占一张图。
+    const pageCount = Math.max(1, Math.ceil(feverRows.length / (2 * rowsPerColumn)))
+    const rowsPerPage = Math.ceil(feverRows.length / pageCount)
+    const feverLabel = songQueryMetaLabel(true, feverSkill)
+    const tipText = `按${isRatioMode ? '周回效率' : '分数'}排序。出分名次按原始分数计算，同分并列。周回效率计入${timeOffset}秒选歌回房时间，超时结算的分数不计入。`
+    const buffers: Buffer[] = []
+    for (let page = 0; page < pageCount; page++) {
+        const rows = feverRows.slice(page * rowsPerPage, (page + 1) * rowsPerPage)
+        const columns: Array<{ rows: MetaRow[]; label: string }> = []
+        if (range && feverRows.length > rowsPerColumn) {
+            const mid = Math.ceil(rows.length / 2)
+            columns.push({ rows: rows.slice(0, mid), label: feverLabel }, { rows: rows.slice(mid), label: feverLabel })
+        } else {
+            columns.push({ rows, label: feverLabel })
+        }
+        if (!range) {
+            columns.push({ rows: selectMetaRows(false, mainServer, query, timeOffset), label: songQueryMetaLabel(false) })
+        }
+
+        const pageLabel = pageCount > 1 ? ` · ${page + 1}/${pageCount}` : ''
+        const title = range ? `查询  ${rangeLabel}  共${feverRows.length}条${pageLabel}` : '查询'
+        buffers.push(await runWithRenderScope(async () => {
+            const [imageList, titleImage, tipsImage] = await Promise.all([
+                Promise.all(columns.map(async ({ rows, label }) => drawDatablock({
+                    list: await renderMetaColumnCanvas(rows), topLeftText: label,
+                }))),
+                drawTitle(title, `${serverNameFullList[mainServer]} 分数排行榜`),
+                drawTips({ text: tipText, maxWidth: columns.length === 1 ? 900 : 1600 }),
+            ])
+            return outputFinalBuffer({
+                imageList: [titleImage, stackImageHorizontal(imageList), tipsImage],
+                useEasyBG: true,
+                compress,
+                releaseCanvasAfterEncode: true,
+            })
+        }))
+    }
+    return buffers
+}
+
+async function renderMetaColumnCanvas(selectedRows: MetaRow[]): Promise<Canvas[]> {
     if (selectedRows.length === 0) {
         return []
     }
@@ -129,107 +164,45 @@ async function renderMetaColumnCanvas(
     return [colCanvas]
 }
 
-async function drawMetaRankListDatablock(
-    Fever: boolean,
-    mainServer: Server,
-    matches: FuzzySearchResult,
-    matchedSongIds: Set<number> | null,
-    difficultyMask = 0b11111,
-    timeOffset = 30,
+function selectMetaRows(
+    withFever: boolean,
+    server: Server,
+    { range, isRatioMode, difficultyMask, songIds, levels }: MetaQuery,
+    timeOffset: number,
     skill?: SongMetaSkill,
-): Promise<Canvas> {
-    if (!difficultyMask || difficultyMask == 0b00000) difficultyMask = 0b11111
-    if (matches && matchedSongIds && matchedSongIds.size === 0) {
-        return drawDatablock({ list: [], topLeftText: songQueryMetaLabel(Fever, skill) })
-    }
+): MetaRow[] {
+    if (songIds?.size === 0) return []
+    const byScore = getMetaRanking(withFever, server, skill).map(entry => ({
+        ...entry,
+        ratio: getMetaTimeRatio(entry.meta, getSongLength(entry.songId), timeOffset),
+        ratioRank: 0,
+    }))
+    if (!byScore.length) return []
 
-    const level = (matches && matches['songLevels']) ? matches['songLevels'] : null
-    const metaRanking = getMetaRanking(Fever, mainServer, skill);
-    if (metaRanking.length === 0) {
-        return drawDatablock({ list: [], topLeftText: songQueryMetaLabel(Fever, skill) })
-    }
-    const maxMeta = metaRanking[0].meta
-    const metaTimeRatioRankMap = new Map<string, number>();
-    [...metaRanking]
-        .sort((a, b) => {
-            return getMetaTimeRatio(b.meta, getSongLength(b.songId), timeOffset, 1)
-                - getMetaTimeRatio(a.meta, getSongLength(a.songId), timeOffset, 1);
-        })
-        .forEach((item, index) => {
-            metaTimeRatioRankMap.set(`${item.songId}_${item.difficulty}`, index + 1);
-        });
+    // 两种排名都基于全服谱面。效率排序只改变展示顺序，# 始终指向出分名次。
+    const maxMeta = byScore[0].meta
+    const byRatio = [...byScore].sort((a, b) => b.ratio - a.ratio)
+    byRatio.forEach((entry, index) => { entry.ratioRank = index + 1 })
 
-    const selectedRows: Array<{ song: Song; difficultyId: number; text: string }> = []
-    for (let i = 0; i < metaRanking.length; i++) {
-        const songId = metaRanking[i].songId
-        if (matchedSongIds && !matchedSongIds.has(songId)) continue
-        const difficultyId = metaRanking[i].difficulty
+    const selectedRows: MetaRow[] = []
+    for (const entry of isRatioMode ? byRatio : byScore) {
+        const rank = entry.rank + 1
+        if (range && (rank < range.start || rank > range.end)) continue
+        if (songIds && !songIds.has(entry.songId)) continue
+        const difficultyId = entry.difficulty
         if ((difficultyMask & (1 << difficultyId)) === 0) continue
-        const song = new Song(songId)
-        if (level && !level.includes(song.difficulty[difficultyId].playLevel)) continue
+        const song = new Song(entry.songId)
+        if (levels && !levels.includes(song.difficulty[difficultyId].playLevel)) continue
 
-        const metaTimeRatioRank = metaTimeRatioRankMap.get(`${song.songId}_${difficultyId}`) ?? '-'
-        const precent = Math.round((metaRanking[i].meta / maxMeta * 100) * 100) / 100
-        const metaTimeRatio = getMetaTimeRatio(metaRanking[i].meta, song.length, timeOffset, 1)
+        const percent = Math.round(entry.meta / maxMeta * 10000) / 100
         selectedRows.push({
             song,
             difficultyId,
-            text: `相对分数: ${precent}% #${metaRanking[i].rank + 1} / 时长：${formatSeconds(song.length)}（${metaTimeRatio}%/#${metaTimeRatioRank}）`,
+            text: `相对分数: ${percent}% #${rank} / 时长：${formatSeconds(song.length)}（${entry.ratio}%/#${entry.ratioRank}）`,
         })
-        if (selectedRows.length >= 50) break
+        if (!range && selectedRows.length >= rowsPerColumn) break
     }
-
-    const list = await renderMetaColumnCanvas(selectedRows)
-    const topLeftText = songQueryMetaLabel(Fever, skill)
-    return drawDatablock({ list, topLeftText })
-}
-
-async function drawMetaTimeRatioRankListDatablock(
-    Fever: boolean,
-    mainServer: Server,
-    matches: FuzzySearchResult,
-    matchedSongIds: Set<number> | null,
-    difficultyMask = 0b11111,
-    timeOffset = 30,
-    skill?: SongMetaSkill,
-): Promise<Canvas> {
-    if (!difficultyMask || difficultyMask == 0b00000) difficultyMask = 0b11111
-    if (matches && matchedSongIds && matchedSongIds.size === 0) {
-        return drawDatablock({ list: [], topLeftText: songQueryMetaLabel(Fever, skill) })
-    }
-
-    const level = (matches && matches['songLevels']) ? matches['songLevels'] : null
-    const metaRankingTemp = getMetaRanking(Fever, mainServer, skill);
-    if (metaRankingTemp.length === 0) {
-        return drawDatablock({ list: [], topLeftText: songQueryMetaLabel(Fever, skill) })
-    }
-    const maxMeta = metaRankingTemp[0].meta
-    const metaRanking = [...metaRankingTemp].sort((a, b) =>
-        getMetaTimeRatio(b.meta, getSongLength(b.songId), timeOffset, 1) - getMetaTimeRatio(a.meta, getSongLength(a.songId), timeOffset, 1)
-    )
-
-    const selectedRows: Array<{ song: Song; difficultyId: number; text: string }> = []
-    for (let i = 0; i < metaRanking.length; i++) {
-        const songId = metaRanking[i].songId
-        if (matchedSongIds && !matchedSongIds.has(songId)) continue
-        const difficultyId = metaRanking[i].difficulty
-        if ((difficultyMask & (1 << difficultyId)) === 0) continue
-        const song = new Song(songId)
-        if (level && !level.includes(song.difficulty[difficultyId].playLevel)) continue
-
-        const precent = Math.round((metaRanking[i].meta / maxMeta * 100) * 100) / 100
-        const metaTimeRatio = getMetaTimeRatio(metaRanking[i].meta, song.length, timeOffset, 1)
-        selectedRows.push({
-            song,
-            difficultyId,
-            text: `相对分数: ${precent}% #${metaRanking[i].rank + 1} / 时长：${formatSeconds(song.length)}（${metaTimeRatio}%/#${i + 1}）`,
-        })
-        if (selectedRows.length >= 50) break
-    }
-
-    const list = await renderMetaColumnCanvas(selectedRows)
-    const topLeftText = songQueryMetaLabel(Fever, skill)
-    return drawDatablock({ list, topLeftText })
+    return selectedRows
 }
 
 function getMetaTimeRatio(meta:number,songLength,timeOffset:number=30,round:number=1):number{

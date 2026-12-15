@@ -536,8 +536,11 @@ export function getMetaRanking(Fever: boolean, mainServer: Server, skill?: SongM
         }
     }
     songRankList.sort((a, b) => b.meta - a.meta);
-    for (let i = 0; i < songRankList.length; i++) {
-        songRankList[i].rank = i;
+    // 同分共享组内首个名次（1、2、2、4），忽略算分产生的浮点误差。
+    for (let i = 1; i < songRankList.length; i++) {
+        const previousRank = songRankList[i - 1].rank;
+        songRankList[i].rank = Math.abs(songRankList[i].meta - songRankList[previousRank].meta) < 1e-9
+            ? previousRank : i;
     }
 
     if (isDefaultSkill) {

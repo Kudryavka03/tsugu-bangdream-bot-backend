@@ -50,6 +50,7 @@ tests/*
 !/tests/legacy-tsugu.test.js
 !/tests/search-player-rank.test.js
 !/tests/song-chart-query.test.js
+!/tests/song-meta-rank.test.js
 tmp-time-preview/*
 tests/event-score-leader.test.js
 tests/event-team-power.test.js
