@@ -7,6 +7,7 @@ export type CalculationMode = typeof calculationModes[number]
 export interface CalculationOptions {
     solverPreference?: SolverPreference
     hitTiming?: boolean
+    normalMainDeck?: boolean
 }
 
 export interface OptimizerResult {

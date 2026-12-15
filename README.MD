@@ -64,7 +64,7 @@ npm run build
 
 发送 `开始计算` 按已选活动、卡池和歌曲计算队伍。普通结果的 `击打详情` 显示正常击打的分数、最佳站位和原谱。单曲选择「击打优化」或在组队时加 `--timing`，才会优化按键时机。用 `击打详情 计算ID 2` 查看组曲第二首的谱面及累计连击、分数。计算 ID 有效期为 24 小时，任何持有 ID 的用户均可查看，无需指定区服或绑定账号。详见[开始计算与击打详情](team-server/README.md#开始计算与击打详情)。
 
-发送 `击打计算` 用最新主队查看当前活动歌榜曲的整首谱面。多首时先选歌，也可用 `击打计算 Amore ex` 指定曲名和难度。详细用法见[击打计算](FrontEnd/koishi-plugin-tsugu-bangdream-bot/docs/api.md#击打计算)。`npm run build` 会将子模块中的谱面判定与回放校验逻辑打包进 dist。
+发送 `击打计算` 用最新主队查看当前活动歌榜曲的整首谱面。多首时先选歌，也可用 `击打计算 Amore ex` 指定曲名和难度。默认优化击打时机，加 `-n` 或 `--normal` 查看正常击打分数和最佳站位，例如 `微操计算 Amore ex -n`。详细用法见[击打计算](FrontEnd/koishi-plugin-tsugu-bangdream-bot/docs/api.md#击打计算)。`npm run build` 会将子模块中的谱面判定与回放校验逻辑打包进 dist。
 
 > 对于预测线2，请安装Python 3.13+版本，然后进入MYCX_1000目录运行predictMain.bat脚本
 ## 📖 文章

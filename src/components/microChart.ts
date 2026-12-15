@@ -1,32 +1,42 @@
-import { join } from 'node:path'
-import { Canvas, CanvasRenderingContext2D as Context, Image } from 'skia-canvas'
+import { Canvas, CanvasRenderingContext2D as Context } from 'skia-canvas'
 import { assetsRootPath } from '@/config'
-import { loadImageFromPath } from '@/image/utils'
-import { drawCrispImage } from '@/image/resample'
+import { drawNote, drawRibbons, loadSprites } from './chartDrawing'
 import { setFontStyle } from '@/image/text'
 import type { HitPage, RegularRow, TimingRow } from '@/teamBuilder/timingTypes'
 import { chartClock, type ChartEvent } from '@/teamBuilder/regularChart'
-
-const skins = ['Single', 'Skill', 'Long', 'Tick', 'Flick', 'FlickTop', 'LeftArrow', 'LeftArrowEnd', 'RightArrow', 'RightArrowEnd'] as const
-type Sprites = Record<typeof skins[number], Image>
-let sprites: Promise<Sprites>
-function loadSprites() {
-    return sprites ??= Promise.all(skins.map(async name => [
-        name, await loadImageFromPath(join(assetsRootPath, 'SongChart', 'note', name + '.png')),
-    ])).then(entries => Object.fromEntries(entries) as Sprites).catch(error => {
-        sprites = undefined
-        throw error
-    })
-}
+import { mirrorMicroPoint } from '@/teamBuilder/microChartData'
+import { isDrawableChart, preparePreview, type PreviewEvent } from './previewChart'
 
 const skillColors = ['#ff646c', '#3fd9ff', '#ffd14c', '#b28cff', '#3be6ad', '#ff9855']
 type Point = { lane: number, time: number }
 type Box = { x: number, y: number, w: number, h: number, important?: boolean }
+type DrawRow = (TimingRow | RegularRow) & { charge?: boolean, singleOff?: boolean }
+
+// A timing replay can order simultaneous notes differently from the preview.
+// Match by chart time and lane, never by combo, hit time or array position.
+function displayRows(data: HitPage, preview: ReturnType<typeof preparePreview>): DrawRow[] {
+    const notes = new Map<number, typeof preview.rows[number]['notes']>()
+    for (const row of preview.rows) notes.set(Math.round(row.time * 1e6), row.notes)
+    return data.allRows.map(row => {
+        const note = notes.get(Math.round(row.time * 1e6))?.find(n => n.lane + 1 === row.lane)
+        if (!note) return row
+        return {
+            ...row,
+            direction: note.direction ?? row.direction,
+            width: note.direction ? note.width ?? 1 : row.width,
+            charge: note.charge,
+            singleOff: note.type === 'SingleOff',
+        }
+    })
+}
 
 // Hidden slide bends aren't scored. Keep their fractional lanes for the ribbon
 // only, so visual bends never affect the replay's key indices or coverage.
-function geometry(data: HitPage, chart: ChartEvent[], duration: number) {
-    const { tempos, at } = chartClock(chart)
+function geometry(data: HitPage, chart: ChartEvent[], duration: number, mirror: boolean) {
+    const source = chart as PreviewEvent[]
+    const preview = isDrawableChart(source) ? preparePreview(source) : undefined
+    const legacy = preview ? undefined : chartClock(chart)
+    const tempos = preview?.tempos ?? legacy.tempos
     const beats: number[] = []
     const paths: Point[][] = []
     if (tempos[0]?.beat === 0) {
@@ -36,36 +46,25 @@ function geometry(data: HitPage, chart: ChartEvent[], duration: number) {
             const step = Math.max(60 / bpm, 0.05)
             for (let t = time; t < end; t += step) beats.push(t)
         }
-        for (const event of chart) {
-            if (event.connections?.length > 1) {
-                paths.push(event.connections.map(p => ({ time: at(p.beat), lane: p.lane + 1 })))
+        if (preview) {
+            for (const ribbon of preview.ribbons) {
+                paths.push(ribbon.map(p => ({ time: p.time, lane: p.lane + 1 })))
+            }
+        } else {
+            // Older saved runs can carry only a tempo map and partial connections.
+            for (const event of chart) {
+                if (event.connections?.length > 1) {
+                    paths.push(event.connections.map(p => ({ time: legacy.at(p.beat), lane: p.lane + 1 })))
+                }
             }
         }
     }
     if (!paths.length) {
         for (const edge of data.connections) paths.push([data.allRows[edge.before - 1], data.allRows[edge.after - 1]])
     }
-    return { beats, paths }
-}
-
-function drawNote(ctx: Context, images: Sprites, row: TimingRow | RegularRow, x: number, y: number, lane: number) {
-    const draw = (image: Image, cx: number, cy: number, width = lane) => {
-        const height = Math.max(lane * 0.13, width * image.height / image.width)
-        drawCrispImage(ctx, image, cx - width / 2, cy - height / 2, width, height)
-    }
-    if (row.direction) {
-        const left = row.direction === 'Left'
-        const dx = left ? -lane : lane
-        const count = row.width ?? 1
-        for (let i = 0; i < count; i++) draw(left ? images.LeftArrow : images.RightArrow, x + i * dx, y)
-        draw(left ? images.LeftArrowEnd : images.RightArrowEnd, x + dx * (count - 0.3), y, lane * 0.4)
-    } else if (row.visualType === 'flick') {
-        draw(images.Flick, x, y)
-        draw(images.FlickTop, x, y - lane * 0.31, lane * 0.56)
-    } else {
-        draw(row.trigger ? images.Skill : row.visualType === 'hold' ? images.Long :
-            row.visualType === 'slide-middle' ? images.Tick : images.Single, x, y)
-    }
+    const rows: DrawRow[] = preview ? displayRows(data, preview) : data.allRows
+    if (mirror) return { beats, paths: paths.map(path => path.map(mirrorMicroPoint)), rows: rows.map(mirrorMicroPoint) }
+    return { beats, paths, rows }
 }
 
 // Every marked note gets a label. Prefer the gap on its own row. For chords,
@@ -130,16 +129,19 @@ function annotations(ctx: Context, height: number, left: number, right: number, 
 /** Full chart in reading order: bottom to top, then left to right.
  * Positions and simultaneous hits belong to the source chart. The rings give
  * the offsets from its Perfect reference frames, in the chosen display FPS. */
-export async function drawMicroChart(data: HitPage, skillLabels: string[], width: number, rawChart: ChartEvent[] = []): Promise<Canvas> {
-    const images = await loadSprites()
+export async function drawMicroChart(data: HitPage, skillLabels: string[], width: number, rawChart: ChartEvent[] = [], mirror = false): Promise<Canvas> {
+    const images = await loadSprites(assetsRootPath)
     const duration = Math.ceil(data.allRows[data.allRows.length - 1].time + 0.25)
     const columns = Math.max(3, Math.min(16, Math.round(Math.sqrt(duration * 1.08))))
     const span = duration / columns
     const colWidth = width / columns
     const lane = colWidth / 8.7
     const size = Math.min(width / 150, lane * 0.7)
-    const margin = Math.max(size, lane * 0.66)
-    const height = Math.ceil(Math.max(0.48, Math.min(2, span * 0.071)) * width + 2 * margin)
+    // Keep space for timing marks outside the chart's time axis. No lane,
+    // skill band or ribbon is extended into this area.
+    const margin = Math.ceil(Math.max(size, lane * 0.66))
+    const trackHeight = Math.ceil(Math.max(0.48, Math.min(2, span * 0.071)) * width)
+    const height = trackHeight + 2 * margin
     const canvas = new Canvas(width, height)
     canvas.gpu = false
     const ctx = canvas.getContext('2d')
@@ -147,7 +149,7 @@ export async function drawMicroChart(data: HitPage, skillLabels: string[], width
     ctx.fillRect(0, 0, width, height)
     ctx.textBaseline = 'middle'
     ctx.lineJoin = 'round'
-    const { beats, paths } = geometry(data, rawChart, duration)
+    const { beats, paths, rows: chartRows } = geometry(data, rawChart, duration, mirror)
     const bands = data.skills.map(s => ({
         ...s, color: skillColors[s.index - 1], label: '#' + s.index + ' ' + (skillLabels[s.index - 1] ?? '') +
             ' 覆盖' + data.allRows.filter(r => r.skill === s.index).length,
@@ -157,13 +159,17 @@ export async function drawMicroChart(data: HitPage, skillLabels: string[], width
         const start = c * span, end = (c + 1) * span
         const left = colWidth * c + lane * 0.45, right = left + 7 * lane
         const x = (l: number) => left + (l - 0.5) * lane
-        const y = (t: number) => height - margin - (t - start) * (height - 2 * margin) / span
+        const y = (t: number) => height - margin - (t - start) * trackHeight / span
         const here = (t: number) => start <= t && t < end
-        const rows = data.allRows.filter(row => here(row.time))
+        const rows = chartRows.filter(row => here(row.time))
         const line = (t: number, color: string, thickness: number) => {
             ctx.fillStyle = color
             ctx.fillRect(left, y(t) - thickness / 2, right - left, thickness)
         }
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(left - 2, margin, right - left + 4, trackHeight)
+        ctx.clip()
         for (const band of bands) {
             if (band.start >= end || band.end < start) continue
             const top = band.end >= end ? 0 : y(band.end)
@@ -193,40 +199,15 @@ export async function drawMicroChart(data: HitPage, skillLabels: string[], width
             }
         }
 
-        // A single closed path per ribbon keeps adjacent hidden sections
-        // seamless. Extend the exact lane at each cut through the margin.
-        ctx.save()
-        ctx.beginPath()
-        ctx.rect(left, 0, right - left, height)
-        ctx.clip()
-        ctx.fillStyle = '#25c13176'
-        for (const path of paths) {
-            if (path[0].time >= end || path[path.length - 1].time < start) continue
-            const half = lane * 0.39
-            const points: { x: number, y: number }[] = []
-            for (let i = 0; i < path.length; i++) {
-                const a = path[i - 1], b = path[i]
-                if (b.time < start) continue
-                const cross = (t: number) => x(a.lane + (b.lane - a.lane) * (t - a.time) / (b.time - a.time))
-                if (a && a.time < start) points.push({ x: cross(start), y: height })
-                if (b.time >= end) {
-                    points.push({ x: cross(end), y: 0 })
-                    break
-                }
-                points.push({ x: x(b.lane), y: y(b.time) })
-            }
-            ctx.beginPath()
-            for (const p of points) ctx.lineTo(p.x - half, p.y)
-            for (let i = points.length - 1; i >= 0; i--) ctx.lineTo(points[i].x + half, points[i].y)
-            ctx.closePath()
-            ctx.fill()
-        }
+        drawRibbons(ctx, paths, { start, end, left, right, lane, x, y })
         ctx.restore()
-
         const blocked: Box[] = []
         for (const row of rows) {
             const cx = x(row.lane), cy = y(row.time)
-            drawNote(ctx, images, row, cx, cy, lane)
+            const type = row.visualType === 'flick' ? 'Flick' : row.trigger ? 'Skill' :
+                row.visualType === 'hold' ? 'Long' : row.visualType === 'slide-middle' ? 'Tick' :
+                row.singleOff ? 'SingleOff' : 'Single'
+            drawNote(ctx, images, { ...row, type }, cx, cy, lane)
             const dx = ((row.width ?? 1) - 1) * lane * (row.direction === 'Left' ? -1 : 1)
             const r = row.offset ? lane * 0.59 : lane * 0.25
             blocked.push({ x: cx + Math.min(0, dx) - lane / 2, y: cy - r, w: lane + Math.abs(dx), h: 2 * r, important: !!row.offset })

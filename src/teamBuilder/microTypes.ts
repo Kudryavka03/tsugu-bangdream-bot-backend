@@ -10,5 +10,6 @@ export interface MicroSummary {
     player: Pick<playerDetail, 'characterBouns'>
     mainServer: Server
     useEasyBG: boolean
+    mirror?: boolean
     width: number
 }

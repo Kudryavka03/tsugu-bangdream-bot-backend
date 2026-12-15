@@ -10,6 +10,7 @@ import { TeamError, isCalculationId, microCalculation, teamCalculation, teamCont
 import { cardGrowth, difficultyId, integer, ptRequest, solverPreference, songMask, supportBonus, temporarySongs } from './teamInput'
 import { formatTeamResult } from './teamResults'
 import { detailPanel, detailRequest, frameArguments, microHelp, microPanel, microRequest, type MicroOptions } from './teamTiming'
+import { chartMirrorArgs, MIRROR_CANCELLED_NOTICE, resolveChartMirrorState } from './songChart'
 import { compositionPanel, type QQPanel } from './qqActions'
 import { replyWithActions } from '../qqCards'
 import { markTeamCommand, notifyCalculating } from '../teamReply'
@@ -41,6 +42,8 @@ const guide = [
     '　 开始计算 auto --timing　自动组队后按本次选卡和道具优化站位与击打时机',
     '　 击打详情 计算ID [曲位]　公开查看本次得分与站位，组曲可选 1、2、3',
     '　 击打计算　查看本服歌榜曲全谱及提前、延后的击打时机，无需导入卡池',
+    '　 击打计算 -n　查看正常击打得分和最佳站位，不优化击打时机',
+    '　 微操计算 650 sp -m　切换本次谱面方向，击打详情也可用 -m',
     '　 击打计算 Amore ex -60　临时指定曲目和难度，按 60 帧/秒显示，默认 -120',
     '　 查组队 287 2　查看已保存的第 2 个方案',
     '组队PT　最大化平均 PT',
@@ -154,7 +157,7 @@ async function account(config: Config, session: Session<'tsugu'>, options: Accou
         throw new BindingRequired(message, user.mainServer)
     }
     if (!isServer(mainServer)) throw new TeamError('无法确定服务器，请用「玩家状态列表」检查绑定序号。')
-    if (publicQuery) return { mainServer }
+    if (publicQuery) return { player: { mainServer }, defaultMirror: false }
     if (!Array.isArray(user?.userPlayerList)) throw new TeamError('读取玩家绑定失败，请检查用户数据库连接。')
     if (index === undefined && !user.userPlayerList.some(p => Number(p.server) === mainServer)) {
         throw new BindingRequired(`尚未绑定${serverNameFullList[mainServer]}玩家`, user.mainServer)
@@ -164,10 +167,25 @@ async function account(config: Config, session: Session<'tsugu'>, options: Accou
     if (!Number.isSafeInteger(playerId) || playerId < 1 || Number(player?.server) !== mainServer) {
         throw new TeamError('绑定序号无效或与指定服务器不符，请用「玩家状态列表」查看。')
     }
-    return { playerId, mainServer }
+    return { player: { playerId, mainServer }, defaultMirror: !!user.defaultMirrorChart }
+}
+
+// Public calculation IDs must work without an account or a remote DB lookup.
+// Their buttons are evaluated against the viewer's locally available preference.
+function publicMirror(session: Session<'tsugu'>) {
+    return !!session.user?.tsugu?.defaultMirrorChart
+}
+
+function chartDisplay(defaultMirror: boolean, requested: boolean) {
+    const { effectiveMirror, mirrorCancelledByDefault } = resolveChartMirrorState(defaultMirror, requested)
+    return {
+        mirror: defaultMirror || requested ? effectiveMirror : undefined,
+        reply: (items: unknown[]) => paresMessageList(mirrorCancelledByDefault ? [MIRROR_CANCELLED_NOTICE, ...items] : items),
+    }
 }
 
 const eventOption = '-e, --event <活动ID:posint> 指定活动'
+const mirrorOption = '-m, --mirror 切换本次谱面方向，默认镜像时显示原谱'
 const songsOption = '--songs <曲目:string> 临时选曲，如 232ex,86sp,669hd，不修改已保存的选曲'
 const supportOption = '--support <综合力:integer> 任务活动所需的支援队综合力'
 const ptHelp = '默认使用所选活动和歌曲。任务、试炼或 5v5 活动需用 --event 和 --songs 指定，任务活动还需 --support。'
@@ -192,13 +210,15 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
             .option('index', '-i, --index <序号:posint> 临时使用玩家状态列表中的账号')
     }
     type Reply = ReturnType<typeof paresMessageList> | string
+    type Player = Awaited<ReturnType<typeof account>>['player']
     async function run(session: Session<'tsugu'>, options: AccountOptions,
-        action: (player: Awaited<ReturnType<typeof account>>) => Promise<Reply>, publicQuery = false) {
-        let player: Awaited<ReturnType<typeof account>>
+        action: (player: Player, defaultMirror: boolean) => Promise<Reply>, publicQuery = false) {
+        let player: Player
         let reply: Reply
         try {
-            player = await account(config, session, options, publicQuery)
-            reply = await action(player)
+            const current = await account(config, session, options, publicQuery)
+            player = current.player
+            reply = await action(player, current.defaultMirror)
         } catch (error) {
             if (error instanceof BindingRequired) return bindingPrompt(config, session, error.mainServer, error.message, 'team')
             if (!(error instanceof TeamError)) throw error
@@ -310,13 +330,14 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
         .option('eventId', eventOption)
         .option('solver', '--solver <模式:string> 兼容旧版 auto、exact、fast')
         .option('hitTiming', '-t, --timing 组队后按本次选卡和道具优化站位与击打时机')
+        .option('mirror', mirrorOption)
         .option('text', '--text 输出文字和可复制的配队参数')
         .option('songs', songsOption)
         .usage('发送「开始计算」选择模式。组曲可用 auto、fast 或 full 指定组队算法。默认按正常击打出分，只有加 --timing 才优化击打时机。用 -60 或 -120 设置详情显示帧率。用「击打详情 计算ID」查看谱面。保存方案用 -e 指定活动，-s 后填写备注。')
         .example('开始计算 full 287')
         .example('开始计算 fast --text')
         .example('开始计算 fast --timing -60')
-        .action(({ session, options, source }, ...args) => run(session, options, async player => {
+        .action(({ session, options, source }, ...args) => run(session, options, async (player, defaultMirror) => {
             // Preserve remarks starting with a mode name, e.g. 开始计算 -s fast 方案.
             const beforeSave = source?.split(/(?:^|\s)(?:-s|--save)(?=\s|$)/, 1)[0]
             const modeBeforeSave = beforeSave?.split(/\s+/).some(isMode)
@@ -333,7 +354,8 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
             // Preserve direct calls using the legacy options. Never copy save options or remarks to a keyboard.
             if (!mode && options.solver === undefined && !options.save && !options.text && !options.hitTiming && options.songs === undefined) {
                 const context = await teamContext(config, { ...player, eventId, ...calculationBinding(session, config) })
-                const panel = modePanel(context, accountSuffix(options, player.mainServer, true), fps, session.stripped?.prefix)
+                const suffix = (options.mirror ? ' -m' : '') + accountSuffix(options, player.mainServer, true)
+                const panel = modePanel(context, suffix, fps, session.stripped?.prefix)
                 return replyWithActions(session, config, [], panel, 'team')
             }
             const text = !!options.text || options.songs !== undefined
@@ -349,27 +371,31 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
             await notifyCalculating(session)
             const result = await teamCalculation(config, payload)
             const prefix = session.stripped?.prefix || ''
+            const toggle = resolveChartMirrorState(defaultMirror, options.mirror).effectiveMirror !== publicMirror(session)
             if ('result' in result) {
-                const hint = `击打详情 ${result.calculationId}`
+                const hint = `击打详情 ${result.calculationId}${toggle ? ' -m' : ''}`
                 return `${formatTeamResult('maximize', result.result)}\n计算 ID ${result.calculationId} · 查看谱面「${prefix}${hint}」`
             }
             if (options.save && !save) result.list.unshift('保存方案需要权限等级 5，本次仅计算。\n')
-            return replyWithActions(session, config, result.list, detailPanel(result, prefix), 'team')
+            return replyWithActions(session, config, result.list, detailPanel(result, prefix, undefined, false, toggle), 'team')
         }))
 
     async function showDetail(session: Session<'tsugu'>, args: string[], options: AccountOptions & MicroOptions) {
         try {
             const request = detailRequest(args, options)
-            const display = async (owner = {}) => {
-                const result = await teamDetail(config, { ...owner, ...request })
-                if ('list' in result) return paresMessageList(result.list)
-                const panel = detailPanel(result, session.stripped?.prefix, result.choices, request.text)
+            const display = async (defaultMirror: boolean, owner = {}) => {
+                const chart = chartDisplay(defaultMirror, !!options.mirror)
+                const result = await teamDetail(config, { ...owner, ...request, mirror: chart.mirror })
+                if ('list' in result) return chart.reply(result.list)
+                const toggle = !!chart.mirror !== publicMirror(session)
+                const panel = detailPanel(result, session.stripped?.prefix, result.choices, request.text, toggle)
                 return replyWithActions(session, config, [], panel, 'team')
             }
             // An explicit ID is public and picks its own server. Only the
             // caller's latest result requires looking up a bound account.
-            if (request.calculationId) return await display()
-            return run(session, options, player => display({ ...player, ...calculationBinding(session, config) }))
+            if (request.calculationId) return await display(publicMirror(session))
+            return run(session, options, (player, defaultMirror) =>
+                display(defaultMirror, { ...player, ...calculationBinding(session, config) }))
         } catch (error) {
             if (error instanceof TeamError) return error.message
             throw error
@@ -378,31 +404,44 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
 
     bound('击打详情', '按原计算模式查看得分、最佳站位和谱面', { strictOptions: true })
         .option('eventId', eventOption)
+        .option('mirror', mirrorOption)
         .option('slot', '--slot <曲位:posint> 组曲曲位 1 至 3')
         .option('text', '--text 返回文字版')
         .usage('击打详情 [计算ID] [曲位]。持有计算 ID 即可查看，无需绑定或指定服务器。省略 ID 查看自己最近一次计算。组曲可指定第 1、2 或 3 首。常规结果沿用正常击打得分，不计算按键偏移。记录有效期 24 小时。')
         .example('击打详情')
         .example('击打详情 T0123456789ab 2')
-        .action(({ session, options }, ...args) => showDetail(session, args, options))
+        .example('微操详情 T0123456789ab 2 -m')
+        .action(({ session, options }, ...input) => {
+            const { args, requested } = chartMirrorArgs(input, options.mirror)
+            return showDetail(session, args, { ...options, mirror: requested })
+        })
 
-    bound('击打计算', '计算击打优化并展示谱面，帧率可选 -60 或 -120（默认）', { strictOptions: true })
+    bound('击打计算', '默认优化击打时机，加 -n 查看正常击打得分和最佳站位', { strictOptions: true })
         .option('eventId', eventOption)
         .option('difficulty', '-d, --difficulty <难度:string> EZ、NM、HD、EX 或 SP')
         .option('slot', '--slot <曲位:posint> 组曲中查看或替换的曲位 1 至 3')
+        .option('normal', '-n, --normal 计算正常击打得分，不优化按键时机')
+        .option('mirror', mirrorOption)
         .option('text', '--text 返回文字版')
         .usage(microHelp)
         .example('击打计算')
         .example('击打计算 Amore ex -60')
+        .example('微操计算 Amore ex -n')
+        .example('微操计算 650 sp -m')
         .example('击打计算 801 ex -e 332')
-        .action(({ session, options }, ...args) => {
-            if (isCalculationId(args[0])) return showDetail(session, args, options)
-            return run(session, options, async player => {
+        .action(({ session, options }, ...input) => {
+            const { args, requested } = chartMirrorArgs(input, options.mirror)
+            if (isCalculationId(args[0])) return showDetail(session, args, { ...options, mirror: requested })
+            return run(session, options, async (player, defaultMirror) => {
                 const request = microRequest(args, options)
-                const result = await microCalculation(config, { ...player, ...request, ...calculationBinding(session, config) })
-                if (result.list) return paresMessageList(result.list)
+                const chart = chartDisplay(defaultMirror, requested)
+                const result = await microCalculation(config, {
+                    ...player, ...request, mirror: chart.mirror, ...calculationBinding(session, config),
+                })
+                if (result.list) return chart.reply(result.list)
                 // Live song confirmation stays private and preserves the account.
                 const suffix = accountSuffix(options, player.mainServer, true)
-                const panel = microPanel(result.eventId, result.choices, request, suffix, session.stripped?.prefix)
+                const panel = microPanel(result.eventId, result.choices, { ...request, mirror: requested }, suffix, session.stripped?.prefix)
                 return replyWithActions(session, config, [], panel, 'team')
             })
         })

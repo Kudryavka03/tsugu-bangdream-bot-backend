@@ -6,6 +6,12 @@ export const MIRROR_CANCELLED_NOTICE = '因为用户默认谱面设置为镜像�
 
 const DEFAULT_MIRROR_TRUTHY = new Set(['on', 'true', 'yes', '开', '开启', '打开', '启用', '是', '镜像']);
 const DEFAULT_MIRROR_FALSY = new Set(['off', 'false', 'no', '关', '关闭', '取消', '停用', '否', '非镜像', '正常', '还原']);
+const MIRROR_KEYWORDS = new Set(['mirror', 'mirrored', '镜像', '反转']);
+
+export function chartMirrorArgs(input: string[], mirror?: boolean) {
+    const args = input.filter(part => !MIRROR_KEYWORDS.has(part.toLowerCase()));
+    return { args, requested: !!mirror || args.length !== input.length };
+}
 
 export function parseDefaultMirrorMode(value: unknown): boolean | null {
     if (typeof value !== 'string') {

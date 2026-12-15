@@ -8,6 +8,7 @@ import { drawDecoratedImage, titleMatchedRoundedRectPath } from '@/image/surface
 import { GUIDE_THEME } from '@/image/theme'
 import type { MicroSummary } from '@/teamBuilder/microTypes'
 import type { ChartEvent } from '@/teamBuilder/regularChart'
+import { savedDisplayChart } from '@/teamBuilder/microChartData'
 import type { TimingPlan } from '@/teamBuilder/timingPlan'
 import { Event } from '@/types/Event'
 import { Skill } from '@/types/Skill'
@@ -52,9 +53,12 @@ export async function drawHitTiming(data: MicroSummary, chartData: ChartEvent[],
         const gutter = Math.round(50 * width / microDesignWidth)
         const framePadding = Math.round(30 * width / microDesignWidth)
         const chartWidth = width - 2 * (gutter + framePadding)
+        const display = page.calculationId && page.difficulty === 'SPECIAL'
+            ? await savedDisplayChart(page.songId, chartData) : chartData
+        const hasCharge = display.some(e => e.charge || e.connections?.some(p => p.charge && !p.hidden))
         const [summary, chart, image] = await Promise.all([
-            drawMicroSummary(data),
-            drawMicroChart(page, labels, chartWidth, chartData),
+            drawMicroSummary(data, hasCharge),
+            drawMicroChart(page, labels, chartWidth, display, data.mirror),
             data.useEasyBG ? undefined : new Event(page.eventId).getEventBGImage(),
         ])
         const framed = await frameChart(chart, framePadding)

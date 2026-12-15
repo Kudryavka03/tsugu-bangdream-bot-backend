@@ -1,11 +1,13 @@
 import { Song, difficultyName } from '@/types/Song'
 import { Band } from '@/types/Band'
 import { getServerByPriority, Server } from '@/types/Server'
-import { Bestdoriurl, assetsRootPath, globalDefaultServer, projectRoot, serverNameFullList } from '@/config';
+import { assetsRootPath, globalDefaultServer, projectRoot } from '@/config';
 import * as fs from 'fs';
 import * as path from 'path';
 import Piscina from 'piscina'
-import { callAPIAndCacheResponse } from '@/api/getApi'
+import { getPreviewChart } from '@/api/songChart'
+import { mirrorChart } from '@/components/previewChart'
+import { loadSprites } from '@/components/chartDrawing'
 
 let BestdoriPreviewPool: Piscina | null = null;
 function getBestdoriPreviewPool(): Piscina {
@@ -25,91 +27,54 @@ function getBestdoriPreviewPool(): Piscina {
     return BestdoriPreviewPool;
 }
 
+// The micro renderer runs here. The ordinary preview uses its own Skia
+// objects in the persistent worker. Each context loads its sprites once.
+export async function warmSongChart(): Promise<void> {
+    await Promise.all([
+        loadSprites(assetsRootPath),
+        getBestdoriPreviewPool().run(null, { name: 'warmPreview' }),
+    ])
+}
+
 export const MIRROR_CHART_NOTICE = '当前谱面为镜像谱面';
 
-export async function drawSongChart(songId: number, difficultyId: number, displayedServerList: Server[] = globalDefaultServer, compress: boolean,mirror?:boolean): Promise<Array<Buffer | string>> {
+export async function drawSongChart(songId: number, difficultyId: number, displayedServerList: Server[] = globalDefaultServer, compress: boolean, mirror?: boolean): Promise<Array<Buffer | string>> {
     const song = new Song(songId)
     if (!song.isExist) {
         return ['没找到这首歌']
     }
-    const songChartDownload = song.getSongChart(difficultyId)   //  Preload Charts.
-    await song.initFull()
+    // The song index already includes the title, jacket and levels. Only a
+    // newly released difficulty can require fetching a separate detail file.
+    if (!song.difficulty[difficultyId]) await song.initFull()
     if (!song.difficulty[difficultyId]) {
         return ['没找到这难度']
     }
 
     const server = getServerByPriority(song.publishedAt, displayedServerList)
     const band = new Band(song.bandId)
-    const bandName = band.bandName[server]
-    const coverBuffer = song.getSongJacketBuffer([Server.jp,Server.cn])
-    var songChart = await songChartDownload
-    if (songChart == null){
+    const bandName = band.bandName?.[server] || band.bandName?.find(Boolean)
+    const [cover, songChart] = await Promise.all([
+        song.getSongJacketBuffer([Server.jp, Server.cn]),
+        getPreviewChart(song, difficultyId),
+    ])
+    if (!Array.isArray(songChart) || !songChart.length) {
         return ['谱面数据没法下载，再试一次看看']
     }
-    // 没有并行的可能。
-    /*
-    const tempcanv = await BestdoriPreview.DrawPreview({
+    const isMirrored = Boolean(mirror);
+    const meta = {
         id: song.songId,
-        title: song.musicTitle[server],
+        title: song.musicTitle?.[server] || song.musicTitle?.find(Boolean),
         artist: bandName,
-        author: song.detail.lyricist[server],
+        length: song.length,
         level: song.difficulty[difficultyId].playLevel,
         diff: difficultyName[difficultyId],
-        cover: song.getSongJacketImageURL(displayedServerList)
-    }, songChart as any)
-    */
-   var chartData = cloneChartData(songChart as any);
-   const isMirrored = Boolean(mirror);
-   if (isMirrored) mirrorCharts(chartData)
-   const {buffer } = await getBestdoriPreviewPool().run({
-    meta:{id: song.songId,
-    title: song.musicTitle[server],
-    artist: bandName,
-    author: song.detail.lyricist[server],
-    level: song.difficulty[difficultyId].playLevel,
-    diff: difficultyName[difficultyId],
-    cover: await coverBuffer,
-    mirror: isMirrored,
-    compress: compress !== false,
-    },chartData},{name:'DrawPreview'})
-    //console.log(buffer.buffer, buffer.byteOffset, buffer.length)
-    const chartBuffer = Buffer.from(buffer.buffer);
+        mirror: isMirrored,
+        compress: compress !== false,
+    }
+    const { buffer } = await getBestdoriPreviewPool().run({
+        meta: { ...meta, cover },
+        chartData: isMirrored ? mirrorChart(songChart) : songChart,
+    }, { name: 'DrawPreview' })
+    const chartBuffer = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength)
     return isMirrored ? [MIRROR_CHART_NOTICE, chartBuffer] : [chartBuffer]
-/*
-    let buffer:Buffer
-    if( compress!=undefined && compress){
-        buffer = await tempcanv.toBuffer('jpeg',{quality:0.5})
-    }
-    else{
-        buffer = await tempcanv.toBuffer('png')
-    }
-*/
-    //return [buffer]
-}
-const totalCountsLane =  7 - 1
-function cloneChartData(chartData){
-    return JSON.parse(JSON.stringify(chartData))
-}
-function mirrorCharts(chartData){
-    function mirrorLane(data){
-        if (!data || typeof data !== 'object') {
-            return;
-        }
-        if (data.lane!== undefined) {
-            data.lane = totalCountsLane - data.lane
-            if (data.direction === 'Left') data.direction = 'Right'
-            else if (data.direction === 'Right') data.direction = 'Left'
-        }
-        else{
-            for(let key of (Object.keys(data))){
-                mirrorCharts(data[key])
-            }
-        }
-    }
-    if (!chartData || typeof chartData !== 'object') {
-        return;
-    }
-    for(let obj of chartData){
-        mirrorLane(obj)
-    }
 }

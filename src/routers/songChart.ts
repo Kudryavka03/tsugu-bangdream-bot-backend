@@ -55,10 +55,15 @@ export async function commandSongChart(displayedServerList: Server[], songId: an
         if (Object.keys(fuzzySearchResult).length === 0) {
             return ['错误: 没有有效的关键词'];
         }
-        const tempSongList = matchSongList(fuzzySearchResult, displayedServerList)
+        const candidates = matchSongList(fuzzySearchResult, displayedServerList)
+        // Resolve the title first, then choose between its available versions.
+        // A single result still gets the normal detail refresh in drawSongChart.
+        const tempSongList = candidates.length > 1
+            ? candidates.filter(song => song.difficulty[difficultyId])
+            : candidates
 
         if (tempSongList.length == 0) {
-            return ['没有搜索到符合条件的歌曲']
+            return [candidates.length ? '没找到这难度' : '没有搜索到符合条件的歌曲']
         }
         else if (tempSongList.length == 1) {
             var songIdNum = tempSongList[0].songId
@@ -66,10 +71,12 @@ export async function commandSongChart(displayedServerList: Server[], songId: an
         }
         else if (tempSongList.length > 1) {
 
-            var result = await drawSongList(fuzzySearchResult,displayedServerList,compress,'搜索存在多个结果，建议改用歌曲ID进行谱面搜索：')
+            const matches = tempSongList.length === candidates.length ? fuzzySearchResult
+                : { songId: tempSongList.map(song => song.songId) }
+            var result = await drawSongList(matches,displayedServerList,compress,'搜索存在多个结果，建议改用歌曲ID进行谱面搜索：')
                 if (result == null){
                     result = (await piscina.drawList.run({
-                        matches: fuzzySearchResult,
+                        matches,
                         displayedServerList,
                         compress,
                         message:'搜索存在多个结果，建议改用歌曲ID进行谱面搜索：'

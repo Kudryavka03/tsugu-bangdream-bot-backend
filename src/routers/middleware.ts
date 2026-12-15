@@ -11,6 +11,11 @@ function isTeamRequest(req: Request) {
     return /^\/(?:calcResult|teamBuildDetail)(?:\/|$)/i.test(req.baseUrl + req.path);
 }
 
+// The high-frequency cutoff feed is mounted on both HTTP listeners.
+export function isCutoffAppendRequest(req: Request) {
+    return req.method === 'POST' && /^\/cutoffCache\/append\/?$/i.test(req.baseUrl + req.path);
+}
+
 export const jsonRequestBodyMiddleware: RequestHandler[] = [
     express.json({
         verify(req, _res, body) {
@@ -18,7 +23,7 @@ export const jsonRequestBodyMiddleware: RequestHandler[] = [
         },
     }),
     (req, _res, next) => {
-        if (requestsWithJsonBody.delete(req) && !isTeamRequest(req)) {
+        if (requestsWithJsonBody.delete(req) && !isTeamRequest(req) && !isCutoffAppendRequest(req)) {
             let body: string;
             try {
                 body = JSON.stringify(req.body, (key, value) =>
@@ -33,9 +38,9 @@ export const jsonRequestBodyMiddleware: RequestHandler[] = [
 ];
 
 export const middleware = (req: Request, res: Response, next: NextFunction) => {
+    const quiet = isCutoffAppendRequest(req);
     const requestTime = Date.now();
-    const requestTimeString = formatLogTime(requestTime);
-    console.log(`[${requestTimeString}] [Request] ${req.ip} ${req.baseUrl}${req.path}`);
+    if (!quiet) console.log(`[${formatLogTime(requestTime)}] [Request] ${req.ip} ${req.baseUrl}${req.path}`);
 
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
@@ -44,6 +49,7 @@ export const middleware = (req: Request, res: Response, next: NextFunction) => {
             isTeamRequest(req) ? `${details.length} error(s)` : details);
         return res.status(400).send({ status: 'failed', data: `参数错误`, error: details });
     }
+    if (quiet) return next();
 
     // 保存原始的 send 方法
     const originalSend = res.send;

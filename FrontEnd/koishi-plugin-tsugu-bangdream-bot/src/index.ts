@@ -428,7 +428,7 @@ export function apply(ctx: Context, config: Config) {
     });
     registerCommand('默认镜像谱面 [mode:string]', '查看或设置是否默认镜像谱面（仅对当前用户生效）', cmdConfig)
         .alias('设置默认镜像谱面', '默认镜像')
-        .usage('设置当前用户在查谱面时是否默认生成镜像谱面。不填参数可查看当前状态，参数支持 on/off 或 开启/关闭。')
+        .usage('设置当前用户在查谱面、击打计算和击打详情时是否默认生成镜像谱面。不填参数可查看当前状态，参数支持 on/off 或 开启/关闭。')
         .example('默认镜像谱面 : 查看当前默认镜像谱面设置')
         .example('默认镜像谱面 on : 开启默认镜像谱面')
         .example('默认镜像谱面 off : 关闭默认镜像谱面')
@@ -892,22 +892,23 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchSong_1.commandSong)(config, tsuguUserData.displayedServerList, parsed.value.searchText, tsuguUserData.mainServer);
         return (0, utils_1.paresMessageList)(list);
     });
-    registerCommand("查谱面 [songId:string] [...difficultyArgs:string]", "查谱面", cmdConfig)
+    registerCommand("查谱面 [songId:string] [...titleOrDifficulty:string]", "查谱面", cmdConfig)
         .option('mirror', '-m 镜像谱面')
         .option('defaultMirror', '-M, --default-mirror [mode:string] 设置是否默认镜像谱面（仅对当前用户生效，支持 on/off/开/关/开启/关闭）')
         .userFields(['tsugu'])
         .usage([
-            '根据曲目ID与难度查询谱面信息。',
+            '按曲名或曲目 ID 查谱面。曲名可以含空格，难度放在最后，省略时默认 EX。曲名本身以难度词结尾时请用引号括住完整曲名。',
             '可用 -m 或 镜像 生成镜像谱面；若当前用户已开启默认镜像谱面且再次传入镜像选项，本次将生成非镜像谱面。',
             '可用 查谱面 --default-mirror on/off 或 默认镜像谱面 开启/关闭 设置当前用户的默认镜像谱面偏好（仅对当前用户生效）。',
         ].join('\n'))
         .example('查谱面 1 :返回1号曲的谱面')
         .example('查谱面 1 expert :返回1号曲的expert难度谱面')
+        .example('查谱面 [FULL] FIRE BIRD ex')
         .example('查谱面 1 expert -m :返回1号曲expert难度的镜像谱面（若用户默认镜像已开启，则本次返回非镜像谱面）')
         .example('查谱面 1 expert 镜像 :返回1号曲expert难度的镜像谱面')
         .example('查谱面 --default-mirror on :为当前用户开启默认镜像谱面')
         .example('查谱面 --default-mirror off :为当前用户关闭默认镜像谱面')
-        .action(async ({ session, options }, songId, ...difficultyArgs) => {
+        .action(async ({ session, options }, songId, ...titleOrDifficulty) => {
         let settingNotice: string | undefined;
         let overrideDefaultMirror: boolean | undefined;
 
@@ -933,36 +934,38 @@ export function apply(ctx: Context, config: Config) {
         }
 
         if (songId === '默认镜像' || songId === '默认镜像谱面') {
-            if (difficultyArgs.length === 0) {
+            if (titleOrDifficulty.length === 0) {
                 const tsuguUserData = await observeUserTsugu(session);
                 return `当前默认镜像谱面: ${tsuguUserData?.defaultMirrorChart ? '开启' : '关闭'}（仅对当前用户生效）\n使用 默认镜像谱面 on/off 或 查谱面 --default-mirror on/off 修改`;
             }
-            const parsedMode = songChart_1.parseDefaultMirrorMode(difficultyArgs[0]);
+            const parsedMode = songChart_1.parseDefaultMirrorMode(titleOrDifficulty[0]);
             if (parsedMode === null) {
                 return '错误: 无效的默认镜像谱面参数，请使用 on/off 或 开启/关闭';
             }
             return await (0, user_1.commandSwitchDefaultMirrorChart)(config, session, parsedMode);
         }
 
-        if (songId == undefined) {
+        const { args, requested: mirrorRequested } = songChart_1.chartMirrorArgs(songId == null ? [] : [songId, ...titleOrDifficulty], options.mirror);
+        if (!args.length) {
             return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help 查谱面`;
         }
         const tsuguUserData = await observeUserTsugu(session);
         const displayedServerList = tsuguUserData.displayedServerList;
         const userDefaultMirror = overrideDefaultMirror ?? Boolean(tsuguUserData?.defaultMirrorChart);
         let difficultyId;
-        const mirrorKeywords = new Set(['mirror', 'mirrored', '镜像', '反转']);
-        const mirrorRequested = !!options.mirror || difficultyArgs.some((part) => mirrorKeywords.has(part.toLowerCase()));
-        const difficultyText = difficultyArgs.filter((part) => !mirrorKeywords.has(part.toLowerCase())).join(' ');
-        if (difficultyText) {
-            const fuzzySearchResult = await (0, fuzzySearch_1.getFuzzySearchResult)(config, difficultyText);
-            if (!fuzzySearchResult['difficulty']) {
+        const last = args.at(-1);
+        if (args.length > 1 && !/\s/.test(last)) {
+            const match = await fuzzySearch_1.getFuzzySearchResult(config, last);
+            difficultyId = match?.difficulty?.[0];
+            if (difficultyId != null) {
+                args.pop();
+            } else if (/^\d+$/.test(args[0]) && args.length === 2) {
                 return '错误: 难度名未能匹配任何难度';
             }
-            difficultyId = fuzzySearchResult['difficulty'][0];
         }
+        const titleOrId = args.join(' ');
         const mirrorState = songChart_1.resolveChartMirrorState(userDefaultMirror, mirrorRequested);
-        const list = await (0, songChart_1.commandSongChart)(config, displayedServerList, songId, difficultyId, mirrorState.effectiveMirror);
+        const list = await songChart_1.commandSongChart(config, displayedServerList, titleOrId, difficultyId, mirrorState.effectiveMirror);
         const withMirrorNotice = songChart_1.applySongChartMirrorNotice(list, mirrorState);
         const finalList = settingNotice ? [settingNotice, ...withMirrorNotice] : withMirrorNotice;
         return (0, utils_1.paresMessageList)(finalList);

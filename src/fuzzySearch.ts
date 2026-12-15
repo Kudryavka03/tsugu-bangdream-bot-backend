@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import { fuzzySearchPath } from '@/config';
 import { isInteger } from '@/routers/utils';
 import { logger } from './logger';
+import type { Song } from './types/Song';
 import { parentPort, threadId, isMainThread } from 'worker_threads';
 if (!isMainThread && parentPort) {
   loadConfig()
@@ -204,7 +205,8 @@ export function insertSpaceBeforeLastCondition(input: string): string {
 }
 
 // true 使用查卡词典，event 使用活动词典，song 识别查曲的等级简写和指定难度。
-export function fuzzySearch(keyword: string, splitKeywords: boolean | 'event' | 'song' = false): FuzzySearchResult {
+export function fuzzySearch(keyword: string, splitKeywords: boolean | 'event' | 'song' = false, songs?: readonly Song[]): FuzzySearchResult {
+  const input = keyword;
   keyword = insertSpaceBeforeLastCondition(keyword);
   const songSearch = splitKeywords === 'song';
   const dictionary = splitKeywords === 'event' ? eventSearchAliases : splitKeywords === true ? cardSearchAliases : undefined;
@@ -341,6 +343,23 @@ export function fuzzySearch(keyword: string, splitKeywords: boolean | 'event' | 
 
   }
   if (difficultyIds.length > 0) matches.difficulty = difficultyIds;
+  if (songSearch && songs) {
+    // A difficulty token can belong to a title, e.g. "Special Answer".
+    // Preserve the original query shape for level, band and other filters.
+    const name = normalizeSearchName(input);
+    if (name && name !== normalizeSearchName(String(matches._all?.[0] ?? ''))) {
+      const exact = createFullNameMatcher([input]);
+      const ids = songs.filter(song => exact(song.musicTitle, song.nickname)).map(song => song.songId);
+      if (ids.length) return { songId: ids };
+    }
+    if (matches._all?.length === 1 && Object.keys(matches).every(k => k === '_all' || k === 'difficulty')) {
+      const resolved = songNameMatches(songs, String(matches._all[0]));
+      if (resolved?.length) {
+        const songId = resolved.map(song => song.songId);
+        return matches.difficulty ? { songId, difficulty: matches.difficulty } : { songId };
+      }
+    }
+  }
   console.log(matches + ' fuzzySearch Line178')
   return matches;
 }
@@ -378,6 +397,80 @@ export function createFullNameMatcher(terms: FuzzySearchResult['_all'] = []) {
       || (typeof nicknames === 'string' ? nicknames.split(',').some(matchesName)
         : Array.isArray(nicknames) && nicknames.some(matchesName))
     );
+}
+
+// Only strip explicit version markers. Other parentheses can be part of a title.
+const versionSuffix = /\s*\((?:平行歌曲|[^()]*\bver(?:sion)?\.?)\)\s*$/i;
+const parallelSuffix = /\((?:平行歌曲|(?:パラレル|parallel)\s*ver(?:sion)?\.?)\)\s*$/i;
+function baseSongTitle(title: string) {
+  return title.normalize('NFKC').replace(/^(?:\s*\[[^\]]+\])+/, '').replace(versionSuffix, '').trim();
+}
+
+// Undefined means "continue with generic fuzzy matching". An empty array is
+// a valid result for an explicit version query with no corresponding song.
+function songNameMatches(songs: readonly Song[], input: string): Song[] | undefined {
+  const term = input.normalize('NFKC').toLowerCase().trim();
+  const key = normalizeSearchName(term);
+  const parallel = key.replace(/^平行歌曲|平行歌曲$/, '');
+  if (parallel !== key) {
+    return songs.filter(song => song.musicTitle.some(title => title && parallelSuffix.test(title.normalize('NFKC')) &&
+      (!parallel || normalizeSearchName(baseSongTitle(title)) === parallel)));
+  }
+  if (/^\[[^\[\]]+\]$/.test(term)) {
+    return songs.filter(song => song.musicTitle.some(title => title?.normalize('NFKC').toLowerCase().includes(term)));
+  }
+  if (!key) return;
+  const titles = songs.filter(song => song.musicTitle.some(title => title && normalizeSearchName(title.normalize('NFKC')) === key));
+  if (titles.length) {
+    return titles.concat(songs.filter(song => !titles.includes(song) &&
+      song.musicTitle.some(title => title && normalizeSearchName(baseSongTitle(title)) === key)));
+  }
+  const exact = createFullNameMatcher([term]);
+  const aliases = songs.filter(song => exact([], song.nickname));
+  if (!aliases.length) return;
+  const compact = term.replace(/\s+/g, '');
+  if ([...compact].length < 4) return aliases;
+  return aliases.concat(songs.filter(song => !aliases.includes(song) && song.musicTitle.some(title => {
+    if (!title) return false;
+    const name = title.normalize('NFKC').toLowerCase();
+    return name.includes(term) || name.replace(/^(?:\s*\[[^\]]+\])+/, '').replace(/\s+/g, '') === compact;
+  })));
+}
+
+// Callers may pass a parsed song query, a legacy _all object or plain filters.
+// Keep the catalogue external so importing the shared parser never boots the app.
+export function matchSongs(matches: FuzzySearchResult, songs: readonly Song[], difficulty?: number): Song[] {
+  if (difficulty !== undefined) {
+    matches = { ...matches };
+    delete matches.difficulty;
+  }
+  const eligible = (song: Song) => {
+    if (difficulty === undefined) return true;
+    const chart = song.difficulty[difficulty];
+    return chart != null && (!matches.songLevels || matches.songLevels.includes(chart.playLevel))
+      && (!matches.bandId || matches.bandId.includes(song.bandId));
+  };
+  const keys = Object.keys(matches);
+  if (keys.length === 1 && matches.songId) {
+    // Preserve exact-first ordering across worker serialization.
+    const byId = new Map(songs.map(song => [song.songId, song]));
+    return [...new Set(matches.songId)].map(id => byId.get(Number(id))).filter(song => song && eligible(song));
+  }
+  if (keys.length === 1 && matches._all?.length === 1) {
+    const named = songNameMatches(songs, String(matches._all[0]));
+    if (named) return named.filter(eligible);
+  }
+  const exact = createFullNameMatcher(matches._all);
+  const fullMatches: Song[] = [], partial: Song[] = [];
+  for (const song of songs) {
+    if (!eligible(song)) continue;
+    const full = exact(song.musicTitle, song.nickname);
+    if (!full && fullMatches.length) continue;
+    if (!full && keys.length && !match(matches, song, ['songId'], true)) continue;
+    if (matches._relationStr && !checkRelationList(song.songId, matches._relationStr as string[])) continue;
+    (full ? fullMatches : partial).push(song);
+  }
+  return fullMatches.length ? fullMatches : partial;
 }
 
 export function match(matches: FuzzySearchResult, target: any, numberTypeKey: string[],disableBandCharaIdLimit = false): boolean {

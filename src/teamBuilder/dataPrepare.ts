@@ -3,6 +3,8 @@ import { Card } from '@/types/Card'
 import { Event } from '@/types/Event'
 import { Server } from '@/types/Server'
 import { Song } from '@/types/Song'
+import { getPreviewChart } from '@/api/songChart'
+import { supportsTiming } from './microChartData'
 import { AreaItemType } from '@/types/AreaItem'
 import mainAPI, { eventCharacterParameterBonusFix } from '@/types/_Main'
 import { buildResult, eventTypeList, kernelAreaItemId, playerDetail, PlayerCard, SongSelection } from './types'
@@ -35,11 +37,13 @@ async function cardData(id: number, growth: PlayerCard) {
     return { characterId, rarity, attribute, skillId, stat: values }
 }
 
-async function chartData({ songId, difficulty }: SongSelection) {
+async function chartData({ songId, difficulty }: SongSelection, micro: boolean) {
     const song = new Song(songId)
     const playLevel = song.difficulty?.[difficulty]?.playLevel
     if (!playLevel) throw new CalculationError(`歌曲 ${songId} 没有难度 ${difficulty}，请重新选曲`)
-    const data = await song.getSongChart(difficulty)
+    const data = micro
+        ? await getPreviewChart(song, difficulty, chart => supportsTiming(chart, song.notes?.[difficulty]))
+        : await song.getSongChart(difficulty)
     if (!Array.isArray(data) || !data.length) throw new CalculationError(`无法获取歌曲 ${songId} 难度 ${difficulty} 的谱面`)
     return { songId, difficulty, data, playLevel }
 }
@@ -55,7 +59,10 @@ export async function preparePayload(
     const supported = eventTypeList.includes(event.eventType) ||
         (mode !== 'maximize' && ['mission_live', 'festival', 'live_try'].includes(event.eventType))
     if (!supported) throw new CalculationError(`活动 ${eventId} 不支持该计算模式`)
-    const mainDeck = mode === 'maximize' && options.hitTiming ? player.mainDeck : undefined
+    if (options.normalMainDeck && (mode !== 'maximize' || options.hitTiming || !player.mainDeck)) {
+        throw new CalculationError('正常击打计算需要有效的玩家主队。')
+    }
+    const mainDeck = mode === 'maximize' && (options.hitTiming || options.normalMainDeck) ? player.mainDeck : undefined
     const message = checkCard(player, event.eventType, mode === 'score-range' || !!mainDeck)
     if (message) throw new CalculationError(message)
 
@@ -81,9 +88,10 @@ export async function preparePayload(
         return [id, await cardData(id, cardList[id])] as const
     })
     // The raw limitBreaks rows and chart beats are required by the Rust adapter.
+    const micro = mode === 'maximize' && !!(options.hitTiming || options.normalMainDeck)
     const [detail, charts, cards] = await Promise.all([
         event.getData().catch(() => { throw new CalculationError(`无法获取活动 ${eventId} 详情`) }),
-        Promise.all(selections.map(s => fetchDetail(() => chartData(s)))),
+        Promise.all(selections.map(s => fetchDetail(() => chartData(s, micro)))),
         Promise.all(cardRequests),
     ])
     const songs: Record<number, { difficulty: Song['difficulty'], publishedAt: string[], closedAt: string[] }> = {}
@@ -110,6 +118,7 @@ export async function preparePayload(
         server: Server[server],
         eventId,
         ...(mainDeck && { mainDeck }),
+        ...(options.normalMainDeck && { normalMainDeck: true }),
         options: { solverPreference: options.solverPreference ?? 'auto', hitTiming: options.hitTiming ?? false },
         player: {
             playerId: 0, currentEvent: eventId, eventSongs: { [eventId]: selections },
@@ -150,7 +159,8 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
     const items = result.items
     const deck = payload.mainDeck
     if (deck) {
-        verify(result.solver === 'fixedMainDeck' && result.mainDeck?.slot === deck.slot &&
+        const solver = payload.normalMainDeck ? 'normalMainDeck' : 'fixedMainDeck'
+        verify(result.solver === solver && result.mainDeck?.slot === deck.slot &&
             deck.cardIds.length === 5 && result.mainDeck.cardIds?.length === 5 &&
             deck.cardIds.every((id, i) => id === result.mainDeck.cardIds[i]))
     }

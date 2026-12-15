@@ -1,6 +1,6 @@
 import { Song, SongMetaSkill, difficultyNameList, getAllSongsCached } from "@/types/Song";
-import mainAPI, { preCacheIcon } from "@/types/_Main"
-import { match, checkRelationList, createFullNameMatcher, FuzzySearchResult } from "@/fuzzySearch"
+import { preCacheIcon } from "@/types/_Main"
+import { matchSongs, FuzzySearchResult } from "@/fuzzySearch"
 import { Canvas, Image } from 'skia-canvas'
 import { drawTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
@@ -165,44 +165,6 @@ async function renderSongList(tempSongList: Song[], displayedServerList: Server[
 }
 
 
-const disableBandCharaIdLimit = true
-// 计算歌曲模糊搜索结果
-export function matchSongList(matches: FuzzySearchResult, displayedServerList: Server[], difficulty?: number) {
-    if (difficulty !== undefined) {
-        matches = { ...matches };
-        delete matches.difficulty;
-    }
-    const matchesDifficulty = (song: Song) => {
-        if (difficulty === undefined) return true;
-        const chart = song.difficulty[difficulty];
-        return chart != null
-            && (!matches.songLevels || matches.songLevels.includes(chart.playLevel))
-            && (!matches.bandId || matches.bandId.includes(song.bandId));
-    };
-    const tempSongList: Song[] = [];
-    const fullMatches: Song[] = [];
-    const allSongs = getAllSongsCached();
-    const matchesName = createFullNameMatcher(matches._all);
-    const matchAll = Object.keys(matches).length === 0;
-
-    for (let idx = 0; idx < allSongs.length; idx++) {
-        const tempSong = allSongs[idx];
-        if (!matchesDifficulty(tempSong)) continue;
-        const isFullMatch = matchesName(tempSong.musicTitle, tempSong.nickname);
-        if (!isFullMatch && fullMatches.length > 0) continue;
-        let isMatch = isFullMatch || matchAll || match(matches, tempSong, ['songId'], disableBandCharaIdLimit);
-
-        //如果有数字关系词，则判断关系词
-        if (matches._relationStr != undefined) {
-            //如果之后范围的话则直接判断
-            if (isMatch || Object.keys(matches).length == 1) {
-                isMatch = checkRelationList(tempSong.songId, matches._relationStr as string[])
-            }
-        }
-
-        if (isMatch) {
-            (isFullMatch ? fullMatches : tempSongList).push(tempSong);
-        }
-    }
-    return fullMatches.length ? fullMatches : tempSongList;
+export function matchSongList(matches: FuzzySearchResult, _displayedServerList: Server[], difficulty?: number) {
+    return matchSongs(matches, getAllSongsCached(), difficulty);
 }

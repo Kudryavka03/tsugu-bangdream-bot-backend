@@ -8,12 +8,14 @@ export const normalHitNotice = '本次为正常击打出分，不包含击打优
 
 export const microHelp = [
     '发送「击打计算」查看当前活动歌榜曲的击打优化谱面。多首时先选歌，无需导入卡池。',
+    '加 -n 或 --normal 只计算正常击打得分和最佳站位，不优化按键时机。例如「微操计算 Amore ex -n」。',
+    '加 -m、--mirror、镜像或反转可切换本次谱面方向。已开启「默认镜像谱面」时，加 -m 查看原谱。文字版同步切换轨道和滑动方向。',
     '从左到右查看推荐站位，第三张为队长。若需调整站位，会提示摆放建议。',
     '持有计算 ID 即可用「击打详情 计算ID [曲位]」或「击打计算 计算ID [曲位]」查看公开谱面，无需指定服务器。',
     '普通计算的详情保留正常击打得分和最佳站位，不会补算按键偏移。',
     '用「击打计算 ex」指定歌榜曲难度，也可用「击打计算 Amore hd」「击打计算 801 ex」临时选曲。',
     '组曲按前序曲目累计连击，计算选中的一首。自选组外歌曲默认替换第一首，可用 --slot 2 或 --slot 3 更换曲位。',
-    '负值提前，正值延后。默认按 120 帧/秒计算和显示。加 -60 按每秒 60 帧显示半帧偏移，-120 使用原始帧数。',
+    '击打优化中，负值提前，正值延后。默认按 120 帧/秒显示。-60 可显示半帧偏移，-120 使用原始帧数。正常击打不显示偏移。',
     '用 -e 指定活动，--server 日服 或 -i 2 切换账号。本次选曲不会修改组队配置。',
 ].join('\n')
 
@@ -22,6 +24,8 @@ export interface MicroOptions {
     eventId?: number
     slot?: number
     text?: boolean
+    normal?: boolean
+    mirror?: boolean
 }
 
 export function frameArguments(args: string[], beforeSave?: string) {
@@ -64,10 +68,11 @@ export function microRequest(input: string[], options: MicroOptions) {
         }
     }
     const song = !title ? {} : /^\d+$/.test(title) ? { songId: integer(title, '歌曲 ID') } : { songName: title }
-    return { ...song, eventId, difficulty, slot, fps, text }
+    return { ...song, eventId, difficulty, slot, fps, text, ...(options.normal && { normal: true }) }
 }
 
 export function detailRequest(args: string[], options: MicroOptions) {
+    if (options.normal) throw new TeamError('击打详情沿用原计算模式。请去掉 -n 或 --normal，或用「击打计算 [曲名或 ID] [难度] -n」重新计算。')
     if (options.difficulty !== undefined || args.length > 2 || (args[1] !== undefined && options.slot !== undefined)) {
         throw new TeamError('请用「击打详情 [计算ID] [曲位]」，按本次计算的歌曲、难度和帧率展示。')
     }
@@ -80,7 +85,7 @@ export function detailRequest(args: string[], options: MicroOptions) {
     return { calculationId, slot, text: options.text, eventId: options.eventId }
 }
 
-export function detailPanel(run: TeamRun, prefix = '', choices?: MicroChoice[], text = false): QQPanel {
+export function detailPanel(run: TeamRun, prefix = '', choices?: MicroChoice[], text = false, mirror = false): QQPanel {
     const { calculationId, songCount, hitTiming } = run
     const title = `击打详情 · ${calculationId}`
     const mode = hitTiming === undefined ? '' : hitTiming ? '本次已启用击打优化。' : normalHitNotice
@@ -91,7 +96,7 @@ export function detailPanel(run: TeamRun, prefix = '', choices?: MicroChoice[], 
     const lines = [title, description]
     const buttons = Array.from({ length: songCount }, (_, i) => {
         const slot = songCount === 3 ? ` ${i + 1}` : ''
-        const command = `击打详情 ${calculationId}${slot}${text ? ' --text' : ''}`
+        const command = `击打详情 ${calculationId}${slot}${mirror ? ' -m' : ''}${text ? ' --text' : ''}`
         let label = songCount === 3 ? `第 ${i + 1} 首` : '击打详情'
         if (choices) {
             const { name, difficulty, songId } = choices[i]
@@ -108,16 +113,17 @@ export function detailPanel(run: TeamRun, prefix = '', choices?: MicroChoice[], 
     return { title, description, rows, replyCommand: '击打详情', fallback: lines.join('\n') }
 }
 
-export function microPanel(eventId: number, choices: MicroChoice[], options: { fps: number, text?: boolean }, suffix: string, prefix = ''): QQPanel {
+export function microPanel(eventId: number, choices: MicroChoice[], options: { fps: number, text?: boolean, normal?: boolean, mirror?: boolean }, suffix: string, prefix = ''): QQPanel {
     // QQ keyboards support five rows. For broad name searches keep the first
     // ten choices accessible and suggest narrowing the query.
     const visible = choices.slice(0, 10)
     const columns = visible.length > 5 ? 2 : 1
     const rows: QQPanel['rows'] = []
-    const title = `击打优化 · 第 ${eventId} 期活动`
-    const description = choices.length > visible.length
+    const title = `${options.normal ? '正常击打' : '击打优化'} · 第 ${eventId} 期活动`
+    const prompt = choices.length > visible.length
         ? '请选择要展示的谱面。这里只列出前 10 首，可用更完整的曲名或歌曲 ID 缩小范围。'
         : '请选择要展示的曲目和难度，确认后开始计算。'
+    const description = options.normal ? normalHitNotice + '\n' + prompt : prompt
     const lines = [title, description]
     visible.forEach(({ songId, name, difficulty, slot }, i) => {
         const level = levels[difficulty]
@@ -128,6 +134,8 @@ export function microPanel(eventId: number, choices: MicroChoice[], options: { f
         const label = `${i + 1}. ${short} ${level}`
         const command = `击打计算 ${songId} ${level.toLowerCase()} -e ${eventId}` +
             (slot === undefined ? '' : ` --slot ${slot}`) +
+            (options.normal ? ' -n' : '') +
+            (options.mirror ? ' -m' : '') +
             (options.fps === 60 ? ' -60' : '') + (options.text ? ' --text' : '') + suffix
         if (i % columns === 0) rows.push([])
         rows.at(-1).push({ label, command })

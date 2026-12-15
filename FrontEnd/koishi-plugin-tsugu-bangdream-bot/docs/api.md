@@ -773,7 +773,7 @@ main().catch(error => {
 |:--|:--|
 | `/calcResult/context` | 按指定活动、已选活动、当前活动的顺序查找，返回 `eventId` 和 `eventType`（`challenge`、`versus` 或 `medley`）。只读，不更新选曲。 |
 | `/calcResult/team` | 使用已配置的卡池、道具和歌曲。支持 `hitTiming`、`solverPreference`、`fps`（60 或 120）、`useEasyBG`、`compress`。临时选曲可传 `songs` 数组，每项包含 `songId` 和 `difficulty`。单曲传一首，组曲传三首。结果图放在 `items` 中，`text: true` 时改为返回 `result`。插件仅允许权限等级 5 的非文字、非临时选曲请求附加 `save: true` 与 `description`。 |
-| `/calcResult/detail` | 按 `calculationId` 查看本次谱面，可选 `slot`（1–3）、`text`、`useEasyBG`、`compress`。省略 ID 时取同服同账号最近一次结果，可用 `eventId` 限定活动。组曲未传曲位时返回 `choices`，每项包含 `songId`、`name`、`difficulty`、`slot`。再次请求时请带回实际 `calculationId` 和所选曲位。选定曲位后返回 `slot` 和 `items`。 |
+| `/calcResult/detail` | 按 `calculationId` 查看本次谱面，可选 `slot`（1–3）、`mirror`、`text`、`useEasyBG`、`compress`。省略 ID 时取同服同账号最近一次结果，可用 `eventId` 限定活动。组曲未传曲位时返回 `choices`，每项包含 `songId`、`name`、`difficulty`、`slot`。再次请求时请带回实际 `calculationId`、所选曲位和显示参数。选定曲位后返回 `slot` 和 `items`。 |
 
 `/team` 和 `/detail` 都返回 `calculationId`（T 加 12 位十六进制字符）、`eventId`、`songCount`、`fps` 和布尔值 `hitTiming`。记录有效期为 24 小时，持有 ID 即可公开查看详情。插件请求时保留组队接口鉴权，不传 `playerId`、`mainServer` 或 `binding`。显式指定的 ID 不存在或已过期时返回错误。详情始终沿用原计算模式。`hitTiming: false` 时展示正常击打的得分、最佳站位和谱面，不计算按键偏移。只有 `hitTiming: true` 的详情才会使用击打优化回放。
 
@@ -794,8 +794,10 @@ main().catch(error => {
 | `eventId` | 可选活动编号。默认本服当前歌榜活动，本期无歌榜时匹配最近已开始的歌榜活动。 |
 | `songId`、`songName` | 可选歌曲 ID 或曲名，至多传一个，省略则使用歌榜曲。 |
 | `difficulty` | 可选整数 0–4，依次为 EZ、NM、HD、EX、SP。省略时按无 Fever 效率选难度，资料不全优先 EX，其次取最高可用难度。 |
-| `slot` | 可选组曲曲位 1–3。按活动顺序累计前序连击，展示对应曲位的击打优化谱面。新曲默认仅本次替换第一首。 |
-| `fps`、`text` | 内核按 120 帧/秒计算。`fps` 仅控制显示单位，120（默认）或 60，分别对应 `-120` 和 `-60`。传入 `text: true` 获取文字回复。 |
+| `slot` | 可选组曲曲位 1–3。按活动顺序累计前序连击，展示对应曲位的谱面。新曲默认仅本次替换第一首。 |
+| `normal` | 可选布尔值，默认开启击打优化。仅在用户指定 `-n` 或 `--normal` 时，插件发送 `normal: true`，按正常击打计算最新主队的得分和最佳站位，不优化按键时机。此字段与歌曲难度 NORMAL 无关，不用于 `/calcResult/detail`。 |
+| `mirror` | 可选布尔值，默认 `false`。传入 `true` 时，图片和文字版均按镜像显示轨道和左右滑动方向。得分、站位和偏移不变。`/calcResult/detail` 使用相同语义。选曲后请再次传入。 |
+| `fps`、`text` | 击打优化按 120 帧/秒计算。`fps` 仅控制偏移显示单位，120（默认）或 60，分别对应 `-120` 和 `-60`。正常击打不显示偏移，帧率参数不影响得分。两种模式均可传入 `text: true` 获取文字回复。 |
 
 例如在国服用指定活动和歌曲计算 EX 谱面。
 
@@ -810,7 +812,7 @@ main().catch(error => {
 }
 ```
 
-成功返回 `{ "status": "ok", "data": ... }`。计算完成时 `data.items` 是原版 JSON 图文列表。需要选曲时返回 `data.eventId` 和 `data.choices`，每个候选包含 `songId`、`name`、`difficulty`，组曲另带 `slot`。确认后沿用玩家、服务器和显示参数，带上实际活动编号和所选项的 `songId`、`difficulty` 及可选的 `slot` 重发请求，省略原查询的 `songName`。
+成功返回 `{ "status": "ok", "data": ... }`。计算完成时 `data.items` 是原版 JSON 图文列表。需要选曲时返回 `data.eventId` 和 `data.choices`，每个候选包含 `songId`、`name`、`difficulty`，组曲另带 `slot`。确认后沿用玩家、服务器、计算模式和显示参数，带上实际活动编号和所选项的 `songId`、`difficulty` 及可选的 `slot` 重发请求，省略原查询的 `songName`。例如 `微操计算 --normal` 选曲后仍需传入 `normal: true`。
 
 ## 活动文章 API
 

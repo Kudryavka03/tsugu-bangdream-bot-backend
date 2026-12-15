@@ -7,6 +7,7 @@ interface Node {
     lane: number
     hidden?: boolean
     skill?: boolean
+    charge?: boolean
     flick?: boolean
     direction?: 'Left' | 'Right'
     width?: number
@@ -16,6 +17,7 @@ export interface ChartEvent extends Partial<Node> {
     type: string
     bpm?: number
     connections?: Node[]
+    curveControls?: { beat: number, lane: number, position?: 'Front' | 'Back' }[]
 }
 
 // The note positions, hidden slide bends and beat grid share one tempo map.
@@ -78,14 +80,14 @@ function skillBands(rows: RegularRow[], durations: number[]) {
     return bands
 }
 
-export function regularPage(run: TeamRun, position: number, songName: string, calculationId: string): RegularPage {
+export function regularPage(run: Pick<TeamRun, 'payload' | 'result'>, position: number, songName: string, calculationId?: string): RegularPage {
     const { payload, result } = run
     const index = position - 1
     const song = result.songs[index]
     const chart = payload.charts[index]
     if (result.hitTiming || !song?.teamOrder || !chart || chart.songId !== song.songId ||
         chart.difficulty !== song.difficulty || !Array.isArray(chart.data)) {
-        throw new CalculationError('正常击打方案缺少谱面或站位信息，请重新「开始计算」。', 502)
+        throw new CalculationError('正常击打方案缺少谱面或站位信息，请重新计算。', 502)
     }
     const { tempos, at } = chartClock(chart.data)
     const points = visibleNotes(chart.data)

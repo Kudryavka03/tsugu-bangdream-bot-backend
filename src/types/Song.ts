@@ -1,4 +1,5 @@
 import { callAPIAndCacheResponse } from '@/api/getApi'
+import { readChart } from '@/api/songChart'
 import { Image } from 'skia-canvas'
 import { downloadFile } from '@/api/downloadFile'
 import { getServerByPriority, Server } from '@/types/Server'
@@ -8,6 +9,8 @@ import { arraysEqual } from '@/api/utils'
 import { stringToNumberArray } from '@/types/utils'
 import { assetErrorImageBuffer } from "@/image/utils";
 import { loadImageScoped } from '@/image/renderScope';
+import { difficultyNameList } from './songDifficulty'
+export { difficultyNameList, difficultyColorList } from './songDifficulty'
 
 export const difficultyName = {//难度名称
     0: "easy",
@@ -22,21 +25,6 @@ export const tagNameList = {
     'anime': '翻唱曲',
     'tie_up': 'EXTRA歌曲',
 }
-
-export const difficultyColorList = [ //画难度时使用的配色
-    "#8eb4fd",
-    "#a6f692",
-    "#fbdf8c",
-    "#ff898b",
-    "#f383cb"
-]
-export const difficultyNameList = [ //难度名称List
-    'easy',
-    'normal',
-    'hard',
-    'expert',
-    'special'
-]
 
 export function normalizeSongDifficulty(rawDifficulty: any): Song['difficulty'] {
     if (!rawDifficulty || typeof rawDifficulty !== 'object') {
@@ -350,8 +338,8 @@ export class Song {
     }
     async getSongChart(difficultyId: number,retry = false): Promise<any> {
         try{
-            const songChart = await callAPIAndCacheResponse(`${Bestdoriurl}/api/charts/${this.songId}/${difficultyName[difficultyId]}.json`,1/0,2,false,0)
-            return songChart
+            const url = `${Bestdoriurl}/api/charts/${this.songId}/${difficultyName[difficultyId]}.json`
+            return await readChart(url, body => Array.isArray(body) && body.length ? body : undefined, 2) ?? null
         }
         catch(e){
             return null

@@ -1,4 +1,6 @@
-//! Timing and placement search for a profile deck or selected inventory teams.
+//! Placement and optional timing search for a profile deck or selected inventory teams.
+mod normal;
+
 use crate::calculation::serialize_build;
 use bangdream_optimize_core::{
     hit_timing::{
@@ -17,12 +19,12 @@ use bangdream_optimize_core::{
     },
     skill_shuffle::MaxScoreTeamOrder,
     AreaItemType, BuildResult, CalculationMetrics, EventBonus, EventType, HitTimingBuildResult,
-    HitTimingSongResult, LiveVariant, PlayerConfig, SelectedAreaItems, Server, SongBuildResult,
-    StatValue,
+    HitTimingSongResult, LiveVariant, PlayerConfig, PreparedCard, SelectedAreaItems, Server,
+    SkillQueueNotice, SongBuildResult, StatValue,
 };
 use bangdream_optimize_data::{
     bestdori::timing_skill::TimingTeamCard,
-    event_bonus, event_songs,
+    chart_from_bestdori, event_bonus, event_songs,
     timing_chart::time_distance::{
         TimeDistanceChart, TimeDistanceScoring, TIME_DISTANCE_PREPARATION_REVISION,
     },
@@ -145,12 +147,19 @@ fn equipped(
     ))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OriginalPlacement {
+    score: i32,
+    max_score_path_count: u16,
+    total_path_count: u16,
+}
+
 struct Placement {
     order: MaxScoreTeamOrder,
     deck: DeckPower,
-    input: ReplayInput,
-    result: ReplayResult,
-    original: lazy_orders::TimingOrderMaximum,
+    score: i32,
+    original: OriginalPlacement,
 }
 
 fn materialize(
@@ -175,11 +184,15 @@ fn materialize(
 /// The native solver visits all 120 layouts, returning the first one tied
 /// on both score and total winning paths. Give the solver a stable index
 /// order, independent of whether the cards came from a profile or a run.
-fn optimize_placement(mut input: ReplayInput, team: &PreparedTeam) -> Result<Placement> {
+fn optimize_placement(
+    mut input: ReplayInput,
+    team: &PreparedTeam,
+    actual_skills: &[ReplaySkill; 5],
+) -> Result<(Placement, ReplayInput, ReplayResult)> {
     let mut indices = [0, 1, 2, 3, 4];
     indices.sort_unstable_by_key(|&i| team.card_ids[i]);
     let cards = indices.map(|i| team.card_ids[i]);
-    let skills = indices.map(|i| team.skills[i].clone());
+    let skills = indices.map(|i| actual_skills[i].clone());
     let members = indices.map(|i| team.members[i]);
 
     // Recompute the actual f32 power in each physical layout. A different
@@ -228,7 +241,7 @@ fn optimize_placement(mut input: ReplayInput, team: &PreparedTeam) -> Result<Pla
         let original_requests = orders
             .iter()
             .map(|order| {
-                let key = order.slots.map(|i| team.skills[i].cache_key());
+                let key = order.slots.map(|i| actual_skills[i].cache_key());
                 original_ids.get(&key).copied().ok_or("缺少原站位技能顺序")
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -257,19 +270,23 @@ fn optimize_placement(mut input: ReplayInput, team: &PreparedTeam) -> Result<Pla
         optimal_order_count: best.optimal_order_count.try_into()?,
         total_path_count: best.total_path_count,
     };
-    Ok(Placement {
+    let placement = Placement {
         order,
         deck,
-        input,
-        result,
-        original,
-    })
+        score: result.total.try_into()?,
+        original: OriginalPlacement {
+            score: original.score.try_into()?,
+            max_score_path_count: original.max_score_path_count,
+            total_path_count: original.total_path_count,
+        },
+    };
+    Ok((placement, input, result))
 }
 
 struct PreparedTeam {
     card_ids: [u32; 5],
     members: [MemberPower; 5],
-    skills: [ReplaySkill; 5],
+    cards: [PreparedCard; 5],
 }
 
 impl PreparedTeam {
@@ -278,7 +295,6 @@ impl PreparedTeam {
         member_stats: Option<&MemberStats>,
         data: &BestdoriData,
         player: &PlayerConfig,
-        server: Server,
         bonus: &EventBonus,
         equipment: &[EquippedAreaItem],
     ) -> Result<Self> {
@@ -328,20 +344,23 @@ impl PreparedTeam {
             .collect::<Result<Vec<_>>>()?
             .try_into()
             .map_err(|_| "队伍成员数量错误")?;
-        let skills = data
-            .hit_timing_team_skills(
-                server,
-                &std::array::from_fn(|i| TimingTeamCard {
-                    card_id: cards[i].card_id,
-                    skill_level: cards[i].skill_level,
-                }),
-            )?
-            .map(|resolved| resolved.skill);
         Ok(Self {
             card_ids,
             members,
-            skills,
+            cards: cards.try_into().map_err(|_| "队伍成员数量错误")?,
         })
+    }
+
+    fn timing_skills(&self, data: &BestdoriData, server: Server) -> Result<[ReplaySkill; 5]> {
+        Ok(data
+            .hit_timing_team_skills(
+                server,
+                &std::array::from_fn(|i| TimingTeamCard {
+                    card_id: self.cards[i].card_id,
+                    skill_level: self.cards[i].skill_level,
+                }),
+            )?
+            .map(|resolved| resolved.skill))
     }
 }
 
@@ -358,7 +377,7 @@ impl FixedTeams {
             EventType::Challenge => LiveVariant::ChallengeCp,
             EventType::Versus => LiveVariant::Versus,
             EventType::Medley => LiveVariant::Medley,
-            _ => return Err("活动不支持微操计算".into()),
+            _ => return Err("活动不支持击打计算".into()),
         };
         let medley = live == LiveVariant::Medley;
         let count = if medley { 3 } else { 1 };
@@ -370,7 +389,7 @@ impl FixedTeams {
                 .zip(&payload.charts)
                 .any(|(s, c)| s.song_id != c.song_id || s.difficulty != c.difficulty)
         {
-            return Err("微操选曲和谱面不一致".into());
+            return Err("击打选曲和谱面不一致".into());
         }
         if payload.options.hit_timing_ranges.is_some() {
             return Err("微操编辑暂时关闭".into());
@@ -378,7 +397,7 @@ impl FixedTeams {
         let (team_ids, profile) = match &self {
             Self::Main(deck) => {
                 if !(1..=count).contains(&deck.slot) {
-                    return Err("主队微操曲位无效".into());
+                    return Err("主队击打曲位无效".into());
                 }
                 if player.card_list.len() != 5 {
                     return Err("主队需要五张不同的卡牌".into());
@@ -411,7 +430,7 @@ impl FixedTeams {
         let mut used = BTreeSet::new();
         for &id in team_ids.iter().flatten() {
             if !player.card_list.contains_key(&id.to_string()) || !used.insert(id) {
-                return Err("微操队伍的卡牌不在卡池中或重复使用".into());
+                return Err("指定队伍的卡牌不在卡池中或重复使用".into());
             }
         }
         let mut data = BestdoriData::from_values(
@@ -457,7 +476,6 @@ impl FixedTeams {
                     profile.and_then(|deck| deck.member_stats.as_ref()),
                     &data,
                     player,
-                    payload.server,
                     &bonus,
                     &equipment,
                 )
@@ -470,44 +488,68 @@ impl FixedTeams {
         let mut builds = Vec::with_capacity(count);
         let mut witnesses = Vec::with_capacity(count);
         let mut originals = Vec::with_capacity(count);
+        let mut skill_queue_notices = Vec::new();
         let mut display = [0.0; 3];
         let mut total_score = 0_i32;
         let mut combo = 0;
+        let timed = payload.options.hit_timing;
         for (i, (song, raw)) in songs.iter().zip(payload.charts).enumerate() {
             let team = &teams[if profile.is_some() { 0 } else { i }];
-            let initial_power = DeckPower::from_members(&team.members)?.scoring();
             let level = payload
                 .songs
                 .get(&song.song_id.to_string())
                 .and_then(|s| s["difficulty"][song.difficulty.to_string()]["playLevel"].as_i64())
                 .ok_or("缺少谱面等级")?;
-            let chart = TimeDistanceChart::from_bestdori(&raw.data)?;
-            if chart.skill_count() != 6 || (medley && combo + chart.note_count() > 9999) {
-                return Err("微操谱面的技能数量或连击数无效".into());
-            }
-            let input = chart.input(TimeDistanceScoring {
-                power: initial_power.value(),
-                play_level: level.try_into()?,
-                skills: [0, 1, 2, 3, 4, 2].map(|i| team.skills[i].clone()).to_vec(),
-                initial_combo: combo.try_into()?,
-                medley_combo: medley,
-                fever: false,
-            })?;
-            combo += chart.note_count();
+            let mut skill_queue_risk = false;
             let Placement {
                 order,
                 deck,
-                input,
-                result,
+                score,
                 original,
-            } = optimize_placement(input, team)?;
+            } = if timed {
+                let chart = TimeDistanceChart::from_bestdori(&raw.data)?;
+                if chart.skill_count() != 6 || (medley && combo + chart.note_count() > 9999) {
+                    return Err("谱面的技能数量或连击数无效".into());
+                }
+                let skills = team.timing_skills(&data, payload.server)?;
+                let input = chart.input(TimeDistanceScoring {
+                    power: DeckPower::from_members(&team.members)?.scoring().value(),
+                    play_level: level.try_into()?,
+                    skills: [0, 1, 2, 3, 4, 2].map(|i| skills[i].clone()).to_vec(),
+                    initial_combo: combo.try_into()?,
+                    medley_combo: medley,
+                    fever: false,
+                })?;
+                combo += chart.note_count();
+                let (placement, input, result) = optimize_placement(input, team, &skills)?;
+                witnesses.push(HitTimingSongResult {
+                    song_id: song.song_id,
+                    difficulty: song.difficulty,
+                    input,
+                    result,
+                });
+                placement
+            } else {
+                let mut chart = chart_from_bestdori(level.try_into()?, &raw.data)?;
+                if chart.skill_node_count() != 6 || (medley && combo + chart.count > 9999) {
+                    return Err("谱面的技能数量或连击数无效".into());
+                }
+                chart.init(combo.try_into()?, medley)?;
+                combo += chart.count;
+                let duration = team
+                    .cards
+                    .iter()
+                    .map(|c| c.skill.duration)
+                    .fold(0.0, f64::max);
+                skill_queue_risk = chart.has_skill_queue_risk(duration)?;
+                // Every legal activation is evaluated, including queued skill chains.
+                if let Some(notice) = SkillQueueNotice::for_chart(song, &chart, duration, false) {
+                    skill_queue_notices.push(notice);
+                }
+                normal::placement(&chart, team)?
+            };
             display[i] = deck.display_unrounded();
-            originals.push(json!({
-                "score": original.score,
-                "maxScorePathCount": original.max_score_path_count,
-                "totalPathCount": original.total_path_count,
-            }));
-            let score = i32::try_from(result.total)?;
+            originals.push(original);
             total_score = total_score.checked_add(score).ok_or("总分超出可用范围")?;
             builds.push(SongBuildResult {
                 song_id: song.song_id,
@@ -517,16 +559,11 @@ impl FixedTeams {
                 team_card_ids: order.recommended_team_card_ids.to_vec(),
                 captain_card_id: order.recommended_team_card_ids[2],
                 team_order: Some(order),
-                skill_queue_risk: false,
-            });
-            witnesses.push(HitTimingSongResult {
-                song_id: song.song_id,
-                difficulty: song.difficulty,
-                input,
-                result,
+                skill_queue_risk,
             });
         }
         let (solver, items) = match &self {
+            Self::Main(_) if !timed => ("normalMainDeck", None),
             Self::Main(_) => ("fixedMainDeck", None),
             Self::Selected(selected) => ("timingSelectedTeams", Some(selected.items.clone())),
         };
@@ -540,7 +577,7 @@ impl FixedTeams {
                 builds[0].stat
             },
             scoring_revision: Some(ARITHMETIC_REVISION.to_owned()),
-            skill_queue_notices: Vec::new(),
+            skill_queue_notices,
             solver: Some(solver.to_owned()),
             items,
             songs: builds,
@@ -552,7 +589,7 @@ impl FixedTeams {
                 total_elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
                 ..Default::default()
             }),
-            hit_timing: Some(HitTimingBuildResult {
+            hit_timing: timed.then(|| HitTimingBuildResult {
                 range_restrictions: None,
                 timing_revision: TIMING_REVISION.to_owned(),
                 preparation_revision: TIME_DISTANCE_PREPARATION_REVISION.to_owned(),
@@ -573,7 +610,7 @@ impl FixedTeams {
         }
         output["placementRevision"] = json!("canonical-v1");
         for (i, original) in originals.into_iter().enumerate() {
-            output["songs"][i]["originalPlacement"] = original;
+            output["songs"][i]["originalPlacement"] = json!(original);
         }
         Ok(output)
     }

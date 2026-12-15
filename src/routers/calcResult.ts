@@ -4,7 +4,7 @@ import { isServer, Server } from '@/types/Server'
 import { listToBase64Old } from '@/routers/utils'
 import { middleware } from '@/routers/middleware'
 import { newCalculationId, type TeamRunDB } from '@/database/teamRunDB'
-import { calculateTeamRun, matchesSelection, selectedPayload, teamTextResult, timeSelectedTeams } from '@/teamBuilder/teamRun'
+import { calculateTeamRun, matchesSelection, selectedPayload, teamTextResult, timeSelectedTeams, type TeamRun } from '@/teamBuilder/teamRun'
 import { PlayerDB } from '@/database/playerDB'
 import { compositionResultDB } from '@/database/compositionResultDB'
 import { CalculationError, CalculationOptions, CalculationMode, calculationModes, requestCalculation } from '@/teamBuilder/client'
@@ -66,14 +66,28 @@ async function microReply(plan: TimingPlan, team: buildResult, player: Pick<play
     const page = await timingPage(plan, { action: 'view', song: position, fps: options.fps ?? 120 },
         microSongName(new Song(songId), mainServer))
     if (calculationId) page.calculationId = calculationId
-    if (options.text) return timingText(page, plan.result)
+    if (options.text) return timingText(page, plan.result, options.mirror)
     return drawHitTiming({
         page, team, baseline: Number.isSafeInteger(baselineScore) ? baselineScore : null,
         placementAdvice: placementAdvice(plan.result, position - 1),
         player: { characterBouns: player.characterBouns }, mainServer, width: microOutputWidth,
-        useEasyBG: options.useEasyBG ?? true,
+        useEasyBG: options.useEasyBG ?? true, mirror: options.mirror,
     }, plan.payload.charts[position - 1].data, options.compress ?? true,
     plan.result.hitTiming.songs[position - 1].input.skills)
+}
+
+async function normalReply(run: Pick<TeamRun, 'payload' | 'result'>, mainServer: Server,
+    position: number, options: MicroRequest, calculationId?: string) {
+    const { payload, result } = run
+    const team = adaptResult(payload, result)
+    const song = new Song(result.songs[position - 1].songId)
+    const page = regularPage(run, position, microSongName(song, mainServer), calculationId)
+    if (options.text) return timingText(page, result, options.mirror)
+    return drawHitTiming({
+        page, team, baseline: null, player: { characterBouns: payload.player.characterBouns },
+        placementAdvice: placementAdvice(result, position - 1),
+        mainServer, width: microOutputWidth, useEasyBG: options.useEasyBG ?? true, mirror: options.mirror,
+    }, payload.charts[position - 1].data, options.compress ?? true)
 }
 
 const commonChecks = [
@@ -86,6 +100,7 @@ const commonChecks = [
 
 router.post('/', [
     ...commonChecks,
+    body('mirror').optional().isBoolean().toBoolean(),
     body('useEasyBG').isBoolean().toBoolean(),
     body('compress').optional().isBoolean().toBoolean(),
     body('save').optional().isBoolean().toBoolean(),
@@ -94,7 +109,7 @@ router.post('/', [
     const { playerId, mainServer, eventId, useEasyBG, compress, save, description, hitTiming, solverPreference } = req.body
     try {
         const reply = await commandCalcResult(playerId, mainServer, useEasyBG, compress, eventId, save,
-            description, { hitTiming, solverPreference }, req.body.binding)
+            description, { hitTiming, solverPreference }, req.body.binding, req.body.mirror)
         res.send(listToBase64Old(reply))
     } catch (error) {
         console.error(error)
@@ -115,6 +130,8 @@ router.post('/micro', [
     body('songName').optional().isString().trim().notEmpty().custom((_, { req }) => req.body.songId === undefined),
     body('difficulty').optional().isInt({ min: 0, max: 4 }).toInt(),
     body('slot').optional().isInt({ min: 1, max: 3 }).toInt(),
+    body('normal').optional().isBoolean().toBoolean(),
+    body('mirror').optional().isBoolean().toBoolean(),
     body('fps').optional().isInt().toInt().isIn([60, 120]),
     body('text').optional().isBoolean().toBoolean(),
     body('useEasyBG').optional().isBoolean().toBoolean(),
@@ -132,8 +149,17 @@ router.post('/micro', [
         // selection card is resolved before database access or a solver job.
         const player = await loadMainDeck(mainServer, playerId)
         player.currentEvent = selection.event.eventId
-        const payload = await preparePayload(player, mainServer, { hitTiming: true }, 'maximize',
+        const normal = req.body.normal === true
+        const payload = await preparePayload(player, mainServer, normal ? { normalMainDeck: true } : { hitTiming: true }, 'maximize',
             selection.songs, selection.event)
+        if (normal) {
+            // A live score uses the actual equipped items and profile stats.
+            // Never read or replace a cached timing-optimized medley here.
+            const result = await requestCalculation(payload)
+            const output = await normalReply({ payload, result }, mainServer, selection.slot, req.body)
+            res.json({ status: 'ok', data: { items: listToBase64Old([output]) } })
+            return
+        }
         const medley = selection.songs.length === 3
         const cached = medley && await playerDB.timingPlans.match(mainServer, playerId, payload)
         const { composition, plan } = cached
@@ -248,6 +274,7 @@ async function teamReplay(saved: Awaited<ReturnType<TeamRunDB['findById']>>) {
 
 router.post('/detail', [
     ...displayChecks,
+    body('mirror').optional().isBoolean().toBoolean(),
     body('calculationId').optional().isString().matches(/^T[0-9a-f]{12}$/i),
     body('playerId').if(body('calculationId').not().exists()).isInt({ min: 1, max: Number.MAX_SAFE_INTEGER }).toInt(),
     body('mainServer').if(body('calculationId').not().exists()).custom(isServer),
@@ -259,7 +286,7 @@ router.post('/detail', [
     const saved = id ? await playerDB.teamRuns.findById(id, eventId)
         : await playerDB.teamRuns.findLatest(input.mainServer, input.playerId, eventId)
     const mainServer = saved.server
-    const { payload, result, fps } = saved.run
+    const { result, fps } = saved.run
     const meta = { calculationId: saved.id, eventId: result.eventId, songCount: result.songs.length, fps, hitTiming: !!result.hitTiming }
     if (!slot && meta.songCount === 3) {
         const choices = result.songs.map(({ songId, difficulty }, i) =>
@@ -269,13 +296,7 @@ router.post('/detail', [
     if (slot > meta.songCount) throw new CalculationError('该方案只有一首歌曲，请选择第 1 首。')
     const position = slot ?? 1
     if (!result.hitTiming) {
-        const team = adaptResult(payload, result)
-        const song = new Song(result.songs[position - 1].songId)
-        const page = regularPage(saved.run, position, microSongName(song, mainServer), saved.id)
-        const output = input.text ? timingText(page, result) : await drawHitTiming({
-            page, team, baseline: null, player: { characterBouns: payload.player.characterBouns },
-            mainServer, width: microOutputWidth, useEasyBG: input.useEasyBG ?? true,
-        }, payload.charts[position - 1].data, input.compress ?? true)
+        const output = await normalReply(saved.run, mainServer, position, input, saved.id)
         return { ...meta, slot: position, items: listToBase64Old([output]) }
     }
     const plan = await teamReplay(saved)
@@ -336,7 +357,7 @@ router.post('/:mode', [
 
 export async function commandCalcResult(
     playerId: number, mainServer: Server, useEasyBG: boolean, compress = true,
-    eventId?: number, save = false, description?: string, options?: CalculationOptions, binding?: Binding,
+    eventId?: number, save = false, description?: string, options?: CalculationOptions, binding?: Binding, mirror = false,
 ): Promise<Array<Buffer | string>> {
     try {
         if (options?.hitTiming) await checkBinding(playerId, mainServer, binding)
@@ -349,7 +370,7 @@ export async function commandCalcResult(
         if (plan) {
             // Keep --timing compatible with the existing saved team selection.
             for (let i = 0; i < result.songList.length; i++) {
-                output.push(await microReply(plan, result, player, mainServer, i + 1, { useEasyBG, compress }))
+                output.push(await microReply(plan, result, player, mainServer, i + 1, { useEasyBG, compress, mirror }))
             }
         } else {
             output.push(...await drawResult(result, player.currentEvent, useEasyBG, compress))

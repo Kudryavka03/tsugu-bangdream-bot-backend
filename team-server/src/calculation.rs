@@ -29,6 +29,8 @@ pub struct Calculation {
     pub input: WebCalculationPayload,
     #[serde(default, rename = "mainDeck")]
     main_deck: Option<MainDeck>,
+    #[serde(default, rename = "normalMainDeck")]
+    normal_main_deck: bool,
     #[serde(
         default,
         rename = "timingTeams",
@@ -74,8 +76,12 @@ impl Calculation {
             input,
             request,
             main_deck,
+            normal_main_deck,
             timing_teams,
         } = self;
+        if normal_main_deck && (main_deck.is_none() || input.options.hit_timing) {
+            return Err("正常击打需要指定主队并关闭击打优化".into());
+        }
         let fixed = match (main_deck, timing_teams) {
             (Some(_), Some(_)) => return Err("mainDeck 和 timingTeams 不能同时指定".into()),
             (Some(deck), None) => Some(FixedTeams::Main(deck)),
@@ -83,8 +89,8 @@ impl Calculation {
             (None, None) => None,
         };
         if let Some(teams) = fixed {
-            if !matches!(mode, Mode::Maximize) || !input.options.hit_timing {
-                return Err("mainDeck 和 timingTeams 只能用于微操计算".into());
+            if !matches!(mode, Mode::Maximize) || !(input.options.hit_timing || normal_main_deck) {
+                return Err("指定队伍只能用于击打计算，请检查计算模式".into());
             }
             return teams.calculate(input);
         }

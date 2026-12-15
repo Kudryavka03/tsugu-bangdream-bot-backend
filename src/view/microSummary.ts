@@ -9,7 +9,7 @@ import { resizeImage, stackImage } from '@/components/utils'
 import { drawDottedLine } from '@/image/dottedLine'
 import { drawRoundedRectWithText } from '@/image/drawRect'
 import { runWithRenderScope } from '@/image/renderScope'
-import { drawDecoratedImage, drawRoundedImage } from '@/image/surfaceShadow'
+import { drawDecoratedImage, drawRoundedImage, registerSurfaceDecorations } from '@/image/surfaceShadow'
 import { drawText, drawTextMeasureText, setFontStyle } from '@/image/text'
 import { GUIDE_THEME } from '@/image/theme'
 import type { MicroSummary } from '@/teamBuilder/microTypes'
@@ -21,6 +21,7 @@ import { Band, getBandIcon } from '@/types/Band'
 import { Character } from '@/types/Character'
 import { Event } from '@/types/Event'
 import { Song } from '@/types/Song'
+import { mirrorBadgeColor } from '@/types/songDifficulty'
 
 export const microDesignWidth = 3200
 const gutter = 50
@@ -234,12 +235,24 @@ function memberBonuses(panels: Awaited<ReturnType<typeof memberPanel>>[]) {
     ], 6, true)), 12)
 }
 
-export async function drawMicroSummary(data: MicroSummary): Promise<Canvas> {
+function mirrorBadge() {
+    const radius = 14
+    const badge = drawRoundedRectWithText({
+        text: 'MIRROR · 镜像谱面', textSize: 34, height: 66, radius,
+        color: mirrorBadgeColor, textColor: '#ffffff',
+    })
+    // The composed header paints the shadow outside the badge bounds.
+    return registerSurfaceDecorations(badge, [{
+        x: 0, y: 0, width: badge.width, height: badge.height, radius, shadow: true, border: false,
+    }])
+}
+
+export async function drawMicroSummary(data: MicroSummary, hasCharge = false): Promise<Canvas> {
     return runWithRenderScope(async () => {
         const i = data.page.song - 1
         const members = data.team.orders[i].recommendedTeamCardIds.map(id => data.team.team[i].find(m => m.card.cardId === id))
         const [title, song, band, items, panels] = await Promise.all([
-            drawTitle(data.page.normal ? '正常击打' : '击打优化', data.page.normal || data.page.calculationId ? '详情' : '计算'),
+            drawTitle(data.page.normal ? '正常击打' : '击打优化', data.page.calculationId ? '详情' : '计算'),
             songHeader(data), teamBand(members, data.mainServer), equipment(data),
             Promise.all(members.map(member => memberPanel(member, data))),
         ])
@@ -259,11 +272,12 @@ export async function drawMicroSummary(data: MicroSummary): Promise<Canvas> {
             ? drawRoundedRectWithText({ text: normalHitNotice, textSize: 32, height: 52, color: '#dc1830', textColor: GUIDE_THEME.surface })
             : line(`+1f 代表延后 1 帧按，-1f 代表提前 1 帧按（${data.page.fps} 帧/秒）`, 26, GUIDE_THEME.muted)
         const notes: Canvas[] = []
-        if (!data.page.normal && data.placementAdvice) notes.push(drawRoundedRectWithText({
+        if (data.placementAdvice) notes.push(drawRoundedRectWithText({
             text: data.placementAdvice, textSize: 32, height: 52,
             color: '#dc1830', textColor: GUIDE_THEME.surface,
         }))
         if (data.page.calculationId) notes.push(line(`计算 ID ${data.page.calculationId}`, 28, GUIDE_THEME.muted))
+        if (hasCharge) notes.push(line('青色细圈表示 FEVER 积累音符', 26, GUIDE_THEME.muted))
         const footer = notes.length
             ? drawListMerge([row(notes, cellGap), legend], contentWidth, false, 'center', [contentWidth - legend.width, legend.width])
             : align(legend, contentWidth, 'right')
@@ -274,7 +288,8 @@ export async function drawMicroSummary(data: MicroSummary): Promise<Canvas> {
             list,
             contentPadding: { horizontal: gutter, vertical: sectionGap },
         })
-        const group = column([title, block], sectionGap)
+        const heading = data.mirror ? row([title, mirrorBadge()], cellGap) : title
+        const group = column([heading, block], sectionGap)
         const scale = data.width / group.width
         const canvas = new Canvas(data.width, Math.ceil((gutter + group.height + sectionGap) * scale))
         const ctx = canvas.getContext('2d')

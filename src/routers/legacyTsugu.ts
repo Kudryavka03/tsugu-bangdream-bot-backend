@@ -2,11 +2,11 @@ import express, { RequestHandler } from 'express';
 import { fuzzySearch } from '@/fuzzySearch';
 import { logger } from '@/logger';
 import { getServerByName } from '@/types/Server';
-import { jsonRequestBodyMiddleware } from './middleware';
+import { isCutoffAppendRequest, jsonRequestBodyMiddleware } from './middleware';
 import { legacyReplyFromPacket } from './utils';
 
 const logLegacyAccess: RequestHandler = (req, res, next) => {
-    if (req.method === 'HEAD' && req.path === '/currentEvents') {
+    if (isCutoffAppendRequest(req) || (req.method === 'HEAD' && req.path === '/currentEvents')) {
         next();
         return;
     }

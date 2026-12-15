@@ -1,16 +1,16 @@
 import express from 'express';
 import { body } from 'express-validator';
 import { drawSongList } from '@/view/songList';
-import { config as fuzzySearchConfig, createFullNameMatcher, fuzzySearch, FuzzySearchResult, isFuzzySearchResult, normalizeSearchName } from '@/fuzzySearch';
+import { config as fuzzySearchConfig, fuzzySearch, FuzzySearchResult, isFuzzySearchResult } from '@/fuzzySearch';
 import { isInteger, listToBase64 } from '@/routers/utils';
 import { isServer, isServerList } from '@/types/Server';
 import { drawSongDetail } from '@/view/songDetail';
-import { getLatestReleasedSongs, getPresentSongList, Song, SongMetaSkill } from '@/types/Song';
+import { getAllSongsCached, getLatestReleasedSongs, getPresentSongList, Song, SongMetaSkill } from '@/types/Song';
 import { isSongMetaSkill } from '@/types/SongQueryMeta';
 import { getServerByName, Server } from '@/types/Server';
 import { middleware } from '@/routers/middleware';
 import { Request, Response } from 'express';
-import mainAPI, { appStartTime, loadMainAPINow } from '@/types/_Main';
+import { appStartTime, loadMainAPINow } from '@/types/_Main';
 import { globalDefaultServer, serverNameFullList, switchDataSource, USE_HHWX_SOURCE_PREFER } from '@/config';
 import { clearMeasureCache } from '@/image/text';
 import { getApiDataCacheSize, getPD_Size } from '@/api/downloader';
@@ -150,17 +150,7 @@ export async function commandSong(displayedServerList: Server[], input: string |
 export const commandSongWorker = commandSong;
 
 export function parseSongSearch(input: string): FuzzySearchResult {
-    const matches = fuzzySearch(input, 'song');
-    const name = normalizeSearchName(input);
-    if (!name || name === normalizeSearchName(String(matches._all?.[0] ?? ''))) return matches;
-
-    // Easy、Special 等难度词也可能是完整歌名的一部分。
-    const matchesName = createFullNameMatcher([input]);
-    const songId = Object.keys(mainAPI['songs'] ?? {}).filter(id => {
-        const { musicTitle, nickname } = mainAPI['songs'][id];
-        return matchesName(musicTitle, nickname);
-    }).map(Number);
-    return songId.length ? { songId } : matches;
+    return fuzzySearch(input, 'song', getAllSongsCached());
 }
 
 export function parseLatestSongQuery(input: string): RegExpMatchArray | null {

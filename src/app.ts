@@ -71,6 +71,7 @@ import { isMainThread } from 'worker_threads';
 import { startRemoteConfigSync } from '@/api/configSync';
 import { reloadLocalConfigFiles } from '@/types/_Main';
 import { warmStampEventIndex } from '@/types/Stamp';
+import { warmSongChart } from '@/view/songChart';
 import { createLegacyTsuguApp } from '@/routers/legacyTsugu';
 
 
@@ -214,6 +215,7 @@ function measureLag(interval = 350) {
   
   measureLag();
   if (isMainThread) {
+    void warmSongChart().catch(error => logger('songChart', error));
     startRemoteConfigSync({
       onUpdated: () => reloadLocalConfigFiles(true),
     });

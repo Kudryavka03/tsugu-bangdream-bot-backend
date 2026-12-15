@@ -5,6 +5,8 @@ import type { SongSelection } from './types'
 import { CalculationError } from './client'
 
 export interface MicroRequest {
+    normal?: boolean
+    mirror?: boolean
     eventId?: number
     songId?: number
     songName?: string

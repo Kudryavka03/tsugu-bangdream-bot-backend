@@ -1,6 +1,7 @@
 import type { HitPage } from './timingTypes'
 import type { OptimizerResult } from './client'
 import type { TeamOrder } from './types'
+import { mirrorMicroPoint } from './microChartData'
 
 const signed = (n: number) => n > 0 ? '+' + n : String(n)
 export const normalHitNotice = '本次为正常击打出分，不包含击打优化。'
@@ -18,17 +19,19 @@ export function placementAdvice(result: OptimizerResult, index: number) {
     return '您资料卡中的站位非最优，建议按照上述卡牌顺序摆放。'
 }
 
-export function timingText(page: HitPage, result: OptimizerResult) {
+export function timingText(page: HitPage, result: OptimizerResult, mirror = false) {
     const song = result.songs[page.song - 1]
     const baseline = song.baselineScore
     const { recommendedTeamCardIds: ids, skillOrderCardIds } = song.teamOrder
     const order = [...skillOrderCardIds, song.captainCardId].map(id => ids.indexOf(id) + 1)
     const medley = page.songCount > 1
     const title = medley ? ` · 第 ${page.song} 首` : ''
-    const heading = page.normal ? '击打详情' : page.calculationId ? '击打优化详情' : '击打优化计算'
-    const advice = page.normal ? undefined : placementAdvice(result, page.song - 1)
+    const heading = page.normal
+        ? (page.calculationId ? '击打详情' : '正常击打计算')
+        : (page.calculationId ? '击打优化详情' : '击打优化计算')
+    const advice = placementAdvice(result, page.song - 1)
     const lines = [
-        `${heading} · 活动 ${page.eventId}${title} · #${page.songId} ${page.songName} ${page.difficulty}`,
+        `${heading}${mirror ? ' · 镜像谱面' : ''} · 活动 ${page.eventId}${title} · #${page.songId} ${page.songName} ${page.difficulty}`,
         ...(page.normal ? [normalHitNotice] : []),
         ...(page.calculationId ? [`计算 ID ${page.calculationId}`] : []),
         ...(medley ? [`连击 ${page.initialCombo}→${page.endCombo} · 入场分 ${page.scoreBefore} · 本曲得分 ${page.score} · 累计分 ${page.scoreAfter} · 组曲总分 ${page.totalScore}`] : []),
@@ -43,8 +46,9 @@ export function timingText(page: HitPage, result: OptimizerResult) {
     if (page.skills.length) lines.push('技能区间（秒） ' + page.skills.map(s => `${s.start.toFixed(2)}–${s.end.toFixed(2)}`).join(' / '))
     if (page.normal === true) return lines.join('\n')
     lines.push(`优化 ${page.early + page.late} 键 · ${page.fps} 帧/秒 · 负值提前，正值延后`)
-    for (const row of page.allRows) {
-        if (!row.offset) continue
+    for (const note of page.allRows) {
+        if (!note.offset) continue
+        const row = mirror ? mirrorMicroPoint(note) : note
         lines.push(`#${row.number} ${row.time.toFixed(3)}s ${row.lane}轨${row.kind} ${signed(row.offset)}f(${row.judgement[0]})`)
     }
     return lines.join('\n')
