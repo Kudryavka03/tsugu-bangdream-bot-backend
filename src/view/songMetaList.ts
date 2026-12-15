@@ -53,6 +53,7 @@ const difficultyIds = new Map<string, number>([
 
 interface MetaQuery {
     range?: { start: number; end: number }
+    noFever: boolean
     isRatioMode: boolean
     difficultyMask: number
     levels?: FuzzySearchResult['songLevels']
@@ -61,7 +62,10 @@ interface MetaQuery {
 
 function parseMetaQuery(input: string, server: Server): MetaQuery | string {
     const isRatioMode = input.includes('效率')
-    const query = input.replace('效率', '').toLowerCase()
+    const text = input.replace('效率', '').toLowerCase()
+    const noFeverPattern = /(?:^|\s)(?:无\s*|no[\s-]*)fever榜?(?=\s|[#＃]|$)/
+    const noFever = noFeverPattern.test(text)
+    const query = text.replace(noFeverPattern, ' ')
     // 只提取带 # 的独立名次，保留普通的歌曲 ID 范围（如 50-100）。
     const rankPattern = /(?:^|\s)[#＃](\d+)(?:\s*[-－]\s*[#＃]?(\d+))?(?=\s|$)/
     const match = query.match(rankPattern)
@@ -71,7 +75,7 @@ function parseMetaQuery(input: string, server: Server): MetaQuery | string {
         !Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) ||
         range.start < 1 || range.end < range.start
     ))) {
-        return '请指定一个有效的 Fever 名次或范围，例如 #100、#50-#100 或 #50-100。'
+        return '请指定一个有效的出分名次或范围，例如 #100、#50-#100 或 #50-100。'
     }
 
     let difficultyMask = 0
@@ -83,7 +87,7 @@ function parseMetaQuery(input: string, server: Server): MetaQuery | string {
     }
     const matches = keywords.length ? fuzzySearch(keywords.join(' ')) : undefined
     const songIds = matches && new Set(matchSongList(matches, [server]).map(song => song.songId))
-    return { range, isRatioMode, difficultyMask: difficultyMask || 0b11111, levels: matches?.songLevels, songIds }
+    return { range, noFever, isRatioMode, difficultyMask: difficultyMask || 0b11111, levels: matches?.songLevels, songIds }
 }
 
 interface MetaRow {
@@ -96,32 +100,35 @@ export async function drawSongMetaList(mainServer: Server, compress: boolean, se
     const query = parseMetaQuery(searchCondition, mainServer)
     if (typeof query === 'string') return [query]
 
-    const { range, isRatioMode } = query
-    const feverRows = selectMetaRows(true, mainServer, query, timeOffset, feverSkill)
-    const rangeLabel = range && (range.start === range.end ? `#${range.start}` : `#${range.start}-#${range.end}`)
-    if (range && !feverRows.length) return [`有 Fever 出分 ${rangeLabel} 没有符合条件的谱面`]
+    const { range, noFever, isRatioMode } = query
+    const skill = noFever ? undefined : feverSkill
+    const ranking = selectMetaRows(!noFever, mainServer, query, timeOffset, skill)
+    const label = songQueryMetaLabel(!noFever, skill)
+    const rangeLabel = range ? (range.start === range.end ? `#${range.start}` : `#${range.start}-#${range.end}`) : ''
+    if (!ranking.length && (range || noFever)) {
+        return [`${noFever ? '无' : '有'} Fever${rangeLabel ? ' ' + rangeLabel : ''} 没有符合条件的谱面`]
+    }
 
     // 均分页数，避免末尾的并列谱面单独占一张图。
-    const pageCount = Math.max(1, Math.ceil(feverRows.length / (2 * rowsPerColumn)))
-    const rowsPerPage = Math.ceil(feverRows.length / pageCount)
-    const feverLabel = songQueryMetaLabel(true, feverSkill)
+    const pageCount = Math.max(1, Math.ceil(ranking.length / (2 * rowsPerColumn)))
+    const rowsPerPage = Math.ceil(ranking.length / pageCount)
     const tipText = `按${isRatioMode ? '周回效率' : '分数'}排序。出分名次按原始分数计算，同分并列。周回效率计入${timeOffset}秒选歌回房时间，超时结算的分数不计入。`
     const buffers: Buffer[] = []
     for (let page = 0; page < pageCount; page++) {
-        const rows = feverRows.slice(page * rowsPerPage, (page + 1) * rowsPerPage)
+        const rows = ranking.slice(page * rowsPerPage, (page + 1) * rowsPerPage)
         const columns: Array<{ rows: MetaRow[]; label: string }> = []
-        if (range && feverRows.length > rowsPerColumn) {
+        if (range && ranking.length > rowsPerColumn) {
             const mid = Math.ceil(rows.length / 2)
-            columns.push({ rows: rows.slice(0, mid), label: feverLabel }, { rows: rows.slice(mid), label: feverLabel })
+            columns.push({ rows: rows.slice(0, mid), label }, { rows: rows.slice(mid), label })
         } else {
-            columns.push({ rows, label: feverLabel })
+            columns.push({ rows, label })
         }
-        if (!range) {
+        if (!range && !noFever) {
             columns.push({ rows: selectMetaRows(false, mainServer, query, timeOffset), label: songQueryMetaLabel(false) })
         }
 
         const pageLabel = pageCount > 1 ? ` · ${page + 1}/${pageCount}` : ''
-        const title = range ? `查询  ${rangeLabel}  共${feverRows.length}条${pageLabel}` : '查询'
+        const title = range ? `查询  ${rangeLabel}  共${ranking.length}条${pageLabel}` : '查询'
         buffers.push(await runWithRenderScope(async () => {
             const [imageList, titleImage, tipsImage] = await Promise.all([
                 Promise.all(columns.map(async ({ rows, label }) => drawDatablock({

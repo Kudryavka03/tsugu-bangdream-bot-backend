@@ -971,10 +971,12 @@ export function apply(ctx: Context, config: Config) {
     registerCommand('查询分数表 [searchCondition:text]', '查询分数表', cmdConfig)
         .option('serverName', '-s [serverName:string] 指定数据服务器')
         .option('fever', feverSearchOption)
-        .usage('默认显示主服务器的有 Fever 和无 Fever 两份榜单。用 #100、#50-#100 或 #50-100 只查有 Fever 的出分名次，包含首尾及并列谱面。按乐队、等级、难度筛选或加「效率」排序时，保留全服出分名次。用 -s 指定服务器，用 --fever 加成 秒数设置有 Fever 榜单的算分参数。')
+        .usage('默认显示主服务器的有 Fever 和无 Fever 两份榜单。加「无Fever」或「无 Fever」只查无 Fever 榜，可指定名次。只写名次默认查有 Fever 榜。\n用 #100、#50-#100 或 #50-100 查出分名次，包含首尾及并列谱面。按乐队、等级、难度筛选或加「效率」排序时，保留全服出分名次。\n用 -s 指定服务器。--fever 加成 秒数只影响有 Fever 榜，无 Fever 榜固定使用 +100% 7 秒。')
         .alias('查分数表', '查询分数榜', '查分数榜')
         .example('查询分数表 Popipa lv20 hd -s cn')
         .example('查询分数表 #50-#100')
+        .example('查询分数表 无Fever')
+        .example('查询分数表 无Fever #50-100 ag lv26 ex')
         .example('查询分数表 #50-100 ag lv26 ex 效率 -s jp --fever 150 6.5')
         .example('查询分数表 ex 效率 -s jp --fever 150 6.5')
         .action(async ({ session, options }, searchCondition) => {

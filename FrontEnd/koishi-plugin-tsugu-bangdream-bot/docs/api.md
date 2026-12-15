@@ -496,7 +496,9 @@ Legacy 请求同时省略 `index` 和 `date` 时返回整期试炼。主端口�
 
 ### 查询歌曲分数表
 
-默认返回有 Fever 和无 Fever 两份榜单。在 `searchCondition` 中加入 `#100` 或 `#50-#100`（也可写作 `#50-100`），仅查询 `mainServer` 的有 Fever 出分名次，包含区间两端。原始出分相同的谱面并列（如第 1、2、2、4 名）。
+默认返回 `mainServer` 的有 Fever 和无 Fever 两份榜单。在 `searchCondition` 中加入 `无Fever` 或 `无 Fever` 可单独查询无 Fever 榜，也可配合名次使用，如 `无Fever #50-100`。只指定名次时默认查询有 Fever 榜。
+
+用 `#100` 查单个名次，用 `#50-#100` 或 `#50-100` 查包含首尾的名次区间。原始出分相同的谱面并列（如第 1、2、2、4 名）。
 
 终结点: `POST /songMeta`
 
@@ -506,8 +508,8 @@ Legacy 请求同时省略 `index` 和 `date` 时返回整期试炼。主端口�
 |:------:|:-------:|:-----:|:-----|
 | `displayedServerList` | [Server](#server-服务器)[] | - | 必填的显示服务器列表。分数表使用 `mainServer` 查询。 |
 | `mainServer` | [Server](#server-服务器) | - | 要查询的主服务器。 |
-| `searchCondition` | string? | 空 | 可组合名次、乐队、等级、难度等筛选词，如 `#50-#100 ag lv26 ex 效率`。筛选保留全服出分名次，「效率」仅改变显示顺序。 |
-| `feverSkill` | object? | `{"scoreUp":100,"duration":7}` | [Fever 技能参数](#fever-技能参数)。 |
+| `searchCondition` | string? | 空 | 可组合榜单、名次、乐队、等级、难度等筛选词，如 `无 Fever #50-#100 ag lv26 ex 效率`。筛选保留所选榜单的全服出分名次，「效率」仅改变显示顺序。 |
+| `feverSkill` | object? | `{"scoreUp":100,"duration":7}` | [Fever 技能参数](#fever-技能参数)仅影响有 Fever 榜。无 Fever 榜固定使用 +100% 7 秒。 |
 | `compress` | boolean? | `true` | 是否压缩图片。 |
 
 #### 响应结构
