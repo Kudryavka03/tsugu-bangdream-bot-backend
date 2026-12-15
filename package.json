@@ -21,7 +21,7 @@
   ],
   "license": "MIT",
   "scripts": {
-    "team:prepare": "git -C bangdream-optimize-portTsugu apply --reverse --check --quiet ../team-server/medley-seed.patch || git -C bangdream-optimize-portTsugu apply ../team-server/medley-seed.patch",
+    "team:prepare": "node scripts/prepareTeamKernel.cjs",
     "preteam:server": "npm run team:prepare",
     "team:server": "cargo run --release --locked --manifest-path team-server/Cargo.toml",
     "team:smoke": "node team-server/smoke.cjs",

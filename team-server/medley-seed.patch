@@ -1,80 +1,250 @@
 diff --git a/crates/core/src/medley/seed.rs b/crates/core/src/medley/seed.rs
-index 7759880..ee30763 100644
+index 7759880b1567fc8538740e1691dc805dc529479e..b34e345e2707c556072fff9369fa36d0e20faee1 100644
 --- a/crates/core/src/medley/seed.rs
 +++ b/crates/core/src/medley/seed.rs
-@@ -521,4 +521,29 @@ fn seed_teams_disjoint(left: [usize; TEAM_SIZE], right: [usize; TEAM_SIZE]) -> b
+@@ -147,17 +147,49 @@ struct SeedScoredCard {
+     idx: usize,
+     value: f64,
  }
 
-+/// Three teams can use at most three cards of any one character. Deal each
-+/// character's cards consecutively in round-robin order so they land on
-+/// different teams, even if a group crosses a slot boundary.
-+fn feasible_seed_partition(
-+    cards: &[PreparedCard],
-+) -> Option<[[usize; TEAM_SIZE]; MEDLEY_TEAM_COUNT]> {
-+    let mut by_character = std::collections::BTreeMap::new();
-+    for (index, card) in cards.iter().enumerate() {
-+        let group = by_character
-+            .entry(card.character_id)
-+            .or_insert_with(Vec::new);
-+        if group.len() < MEDLEY_TEAM_COUNT {
-+            group.push(index);
-+        }
-+    }
-+    let mut indices = by_character.into_values().flatten();
-+    let mut teams = [[0; TEAM_SIZE]; MEDLEY_TEAM_COUNT];
-+    for slot in 0..TEAM_SIZE {
-+        for team in &mut teams {
-+            team[slot] = indices.next()?;
-+        }
-+    }
-+    Some(teams)
++/// One mutually compatible candidate per song, built during the first
++/// scan of each unrestricted ranking. Other candidates stay independent.
++struct SharedSeed {
++    remaining: std::collections::HashMap<u32, usize>,
++    used: Vec<usize>,
 +}
 +
- fn seed_song_result(
-     song: &SongSelection,
-@@ -591,17 +616,31 @@ fn seed_medley_candidates_for_items(
++impl SharedSeed {
++    fn new(cards: &[PreparedCard]) -> Option<Self> {
++        let mut remaining = std::collections::HashMap::new();
++        for card in cards {
++            *remaining.entry(card.character_id).or_default() += 1;
++        }
++        let state = Self {
++            remaining,
++            used: Vec::with_capacity(MEDLEY_TOTAL_CARD_COUNT),
++        };
++        (state.remaining_slots(MEDLEY_TEAM_COUNT) >= MEDLEY_TOTAL_CARD_COUNT).then_some(state)
++    }
++
++    fn remaining_slots(&self, later: usize) -> usize {
++        self.remaining.values().map(|&n| n.min(later)).sum()
++    }
++
++    fn next_song(&self) -> usize {
++        debug_assert_eq!(self.used.len() % TEAM_SIZE, 0);
++        self.used.len() / TEAM_SIZE
++    }
++}
++
+ fn seed_team_candidates_for_song(
+     cards: &[PreparedCard],
+     charts: &[Chart],
+     card_stats: &[crate::scoring::MemberPower],
+     options: TeamGenerationOptions,
+-    song_idx: usize,
++    shared: &mut SharedSeed,
+     skill_meta_cache: &mut SkillMetaCache,
+     exact_score_scratch: &mut ExactScoreScratch,
+ ) -> Result<Vec<SeedTeamCandidate>, TeamBuildError> {
++    let start = shared.used.len();
++    let song_idx = shared.next_song();
+     let signatures = seed_signatures(cards);
+     let mut result = Vec::new();
+
+     for signature in signatures {
+@@ -166,10 +198,16 @@ fn seed_team_candidates_for_song(
+             continue;
+         }
+
+         let mut round_banned = Vec::new();
+-        for _ in 0..SEED_DISJOINT_GREEDY_ROUNDS {
+-            let Some(indices) = greedy_seed_team(cards, &scored_cards, &round_banned) else {
++        for round in 0..SEED_DISJOINT_GREEDY_ROUNDS {
++            let reserve = signature == MedleyPruneSignature::Mixed && round == 0;
++            let Some(indices) = greedy_seed_team(
++                cards,
++                &scored_cards,
++                &round_banned,
++                reserve.then_some(&mut *shared),
++            ) else {
+                 break;
+             };
+             push_seed_candidate(
+                 &mut result,
+@@ -187,9 +225,9 @@ fn seed_team_candidates_for_song(
+             .iter()
+             .take(SEED_BANNED_CARD_VARIANTS)
+             .map(|scored| scored.idx)
+         {
+-            if let Some(indices) = greedy_seed_team(cards, &scored_cards, &[banned]) {
++            if let Some(indices) = greedy_seed_team(cards, &scored_cards, &[banned], None) {
+                 push_seed_candidate(
+                     &mut result,
+                     cards,
+                     charts,
+@@ -202,13 +240,43 @@ fn seed_team_candidates_for_song(
+             }
+         }
+     }
+
+-    result.sort_by(|left, right| {
++    // Append only if distinct. Stable sorting keeps the original tie order.
++    let Ok(reserved) = shared.used[start..].try_into() else {
++        return Ok(Vec::new());
++    };
++    push_seed_candidate(
++        &mut result,
++        cards,
++        charts,
++        card_stats,
++        options,
++        reserved,
++        skill_meta_cache,
++        exact_score_scratch,
++    )?;
++    rank_seed_candidates(&mut result, song_idx, reserved);
++    Ok(result)
++}
++
++fn rank_seed_candidates(
++    candidates: &mut Vec<SeedTeamCandidate>,
++    song_idx: usize,
++    reserved: [usize; TEAM_SIZE],
++) {
++    candidates.sort_by(|left, right| {
+         right.candidate.scores[song_idx].cmp(&left.candidate.scores[song_idx])
+     });
+-    result.truncate(SEED_CANDIDATE_LIMIT);
+-    Ok(result)
++    // A low-ranked but necessary team must survive the per-song cutoff.
++    if let Some(pos) = candidates
++        .iter()
++        .skip(SEED_CANDIDATE_LIMIT)
++        .position(|candidate| same_seed_team(candidate.raw_indices, reserved))
++    {
++        candidates.swap(SEED_CANDIDATE_LIMIT - 1, SEED_CANDIDATE_LIMIT + pos);
++    }
++    candidates.truncate(SEED_CANDIDATE_LIMIT);
+ }
+
+ fn seed_scored_cards(
+     cards: &[PreparedCard],
+@@ -255,26 +323,61 @@ fn seed_scored_cards(
+ fn greedy_seed_team(
+     cards: &[PreparedCard],
+     scored_cards: &[SeedScoredCard],
+     banned_indices: &[usize],
++    mut shared: Option<&mut SharedSeed>,
+ ) -> Option<[usize; TEAM_SIZE]> {
+     let mut selected = Vec::with_capacity(TEAM_SIZE);
+-    let mut characters = Vec::with_capacity(TEAM_SIZE);
+-    for scored in scored_cards {
+-        if banned_indices.contains(&scored.idx) {
+-            continue;
++    let (start, later, mut spare) = match shared.as_ref() {
++        Some(state) => {
++            let start = state.used.len();
++            let later = MEDLEY_TEAM_COUNT - state.next_song() - 1;
++            (
++                start,
++                later,
++                state
++                    .remaining_slots(later)
++                    .checked_sub(later * TEAM_SIZE)?,
++            )
+         }
+-        let character_id = cards[scored.idx].character_id;
+-        if characters.contains(&character_id) {
+-            continue;
++        None => (0, 0, 0),
++    };
++
++    // Keep the unrestricted top five for other combinations, while filling
++    // the shared team from this very same scan (including lower-ranked cards).
++    for &SeedScoredCard { idx, .. } in scored_cards {
++        let id = cards[idx].character_id;
++        let has_character = |team: &[usize]| team.iter().any(|&i| cards[i].character_id == id);
++        if selected.len() < TEAM_SIZE && !banned_indices.contains(&idx) && !has_character(&selected)
++        {
++            selected.push(idx);
++        }
++
++        if let Some(state) = shared.as_mut() {
++            if state.used.len() < start + TEAM_SIZE {
++                if state.used.contains(&idx) || has_character(&state.used[start..]) {
++                    continue;
++                }
++                // Each later team can use this character once. Taking a
++                // surplus copy is free; otherwise one usable slot is lost.
++                let count = state.remaining.get_mut(&id)?;
++                if *count <= later {
++                    if spare == 0 {
++                        continue;
++                    }
++                    spare -= 1;
++                }
++                *count -= 1;
++                state.used.push(idx);
++            }
++            if state.used.len() < start + TEAM_SIZE {
++                continue;
++            }
+         }
+-        characters.push(character_id);
+-        selected.push(scored.idx);
+         if selected.len() == TEAM_SIZE {
+             return selected.try_into().ok();
+         }
+     }
+-
+     None
+ }
+
+ fn push_seed_candidate(
+@@ -575,19 +678,22 @@ fn seed_medley_candidates_for_items(
+ ) -> Result<Option<[SeedTeamCandidate; MEDLEY_TEAM_COUNT]>, TeamBuildError> {
+     if charts.len() != MEDLEY_TEAM_COUNT || cards.len() < MEDLEY_TOTAL_CARD_COUNT {
+         return Ok(None);
+     }
++    let Some(mut shared) = SharedSeed::new(cards) else {
++        return Ok(None);
++    };
+     let card_stats = adjusted_card_stats(cards, area_item_percent, selected_items);
+     let mut skill_meta_cache = SkillMetaCache::new(charts.len());
+     let mut exact_score_scratch = ExactScoreScratch::compressed();
+     let mut song_candidates = Vec::with_capacity(MEDLEY_TEAM_COUNT);
+-    for song_idx in 0..MEDLEY_TEAM_COUNT {
++    for _ in 0..MEDLEY_TEAM_COUNT {
+         let candidates = seed_team_candidates_for_song(
+             cards,
+             charts,
+             &card_stats,
+             options,
+-            song_idx,
++            &mut shared,
+             &mut skill_meta_cache,
              &mut exact_score_scratch,
          )?;
--        if candidates.is_empty() {
--            return Ok(None);
--        }
-         song_candidates.push(candidates);
+         if candidates.is_empty() {
+@@ -597,13 +703,9 @@ fn seed_medley_candidates_for_items(
      }
--    let Some(indices) = best_seed_candidate_indices(&song_candidates) else {
--        return Ok(None);
-+    let mut chosen = if let Some(indices) = best_seed_candidate_indices(&song_candidates) {
-+        std::array::from_fn(|song| song_candidates[song].swap_remove(indices[song]))
-+    } else {
-+        // The bounded per-song lists can miss every disjoint triple even
-+        // when all fifteen cards fit. Timing search needs a feasible start.
-+        let Some([first, second, third]) = feasible_seed_partition(cards) else {
-+            return Ok(None);
-+        };
-+        let mut build = |raw_indices| {
-+            seed_candidate_from_raw_indices(
-+                cards,
-+                charts,
-+                &card_stats,
-+                options,
-+                raw_indices,
-+                &mut skill_meta_cache,
-+                &mut exact_score_scratch,
-+            )
-+            .map(|candidate| SeedTeamCandidate {
-+                raw_indices,
-+                candidate,
-+            })
-+        };
-+        [build(first)?, build(second)?, build(third)?]
+     let Some(indices) = best_seed_candidate_indices(&song_candidates) else {
+         return Ok(None);
      };
 -    let mut chosen = [
 -        song_candidates[0][indices[0]].clone(),
 -        song_candidates[1][indices[1]].clone(),
 -        song_candidates[2][indices[2]].clone(),
 -    ];
++    let mut chosen = std::array::from_fn(|song| song_candidates[song].swap_remove(indices[song]));
      improve_seed_partition(
          &mut chosen,
-@@ -636,4 +675,31 @@ mod proposal_tests {
+         cards,
+         charts,
+@@ -634,15 +736,139 @@ mod proposal_tests {
+     fn proposal_has_three_owned_disjoint_teams_and_valid_captains() {
+         let cards: Vec<_> = (0..15)
              .map(|i| test_support::prepared_card(i + 1, i % 5 + 1, 1, Attribute::Cool))
              .collect();
 +        assert_valid_proposal(&cards);
@@ -103,20 +273,124 @@ index 7759880..ee30763 100644
 +        assert_valid_proposal(&cards);
 +    }
 +
++    #[test]
++    fn mixed_first_pass_reserves_later_slots_and_follows_each_song_ranking() {
++        let cases: &[(&[u32], bool)] = &[
++            (&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, 12, 12, 12], true),
++            (
++                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, 12, 12, 13, 13],
++                true,
++            ),
++            (
++                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, 12, 12, 12, 12],
++                true,
++            ),
++            (&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 12, 12, 12], false),
++        ];
++        for &(characters, feasible) in cases {
++            let cards: Vec<_> = characters
++                .iter()
++                .enumerate()
++                .map(|(i, &character)| {
++                    test_support::prepared_card(i as u32 + 1, character, 1, Attribute::Cool)
++                })
++                .collect();
++            let state = SharedSeed::new(&cards);
++            assert_eq!(state.is_some(), feasible);
++            let Some(mut state) = state else { continue };
++            for song in 0..MEDLEY_TEAM_COUNT {
++                let mut ranked: Vec<_> = (0..cards.len())
++                    .map(|idx| SeedScoredCard { idx, value: 0.0 })
++                    .collect();
++                if song == 1 {
++                    ranked.reverse();
++                }
++                let ordinary = greedy_seed_team(&cards, &ranked, &[], None).unwrap();
++                let first = greedy_seed_team(&cards, &ranked, &[], Some(&mut state)).unwrap();
++                assert_eq!(first, ordinary);
++                assert_eq!(state.used.len(), (song + 1) * TEAM_SIZE);
++                let later = MEDLEY_TEAM_COUNT - song - 1;
++                assert!(state.remaining_slots(later) >= later * TEAM_SIZE);
++                if song == 0 && cards.len() == 15 {
++                    // The fifth single-copy character must give way to a
++                    // character with three copies, one for every team.
++                    assert_eq!(first, [0, 1, 2, 3, 4]);
++                    assert_eq!(state.used, [0, 1, 2, 3, 12]);
++                }
++            }
++            assert_eq!(state.used[0], 0);
++            assert_eq!(state.used[TEAM_SIZE], cards.len() - 1);
++            assert_eq!(
++                state.used.iter().collect::<BTreeSet<_>>().len(),
++                MEDLEY_TOTAL_CARD_COUNT
++            );
++            for team in state.used.chunks_exact(TEAM_SIZE) {
++                assert_eq!(
++                    team.iter()
++                        .map(|&i| characters[i])
++                        .collect::<BTreeSet<_>>()
++                        .len(),
++                    TEAM_SIZE
++                );
++            }
++            assert_valid_proposal(&cards);
++        }
++    }
++
++    #[test]
++    fn low_scoring_reserved_team_survives_candidate_cutoff() {
++        let reserve = [1, 2, 3, 4, 5];
++        let mut candidates = (0..=SEED_CANDIDATE_LIMIT)
++            .map(|i| SeedTeamCandidate {
++                raw_indices: if i == 0 {
++                    [5, 4, 3, 2, 1]
++                } else {
++                    [1, 2, 3, 4, i + 5]
++                },
++                candidate: TeamCandidate {
++                    mask: 0,
++                    mask_words: Vec::new(),
++                    team_card_ids: Vec::new(),
++                    ordered_team_card_ids: None,
++                    captain_card_ids: Vec::new(),
++                    scores: vec![i as i32; MEDLEY_TEAM_COUNT],
++                    stat: 0,
++                },
++            })
++            .collect::<Vec<_>>();
++        rank_seed_candidates(&mut candidates, 0, reserve);
++        assert_eq!(candidates.len(), SEED_CANDIDATE_LIMIT);
++        assert_eq!(
++            candidates[0].candidate.scores[0],
++            SEED_CANDIDATE_LIMIT as i32
++        );
++        assert!(same_seed_team(
++            candidates.last().unwrap().raw_indices,
++            reserve
++        ));
++    }
++
 +    fn assert_valid_proposal(cards: &[PreparedCard]) {
          let mut charts = test_support::medley_charts();
          let mut combo = 0;
-@@ -642,5 +708,5 @@ mod proposal_tests {
+         for chart in &mut charts {
+             chart.init(combo, true).unwrap();
              combo += chart.count as i32;
          }
 -        let proposal = propose_medley_seed(&cards, &charts, &area())
 +        let proposal = propose_medley_seed(cards, &charts, &area())
              .unwrap()
              .unwrap();
-@@ -660,5 +726,5 @@ mod proposal_tests {
+         assert_eq!(proposal.estimated_item_count, 1);
+         assert!(crate::area_item_combinations(&area()).contains(&proposal.items));
+@@ -658,9 +884,9 @@ mod proposal_tests {
+         }
+         assert_eq!(used.len(), 15);
          assert_eq!(
              Some(proposal),
 -            propose_medley_seed(&cards, &charts, &area()).unwrap()
 +            propose_medley_seed(cards, &charts, &area()).unwrap()
          );
      }
+
+     #[test]

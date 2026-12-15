@@ -51,7 +51,9 @@ TEAM_SERVER_URL=http://10.0.0.12:3100
 
 子模块已包含 ARM64 优化。`kernel.patch` 仅供单独维护原始内核提交 `7b8452f6b1276771b5b70d58df5fc06020c2b5c7` 的用户参考，无需对已初始化的子模块重复应用。
 
-主仓库固定的内核版本 `c422e38` 有一个组曲初始选队问题。当逐曲筛选没找到三队互不重卡的组合时，击打优化可能提前失败。`medley-seed.patch` 为这一步补充按角色分配的可行初始组合，保留后续搜索和 NEON 路径。`npm run team:server` 启动前会自动检查并应用修复。直接使用 Cargo 时请先在主仓库执行一次 `npm run team:prepare`。可以重复执行，未合入子模块上游前会看到子模块工作区有本地改动。仅使用 Rust 工具链的全新检出也可以执行 `git -C bangdream-optimize-portTsugu apply ../team-server/medley-seed.patch`。
+内核提交 `63bbc7c` 修复了合法卡池可能找不到组曲初始队伍的问题。每首歌首次扫描全卡池评分排序时，同步选出一支与前面曲目互不重卡的队伍。若后面还有 k 队，每个角色最多能再用 k 张卡。选走一张卡会让剩余可用名额少于 5k 时，就跳过该卡。每曲的 128 支候选中会保留这支队伍，其他候选仍独立生成，最后统一比较三队组合。后续搜索和 NEON 路径保持不变。
+
+`npm run team:server` 启动前会自动检查内核。直接使用 Cargo 时可在主仓库运行 `npm run team:prepare`。当前子模块已包含修复，重复执行不会修改文件。仍使用 `c422e38` 的工作区可以通过该命令应用 `medley-seed.patch`，也支持从旧版轮流分队或二次贪心补丁升级。
 
 内核的 `crates/web-wasm` 同时导出 Rust 原生库和浏览器绑定。服务只链接原生库。Rust 会在构建时读取内核的 `apps/web/package.json` 和 `var/game-data` 中的修正表，需保留完整的内核目录。服务使用 `/v1/{mode}/from-data` 路由，区别于该仓库自带的网页后端。
 
