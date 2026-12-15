@@ -6,6 +6,20 @@ import { mirrorMicroPoint } from './microChartData'
 const signed = (n: number) => n > 0 ? '+' + n : String(n)
 export const normalHitNotice = '本次为正常击打出分，不包含击打优化。'
 
+// Detection uses chart time, since the optimized hits can split or reverse a
+// chord. Only the ordinary model assumes the skill is triggered first.
+export function skillChordHint(page: HitPage) {
+    const triggers = page.allRows.filter(note => note.trigger != null && page.allRows.some(other =>
+        other.trigger == null && other.lane !== note.lane && Math.abs(other.time - note.time) < 0.001))
+        .map(note => note.trigger)
+    if (!triggers.length) return
+    if (!page.normal) return { label: '基线分', instruction: '按「双押时先按技能键」计算。' }
+    return {
+        label: '技能双押',
+        instruction: `第 ${triggers.join('、')} 次技能触发时，先按技能键，再按另一键。`,
+    }
+}
+
 export function maxScoreProbability({ maxScorePathCount: paths, totalPathCount: total }: TeamOrder) {
     return `${paths}/${total}（${(100 * paths / total).toFixed(2)}%）`
 }
@@ -30,6 +44,7 @@ export function timingText(page: HitPage, result: OptimizerResult, mirror = fals
         ? (page.calculationId ? '击打详情' : '正常击打计算')
         : (page.calculationId ? '击打优化详情' : '击打优化计算')
     const advice = placementAdvice(result, page.song - 1)
+    const chord = skillChordHint(page)
     const lines = [
         `${heading}${mirror ? ' · 镜像谱面' : ''} · 活动 ${page.eventId}${title} · #${page.songId} ${page.songName} ${page.difficulty}`,
         ...(page.normal ? [normalHitNotice] : []),
@@ -38,6 +53,7 @@ export function timingText(page: HitPage, result: OptimizerResult, mirror = fals
         page.normal
             ? `${medley ? '' : '正常击打得分 ' + page.score + ' · '}综合力 ${song.stat}`
             : `基线分 ${baseline ?? '—'}${medley ? '' : ' · 最高分 ' + page.score} · 提升 ${baseline == null ? '—' : signed(page.score - baseline)} · 综合力 ${song.stat}`,
+        ...(chord ? [`${chord.label}${page.normal ? ' · ' : ''}${chord.instruction}`] : []),
         `最高分概率 ${maxScoreProbability(song.teamOrder)} · 技能 ${order.join('>')}`,
         `${page.normal ? '最佳站位' : '推荐站位'} ${ids.join(',')} · 队长 ${song.captainCardId}`,
         ...(advice ? [advice] : []),

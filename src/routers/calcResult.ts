@@ -7,7 +7,7 @@ import { newCalculationId, type TeamRunDB } from '@/database/teamRunDB'
 import { calculateTeamRun, matchesSelection, selectedPayload, teamTextResult, timeSelectedTeams, type TeamRun } from '@/teamBuilder/teamRun'
 import { PlayerDB } from '@/database/playerDB'
 import { compositionResultDB } from '@/database/compositionResultDB'
-import { CalculationError, CalculationOptions, CalculationMode, calculationModes, requestCalculation } from '@/teamBuilder/client'
+import { CalculationError, CalculationOptions, CalculationMode, calculationModes, requestCalculation, validTeamBudget } from '@/teamBuilder/client'
 import { getPresentEvent } from '@/types/Event'
 import { TeamProfileError } from '@/teamBuilder/profile'
 import { adaptResult, preparePayload } from '@/teamBuilder/dataPrepare'
@@ -213,6 +213,7 @@ router.post('/context', runChecks, middleware, runEndpoint(({ playerId, mainServ
 
 router.post('/team', [
     ...runChecks, ...displayChecks,
+    body('budgetSeconds').optional().custom(validTeamBudget).withMessage('计算时限应为 20 至 300 之间的整数秒。'),
     body('hitTiming').optional().isBoolean().toBoolean(),
     body('solverPreference').optional().isIn(['auto', 'strictExact', 'fastApproximate']),
     body('fps').optional().isInt().toInt().isIn([60, 120]),
@@ -229,9 +230,10 @@ router.post('/team', [
         if (!player.currentEvent) throw new TeamProfileError('请指定活动序号')
     }
     const payload = await preparePayload(player, mainServer, { hitTiming, solverPreference }, 'maximize', songs)
-    const { result, composition, plan } = await calculateTeamRun(payload)
+    const { result, composition, plan } = await calculateTeamRun(payload, input.budgetSeconds)
     const calculationId = newCalculationId()
-    const meta = { calculationId, eventId: payload.eventId, songCount: result.songs.length, fps, hitTiming: !!result.hitTiming }
+    const meta = { calculationId, eventId: payload.eventId, songCount: result.songs.length, fps, hitTiming: !!result.hitTiming,
+        ...(result.timedOut && { timedOut: true, timeoutStage: result.timeoutStage }) }
     if (input.save) composition.description = input.description
     const output: Array<Buffer | string> = input.text ? [] : await drawResult(composition, payload.eventId,
         input.useEasyBG ?? true, input.compress ?? true, calculationId)
@@ -287,7 +289,8 @@ router.post('/detail', [
         : await playerDB.teamRuns.findLatest(input.mainServer, input.playerId, eventId)
     const mainServer = saved.server
     const { result, fps } = saved.run
-    const meta = { calculationId: saved.id, eventId: result.eventId, songCount: result.songs.length, fps, hitTiming: !!result.hitTiming }
+    const meta = { calculationId: saved.id, eventId: result.eventId, songCount: result.songs.length, fps, hitTiming: !!result.hitTiming,
+        ...(result.timedOut && { timedOut: true, timeoutStage: result.timeoutStage }) }
     if (!slot && meta.songCount === 3) {
         const choices = result.songs.map(({ songId, difficulty }, i) =>
             ({ songId, difficulty, slot: i + 1, name: microSongName(new Song(songId), mainServer) }))

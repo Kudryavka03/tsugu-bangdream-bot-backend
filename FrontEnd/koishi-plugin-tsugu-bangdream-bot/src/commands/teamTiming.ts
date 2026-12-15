@@ -88,7 +88,9 @@ export function detailRequest(args: string[], options: MicroOptions) {
 export function detailPanel(run: TeamRun, prefix = '', choices?: MicroChoice[], text = false, mirror = false): QQPanel {
     const { calculationId, songCount, hitTiming } = run
     const title = `击打详情 · ${calculationId}`
-    const mode = hitTiming === undefined ? '' : hitTiming ? '本次已启用击打优化。' : normalHitNotice
+    const mode = run.timeoutStage === 'selection' ? '组曲计算超时，当前最佳队伍按正常击打出分，未确认全局最优。'
+        : run.timeoutStage === 'timing' ? '击打优化超时，已返回正常击打的组队结果。'
+        : hitTiming === undefined ? '' : hitTiming ? '本次已启用击打优化。' : normalHitNotice
     const prompt = songCount === 3 ? '请选择曲位，连击和分数按组曲顺序累计。'
         : hitTiming ? '查看最佳站位和逐键击打时机。' : '查看本次得分和最佳站位。'
     const description = [mode, prompt].filter(Boolean).join('\n')

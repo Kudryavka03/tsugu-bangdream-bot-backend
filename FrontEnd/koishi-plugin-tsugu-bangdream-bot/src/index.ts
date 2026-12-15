@@ -104,6 +104,8 @@ export interface Config extends TsuguHttpConfig, CutoffLiveConfig {
     qqButtons?: 'all' | 'team' | 'off';
     teamBuilderToken?: string;
     calcBackendUrl?: string;
+    teamBuilderBudgetSeconds?: number;
+    teamBuilderMaxBudgetSeconds?: number;
     teamBuilderTimeoutMs?: number;
     eventSettlementToken?: string;
     eventSettlementGroupTitles?: Record<string, string>;
@@ -149,7 +151,9 @@ export const Config = koishi_1.Schema.intersect([
         ]).default('all').description('QQ 群聊和私聊的纯文字按钮面板，需要机器人拥有自定义按钮权限。'),
         teamBuilderToken: koishi_1.Schema.string().role('secret').description('组队接口令牌。Tsugu 后端配置 TEAM_BUILDER_TOKEN 时填写相同的值。'),
         calcBackendUrl: koishi_1.Schema.string().description('可选的 Tsugu 计算接口地址，留空沿用 backendUrl。应指向提供 /calcResult 的 Tsugu 后端。'),
-        teamBuilderTimeoutMs: koishi_1.Schema.natural().min(1).max(2_147_483_647).default(660000).description('等待组队计算结果的最长时间（毫秒）。'),
+        teamBuilderBudgetSeconds: koishi_1.Schema.natural().min(20).max(300).default(180).description('「开始计算」默认时限（秒）。选队和击打优化共用，超过下方上限时按上限执行。'),
+        teamBuilderMaxBudgetSeconds: koishi_1.Schema.natural().min(20).max(300).default(300).description('「开始计算」时限上限（秒）。用户可用 -d 或 --duration 指定 20 秒到此上限之间的整数。'),
+        teamBuilderTimeoutMs: koishi_1.Schema.natural().min(1).max(2_147_483_647).default(660000).description('组队接口 HTTP 等待时间（毫秒）。「开始计算」至少等待本次计算时限加 30 秒，以便接收结果。'),
     }).description('组队与组曲'),
     cutoffLiveConfigSchema,
     koishi_1.Schema.union([

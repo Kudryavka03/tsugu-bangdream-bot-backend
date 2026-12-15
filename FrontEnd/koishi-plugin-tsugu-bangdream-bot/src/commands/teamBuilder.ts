@@ -13,7 +13,7 @@ import { detailPanel, detailRequest, frameArguments, microHelp, microPanel, micr
 import { chartMirrorArgs, MIRROR_CANCELLED_NOTICE, resolveChartMirrorState } from './songChart'
 import { compositionPanel, type QQPanel } from './qqActions'
 import { replyWithActions } from '../qqCards'
-import { markTeamCommand, notifyCalculating } from '../teamReply'
+import { budgetLabel, markTeamCommand, notifyCalculating } from '../teamReply'
 
 const modes = [
     { label: '自动模式', key: 'auto' },
@@ -25,7 +25,7 @@ function isMode(text: string) {
     return modes.some(({ key, label }) => key === text.toLowerCase() || label === text)
 }
 
-const guide = [
+const teamGuide = (seconds: number, max: number) => [
     '组队与组曲 · 先用「绑定玩家」绑定游戏账号',
     '① 组队计算 287　选活动并查看配置，-p 2 翻页',
     '② 导入配置　导入公开主乐队，可换队后重复导入',
@@ -36,10 +36,12 @@ const guide = [
     '　 组曲用「选择歌曲 1 232 ex」，曲位也可填 13 或 all',
     '　 重置歌曲　恢复活动歌榜曲',
     '⑤ 发送「开始计算」选择模式，或直接输入下列指令',
-    '　 开始计算 auto　按卡池规模自动选择',
+    '　 开始计算 auto　按候选队伍数量自动选择',
     '　 开始计算 fast　快速搜索，可能漏掉更高分',
     '　 开始计算 full　完整搜索，耗时可能较长',
     '　 开始计算 auto --timing　自动组队后按本次选卡和道具优化站位与击打时机',
+    `　 选队和击打优化共用时限，默认 ${budgetLabel(seconds)}。用 -d 或 --duration 指定 20 至 ${max} 秒。`,
+    '　 组曲使用整个卡池。超时后如有可用队伍，会返回当前最佳方案。',
     '　 击打详情 计算ID [曲位]　公开查看本次得分与站位，组曲可选 1、2、3',
     '　 击打计算　查看本服歌榜曲全谱及提前、延后的击打时机，无需导入卡池',
     '　 击打计算 -n　查看正常击打得分和最佳站位，不优化击打时机',
@@ -95,7 +97,7 @@ function calculationBinding(session: Session, config: Config) {
     return { binding: { platform: session.platform, userId: session.userId } }
 }
 
-function modePanel({ eventId, eventType }: TeamContext, suffix: string, fps?: number, prefix = ''): QQPanel {
+function modePanel({ eventId, eventType }: TeamContext, suffix: string, seconds: number, fps?: number, prefix = ''): QQPanel {
     const medley = eventType === 'medley'
     const start = (key: string, timing = false) =>
         `开始计算 ${key} ${eventId}${timing ? ' --timing' : ''}${fps ? ' -' + fps : ''}${suffix}`
@@ -108,7 +110,8 @@ function modePanel({ eventId, eventType }: TeamContext, suffix: string, fps?: nu
     const title = `活动 ${eventId} · 选择计算模式`
     const description = [
         medley ? '自动模式按候选队伍数量选择组队算法。' : '常规模式按标准击打时机计算最高分。',
-        medley ? '快速模式可能漏掉更高分的队伍，完整模式耗时较长。' : '击打优化会计算提前或延后按键的时机。',
+        medley ? `快速模式可能漏掉更高分。各模式限时 ${budgetLabel(seconds)}，超时后如有可用队伍，会返回当前最佳方案。`
+            : `击打优化会计算提前或延后按键的时机。各模式限时 ${budgetLabel(seconds)}。`,
         medley ? '三首共用道具，按曲序累计连击和分数。' : '两种模式都使用已选的歌曲、难度和卡池。',
     ].join('\n')
     const manual = rows.flat().map(({ label, command }) => `${label}「${prefix}${command}」`)
@@ -191,6 +194,9 @@ const supportOption = '--support <综合力:integer> 任务活动所需的支援
 const ptHelp = '默认使用所选活动和歌曲。任务、试炼或 5v5 活动需用 --event 和 --songs 指定，任务活动还需 --support。'
 
 export function registerTeamBuilderCommands(config: Config, settings: Command.Config, register: Context['command']) {
+    const maxBudget = config.teamBuilderMaxBudgetSeconds ?? 300
+    const defaultBudget = Math.min(config.teamBuilderBudgetSeconds ?? 180, maxBudget)
+    const guide = teamGuide(defaultBudget, maxBudget)
     function command(name: keyof typeof aliases, description: string, overrides?: Command.Config) {
         const path = name === '组队计算' ? name : `组队计算/${name}`
         const cmd = register(`${path} [...args:string]`, description, { ...settings, ...overrides, captureQuote: false })
@@ -330,17 +336,23 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
         .option('eventId', eventOption)
         .option('solver', '--solver <模式:string> 兼容旧版 auto、exact、fast')
         .option('hitTiming', '-t, --timing 组队后按本次选卡和道具优化站位与击打时机')
+        .option('duration', `-d, --duration <秒数:string> 本次计算时限，20 至 ${maxBudget} 秒`)
         .option('mirror', mirrorOption)
         .option('text', '--text 输出文字和可复制的配队参数')
         .option('songs', songsOption)
-        .usage('发送「开始计算」选择模式。组曲可用 auto、fast 或 full 指定组队算法。默认按正常击打出分，只有加 --timing 才优化击打时机。用 -60 或 -120 设置详情显示帧率。用「击打详情 计算ID」查看谱面。保存方案用 -e 指定活动，-s 后填写备注。')
+        .usage(`发送「开始计算」选择模式。组曲可用 auto、fast 或 full 指定组队算法。选队和击打优化默认共用 ${budgetLabel(defaultBudget)}，可用 -d 秒数 指定 20 至 ${maxBudget} 秒。加 --timing 优化击打时机。用 -60 或 -120 设置详情显示帧率。用「击打详情 计算ID」查看谱面。保存方案用 -e 指定活动，-s 后填写备注。`)
         .example('开始计算 full 287')
-        .example('开始计算 fast --text')
+        .example(`开始计算 fast -d ${defaultBudget} --text`)
         .example('开始计算 fast --timing -60')
         .action(({ session, options, source }, ...args) => run(session, options, async (player, defaultMirror) => {
             // Preserve remarks starting with a mode name, e.g. 开始计算 -s fast 方案.
             const beforeSave = source?.split(/(?:^|\s)(?:-s|--save)(?=\s|$)/, 1)[0]
             const modeBeforeSave = beforeSave?.split(/\s+/).some(isMode)
+            if ((source?.match(/(?:^|\s)(?:-d|--duration)(?=\s|=|$)/g)?.length ?? 0) > 1) {
+                throw new TeamError('计算时限请只指定一次。')
+            }
+            const budgetSeconds = options.duration === undefined
+                ? defaultBudget : integer(options.duration, '计算时限（秒）', 20, maxBudget)
             const { fps, args: remaining } = frameArguments(args, options.save ? beforeSave ?? '' : undefined)
             args = remaining
             const selected = (options.save ? args.slice(0, modeBeforeSave ? 1 : 0) : args).filter(isMode)
@@ -354,8 +366,9 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
             // Preserve direct calls using the legacy options. Never copy save options or remarks to a keyboard.
             if (!mode && options.solver === undefined && !options.save && !options.text && !options.hitTiming && options.songs === undefined) {
                 const context = await teamContext(config, { ...player, eventId, ...calculationBinding(session, config) })
-                const suffix = (options.mirror ? ' -m' : '') + accountSuffix(options, player.mainServer, true)
-                const panel = modePanel(context, suffix, fps, session.stripped?.prefix)
+                const suffix = (options.duration === undefined ? '' : ` -d ${budgetSeconds}`) +
+                    (options.mirror ? ' -m' : '') + accountSuffix(options, player.mainServer, true)
+                const panel = modePanel(context, suffix, budgetSeconds, fps, session.stripped?.prefix)
                 return replyWithActions(session, config, [], panel, 'team')
             }
             const text = !!options.text || options.songs !== undefined
@@ -366,9 +379,9 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
             if (songs && ![1, 3].includes(songs.length)) return '临时选曲请填写一首歌曲或三首组曲。'
             const payload = {
                 ...player, ...calculationBinding(session, config), eventId, text, save, description, fps,
-                songs, hitTiming: !!options.hitTiming, solverPreference: solverPreference(mode ?? options.solver),
+                songs, budgetSeconds, hitTiming: !!options.hitTiming, solverPreference: solverPreference(mode ?? options.solver),
             }
-            await notifyCalculating(session)
+            await notifyCalculating(session, budgetSeconds)
             const result = await teamCalculation(config, payload)
             const prefix = session.stripped?.prefix || ''
             const toggle = resolveChartMirrorState(defaultMirror, options.mirror).effectiveMirror !== publicMirror(session)
@@ -376,6 +389,7 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
                 const hint = `击打详情 ${result.calculationId}${toggle ? ' -m' : ''}`
                 return `${formatTeamResult('maximize', result.result)}\n计算 ID ${result.calculationId} · 查看谱面「${prefix}${hint}」`
             }
+            if (result.timeoutStage) markTeamCommand(session, '开始计算', result.timeoutStage)
             if (options.save && !save) result.list.unshift('保存方案需要权限等级 5，本次仅计算。\n')
             return replyWithActions(session, config, result.list, detailPanel(result, prefix, undefined, false, toggle), 'team')
         }))

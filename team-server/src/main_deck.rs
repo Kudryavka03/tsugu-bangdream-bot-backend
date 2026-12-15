@@ -30,7 +30,7 @@ use bangdream_optimize_data::{
     },
     BestdoriData,
 };
-use bangdream_optimize_web_wasm::WebCalculationPayload;
+use bangdream_optimize_web_wasm::{calculate_payload, WebCalculationPayload};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -300,7 +300,16 @@ impl PreparedTeam {
     ) -> Result<Self> {
         let definitions = card_ids
             .iter()
-            .map(|&id| data.card_definition(id))
+            .map(|&id| {
+                data.card_definition(id).or_else(|error| {
+                    player
+                        .custom_cards
+                        .get(&id.to_string())
+                        .filter(|c| c.enabled && c.definition.card_id == id)
+                        .map(|c| c.definition.clone())
+                        .ok_or(error)
+                })
+            })
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut cards = prepare_cards(
             &definitions,
@@ -362,6 +371,76 @@ impl PreparedTeam {
             )?
             .map(|resolved| resolved.skill))
     }
+}
+
+// Both the selected-team endpoint and the full inventory solver use grouped
+// equipment. The order of the items matters to native floating-point scoring.
+fn inventory_equipment(
+    data: &BestdoriData,
+    player: &PlayerConfig,
+    server: Server,
+    items: &SelectedAreaItems,
+) -> Result<Vec<EquippedAreaItem>> {
+    let mut order = player
+        .area_item
+        .keys()
+        .map(|id| id.parse::<u32>())
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    order.sort_unstable();
+    Ok(selected_equipment(
+        &player.area_item,
+        &data.area_item_definitions(server)?,
+        items,
+        &order,
+    )?)
+}
+
+// Joint optimization selects the roster and equipment itself. Compute the
+// ordinary score only for those winners, never by searching the pool again.
+pub(crate) fn joint_timing(input: WebCalculationPayload) -> Result<Value> {
+    let mut data = BestdoriData::from_values(
+        input.cards.clone(),
+        input.characters.clone(),
+        input.skills.clone(),
+        input.area_items.clone(),
+    )?;
+    data.apply_repairs(
+        input.cards_fix.clone(),
+        input.skills_fix.clone(),
+        input.area_items_fix.clone(),
+    )?;
+    let mut player = input.player.clone();
+    player.card_list =
+        bangdream_optimize_data::custom_cards::calculation_card_configs(&input.player);
+    let server = input.server;
+    let bonus = event_bonus(&input.event)?;
+    let raw = input
+        .charts
+        .iter()
+        .map(|c| c.data.clone())
+        .collect::<Vec<_>>();
+    let build = calculate_payload(input)?;
+    let timing = build.hit_timing.as_ref().ok_or("缺少击打优化回放")?;
+    let equipment = inventory_equipment(
+        &data,
+        &player,
+        server,
+        build.items.as_ref().ok_or("缺少击打优化道具")?,
+    )?;
+    let mut baselines = Vec::with_capacity(build.songs.len());
+    for ((song, witness), raw) in build.songs.iter().zip(&timing.songs).zip(raw) {
+        let ids = song
+            .team_card_ids
+            .as_slice()
+            .try_into()
+            .map_err(|_| "队伍成员数量错误")?;
+        let team = PreparedTeam::new(ids, None, &data, &player, &bonus, &equipment)?;
+        let input = &witness.input;
+        let mut chart = chart_from_bestdori(input.play_level, &raw)?;
+        chart.init(input.initial_combo.try_into()?, input.medley_combo)?;
+        baselines.push(normal::placement(&chart, &team)?.score);
+    }
+    Ok(serialize_build(&build, &baselines))
 }
 
 impl FixedTeams {
@@ -450,23 +529,10 @@ impl FixedTeams {
                 let (equipment, items) = equipped(&data, player, payload.server)?;
                 (equipment, Some(items))
             }
-            Self::Selected(selected) => {
-                // Use the native inventory solver's grouped equipment rules and
-                // numerical item order. Profile gear can contain partial sets.
-                let mut item_order = player
-                    .area_item
-                    .keys()
-                    .map(|id| id.parse::<u32>())
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                item_order.sort_unstable();
-                let equipment = selected_equipment(
-                    &player.area_item,
-                    &data.area_item_definitions(payload.server)?,
-                    &selected.items,
-                    &item_order,
-                )?;
-                (equipment, None)
-            }
+            Self::Selected(selected) => (
+                inventory_equipment(&data, player, payload.server, &selected.items)?,
+                None,
+            ),
         };
         let teams = team_ids
             .iter()
@@ -487,6 +553,7 @@ impl FixedTeams {
         // except for the preceding visible note count carried into scoring.
         let mut builds = Vec::with_capacity(count);
         let mut witnesses = Vec::with_capacity(count);
+        let mut baselines = Vec::with_capacity(count);
         let mut originals = Vec::with_capacity(count);
         let mut skill_queue_notices = Vec::new();
         let mut display = [0.0; 3];
@@ -500,6 +567,14 @@ impl FixedTeams {
                 .get(&song.song_id.to_string())
                 .and_then(|s| s["difficulty"][song.difficulty.to_string()]["playLevel"].as_i64())
                 .ok_or("缺少谱面等级")?;
+            // Use exactly the ordinary (-n) scorer. It selects its own layout,
+            // captain and legal skill order on the same five cards and gear.
+            let mut standard = chart_from_bestdori(level.try_into()?, &raw.data)?;
+            if standard.skill_node_count() != 6 || (medley && combo + standard.count > 9999) {
+                return Err("谱面的技能数量或连击数无效".into());
+            }
+            standard.init(combo.try_into()?, medley)?;
+            let ordinary = normal::placement(&standard, team)?;
             let mut skill_queue_risk = false;
             let Placement {
                 order,
@@ -511,6 +586,7 @@ impl FixedTeams {
                 if chart.skill_count() != 6 || (medley && combo + chart.note_count() > 9999) {
                     return Err("谱面的技能数量或连击数无效".into());
                 }
+                baselines.push(ordinary.score);
                 let skills = team.timing_skills(&data, payload.server)?;
                 let input = chart.input(TimeDistanceScoring {
                     power: DeckPower::from_members(&team.members)?.scoring().value(),
@@ -530,23 +606,19 @@ impl FixedTeams {
                 });
                 placement
             } else {
-                let mut chart = chart_from_bestdori(level.try_into()?, &raw.data)?;
-                if chart.skill_node_count() != 6 || (medley && combo + chart.count > 9999) {
-                    return Err("谱面的技能数量或连击数无效".into());
-                }
-                chart.init(combo.try_into()?, medley)?;
-                combo += chart.count;
+                combo += standard.count;
                 let duration = team
                     .cards
                     .iter()
                     .map(|c| c.skill.duration)
                     .fold(0.0, f64::max);
-                skill_queue_risk = chart.has_skill_queue_risk(duration)?;
+                skill_queue_risk = standard.has_skill_queue_risk(duration)?;
                 // Every legal activation is evaluated, including queued skill chains.
-                if let Some(notice) = SkillQueueNotice::for_chart(song, &chart, duration, false) {
+                if let Some(notice) = SkillQueueNotice::for_chart(song, &standard, duration, false)
+                {
                     skill_queue_notices.push(notice);
                 }
-                normal::placement(&chart, team)?
+                ordinary
             };
             display[i] = deck.display_unrounded();
             originals.push(original);
@@ -567,7 +639,7 @@ impl FixedTeams {
             Self::Main(_) => ("fixedMainDeck", None),
             Self::Selected(selected) => ("timingSelectedTeams", Some(selected.items.clone())),
         };
-        let mut output = serialize_build(&BuildResult {
+        let build = BuildResult {
             event_id,
             event_type,
             total_score,
@@ -602,7 +674,8 @@ impl FixedTeams {
                 probability_semantics: "perOrderOptimized".to_owned(),
                 songs: witnesses,
             }),
-        });
+        };
+        let mut output = serialize_build(&build, &baselines);
         if let Some(deck) = profile {
             // Profiles can have no magazine, unlike an inventory-selected set.
             output["items"] = json!(profile_items);
@@ -656,6 +729,102 @@ mod tests {
 
     fn solve(p: Value) -> Result<Value> {
         serde_json::from_value::<Calculation>(p)?.run(Mode::Maximize)
+    }
+
+    fn normal_profile(event: &str) -> Value {
+        let mut p = fixture(event);
+        p["normalMainDeck"] = json!(true);
+        p["options"]["hitTiming"] = json!(false);
+        p
+    }
+
+    #[test]
+    fn standard_baseline_counts_the_other_note_of_a_skill_chord() {
+        let mut p = fixture("versus");
+        // Make the first two notes simultaneous, on different lanes.
+        p["charts"][0]["data"][3]["beat"] = p["charts"][0]["data"][2]["beat"].clone();
+        let timed = solve(p.clone()).unwrap();
+        let mut input: ReplayInput =
+            serde_json::from_value(timed["hitTiming"]["songs"][0]["input"].clone()).unwrap();
+        input.hit_frames = input.chart_reference_frames().unwrap();
+        input.hit_order.clear();
+        let zero_offset = replay(&input).unwrap().total;
+        p["normalMainDeck"] = json!(true);
+        p["options"]["hitTiming"] = json!(false);
+        let ordinary = solve(p).unwrap();
+        assert_eq!(timed["songs"][0]["baselineScore"], ordinary["totalScore"]);
+        assert!(ordinary["totalScore"].as_u64().unwrap() > zero_offset);
+    }
+
+    #[test]
+    fn normal_profile_matches_the_regular_solver_with_the_same_gear_and_cards() {
+        for event in ["challenge", "versus"] {
+            for stronger in [&[][..], &[4], &[2, 4]] {
+                let mut p = normal_profile(event);
+                for &index in stronger {
+                    use_stronger_skill(&mut p, index);
+                }
+                let profile = solve(p.clone()).unwrap();
+                p.as_object_mut().unwrap().remove("mainDeck");
+                p.as_object_mut().unwrap().remove("normalMainDeck");
+                let regular = solve(p).unwrap();
+                assert_eq!(profile["solver"], "normalMainDeck");
+                assert!(profile.get("hitTiming").is_none());
+                assert!(profile["songs"][0].get("baselineScore").is_none());
+                assert_eq!(profile["mainDeck"], json!({"cardIds": CARDS, "slot": 1}));
+                assert_eq!(profile["totalScore"], regular["totalScore"]);
+                assert_eq!(profile["totalStat"], regular["totalStat"]);
+                assert_eq!(profile["items"], regular["items"]);
+                for key in ["teamOrder", "captainCardId", "score", "stat"] {
+                    assert_eq!(profile["songs"][0][key], regular["songs"][0][key]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normal_profile_medley_reuses_five_cards_and_inherits_combo() {
+        let mut p = normal_profile("medley");
+        use_stronger_skill(&mut p, 2);
+        use_stronger_skill(&mut p, 4);
+        p["mainDeck"]["slot"] = json!(3);
+        let output = solve(p.clone()).unwrap();
+        assert_eq!(output["totalScore"], 3_828_430);
+        assert_eq!(output["metrics"]["cardCount"], 5);
+        assert!(output.get("hitTiming").is_none());
+        for (i, expected) in [1_275_622, 1_277_844, 1_274_964].into_iter().enumerate() {
+            let song = &output["songs"][i];
+            assert_eq!(song["score"], expected);
+            assert_eq!(song["originalPlacement"]["score"], expected);
+            assert_eq!(
+                song["originalPlacement"]["maxScorePathCount"],
+                [288, 288, 688][i]
+            );
+            assert_eq!(song["teamOrder"]["maxScorePathCount"], [632, 632, 860][i]);
+            assert_eq!(song["teamCardIds"][2], song["captainCardId"]);
+        }
+        p["mainDeck"]["cardIds"] = output["songs"][0]["teamCardIds"].clone();
+        let accepted = solve(p).unwrap();
+        assert_eq!(
+            accepted["songs"][0]["originalPlacement"]["maxScorePathCount"],
+            632
+        );
+        assert_eq!(
+            accepted["songs"][0]["teamOrder"],
+            output["songs"][0]["teamOrder"]
+        );
+    }
+
+    #[test]
+    fn normal_profile_requires_an_explicit_consistent_maximize_request() {
+        let mut p = normal_profile("versus");
+        let job = serde_json::from_value::<Calculation>(p.clone()).unwrap();
+        assert!(job.run(Mode::PtMaximize).is_err());
+        p["options"]["hitTiming"] = json!(true);
+        assert!(solve(p.clone()).is_err());
+        p["options"]["hitTiming"] = json!(false);
+        p.as_object_mut().unwrap().remove("mainDeck");
+        assert!(solve(p).is_err());
     }
 
     #[test]
@@ -719,7 +888,8 @@ mod tests {
             assert_eq!(witness.input.initial_combo, combo);
             assert_eq!(witness.result, replay(&witness.input).unwrap());
             assert_eq!(witness.result.total, song["score"].as_u64().unwrap());
-            assert!(witness.result.total >= song["baselineScore"].as_u64().unwrap());
+            assert_eq!(result["baselineRevision"], "standard-v1");
+            assert_eq!(song["baselineScore"], regular["songs"][i]["score"]);
             combo += witness.input.notes.len() as u32;
             total += witness.result.total;
         }
@@ -883,7 +1053,11 @@ mod tests {
                 serde_json::from_value(output["hitTiming"]["songs"][0].clone()).unwrap();
             assert_eq!(witness.result, replay(&witness.input).unwrap());
             assert_eq!(witness.result.total, song["score"].as_u64().unwrap());
-            assert!(witness.result.total >= song["baselineScore"].as_u64().unwrap());
+            assert_eq!(output["baselineRevision"], "standard-v1");
+            assert_eq!(
+                song["baselineScore"],
+                solve(normal_profile(event)).unwrap()["totalScore"]
+            );
             assert!(!witness.input.medley_combo);
             input["player"]["areaItem"] = json!({});
             let bare = solve(input).unwrap();
@@ -971,6 +1145,7 @@ mod tests {
             let input = &output["hitTiming"]["songs"][i]["input"];
             assert_eq!(input["initialCombo"], combo);
             assert_eq!(input["medleyCombo"], true);
+            assert_eq!(song["baselineScore"], [1_275_622, 1_277_844, 1_274_964][i]);
             assert_eq!(song["captainCardId"], song["teamCardIds"][2]);
             assert_eq!(song["teamOrder"]["maxScorePathCount"], [632, 632, 860][i]);
             assert_eq!(
@@ -1003,7 +1178,17 @@ mod tests {
         p["event"]["attributes"] = json!([{"attribute":"cool","percent":10}]);
         p["event"]["characters"] = json!([{"characterId":7,"percent":20}]);
         p["player"]["areaItem"] = json!({"80":{"level":1}}); // +8% of 51000
-        let boosted = solve(p).unwrap();
+        let boosted = solve(p.clone()).unwrap();
+        p["normalMainDeck"] = json!(true);
+        p["options"]["hitTiming"] = json!(false);
+        let normal = solve(p).unwrap();
+        assert_eq!(boosted["songs"][0]["baselineScore"], normal["totalScore"]);
+        assert_eq!(normal["totalStat"], 192580);
+        assert_eq!(normal["mainDeck"], json!({"cardIds": CARDS, "slot": 1}));
+        assert_eq!(
+            normal["items"],
+            json!({"band":null,"attribute":null,"magazine":"performance"})
+        );
         assert_eq!(boosted["totalStat"], 166000 + 17000 + 5500 + 4080);
         assert_eq!(boosted["hitTiming"]["songs"][0]["input"]["power"], 192580.0);
         assert_eq!(boosted["songs"][0]["teamCardIds"], json!(SORTED));

@@ -136,6 +136,7 @@ async function drawSongResult(data: buildResult, i: number) {
 }
 
 function timingNotice(data: buildResult) {
+    if (data.timedOut && data.timeoutStage === 'timing') return '击打优化超时，已返回正常击打的组队结果。'
     if (!data.hitTiming) return normalHitNotice
     if (data.solver === 'timingSelectedTeams') return '本次已启用击打优化，详情可查看逐键谱面。'
     return '本次已启用击打优化，各技能顺序分别优化击打时机。'
@@ -150,7 +151,7 @@ export async function drawResult(data: buildResult, eventId: number, useEasyBG: 
         })
         const summary = [
             drawListMerge([
-                drawList({ key: fixedTeam ? '本队击打优化总分' : approximate ? '方案总分' : '最高总分', text: String(data.totalScore), maxWidth: width / 2 }),
+                drawList({ key: fixedTeam ? '本队击打优化总分' : approximate || data.timedOut ? '方案总分' : '最高总分', text: String(data.totalScore), maxWidth: width / 2 }),
                 drawList({ key: '总综合力', text: String(data.totalStat), maxWidth: width / 2 })
             ], width),
             divider,
@@ -166,7 +167,9 @@ export async function drawResult(data: buildResult, eventId: number, useEasyBG: 
             text: timingNotice(data), textSize: 30, maxWidth: width,
             color: data.hitTiming ? GUIDE_THEME.text : GUIDE_THEME.primary,
         }))
-        if (data.approximate) {
+        if (data.timedOut && data.timeoutStage !== 'timing') {
+            summary.push(drawList({ text: '组曲计算超时，已返回目前找到的最佳队伍。未确认全局最优。', textSize: 30, color: GUIDE_THEME.primary, maxWidth: width }))
+        } else if (data.approximate) {
             summary.push(drawList({ text: '本次未确认全局最优，可能存在更高分的队伍。', textSize: 30, color: GUIDE_THEME.primary, maxWidth: width }))
         }
         if (data.description) {

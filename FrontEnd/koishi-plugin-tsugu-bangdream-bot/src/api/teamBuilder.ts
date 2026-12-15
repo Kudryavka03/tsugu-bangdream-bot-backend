@@ -9,7 +9,7 @@ type TeamPath = '/teamBuildDetail' | `/teamBuildDetail/${'importPlayerData' | 'u
 
 export class TeamError extends Error {}
 
-async function post(config: Config, path: TeamPath | `/calcResult/${TeamMode}`, data: object) {
+async function post(config: Config, path: TeamPath | `/calcResult/${TeamMode}`, data: object, minimumWaitMs = 0) {
     const calculation = path.startsWith('/calcResult')
     const base = (calculation && config.calcBackendUrl?.trim()) || config.backendUrl
     const url = base.replace(/\/+$/, '') + path
@@ -17,7 +17,7 @@ async function post(config: Config, path: TeamPath | `/calcResult/${TeamMode}`, 
     try {
         // Both Tsugu ports use JSON here. Keep player data and remarks out of the request log.
         const { status, data: result } = await requestWithTiming('POST', url, client => client.post(url, data, {
-            timeout: calculation ? config.teamBuilderTimeoutMs ?? 660000 : 90000,
+            timeout: calculation ? Math.max(config.teamBuilderTimeoutMs ?? 660000, minimumWaitMs) : 90000,
             headers: token ? { Authorization: `Bearer ${token}` } : undefined,
             maxRedirects: 0,
             validateStatus: () => true,
@@ -28,7 +28,10 @@ async function post(config: Config, path: TeamPath | `/calcResult/${TeamMode}`, 
             throw new TeamError('后端没有此组队接口，请检查 Tsugu 后端版本和地址。')
         }
         if (status === 429) throw new TeamError('组队计算服务正忙，请稍后再试。')
-        if (status === 504) throw new TeamError('组队计算超时，请缩小卡池后重试。')
+        if (status === 504) {
+            throw new TeamError(result?.status === 'error' && typeof result.message === 'string' && result.message.trim()
+                ? result.message : '等待组队计算超时，未收到计算结果。请稍后重试。')
+        }
         if (typeof result?.message === 'string') throw new TeamError(result.message)
         throw new TeamError(status === 400 ? '组队参数有误，请查看「组队帮助」。' : `组队后端请求失败（HTTP ${status}）。`)
     } catch (error) {
@@ -87,6 +90,7 @@ export interface TeamRun {
     eventId: number
     songCount: 1 | 3
     hitTiming?: boolean
+    timeoutStage?: 'selection' | 'timing'
 }
 
 function runMetadata(reply: any, requestedTiming?: boolean): TeamRun {
@@ -99,13 +103,14 @@ function runMetadata(reply: any, requestedTiming?: boolean): TeamRun {
     // Older backends omit the flag. Only the original request knows the
     // mode in that case. Never guess when looking up a shared result.
     const hitTiming = data.hitTiming ?? requestedTiming
-    return { calculationId: data.calculationId, eventId: data.eventId, songCount: data.songCount, hitTiming }
+    const timeoutStage = data.timedOut === true ? data.timeoutStage === 'timing' ? 'timing' : 'selection' : undefined
+    return { calculationId: data.calculationId, eventId: data.eventId, songCount: data.songCount, hitTiming, timeoutStage }
 }
 
-export async function teamCalculation(config: Config, payload: { text: boolean, hitTiming?: boolean, [key: string]: unknown }) {
+export async function teamCalculation(config: Config, payload: { text: boolean, budgetSeconds: number, hitTiming?: boolean, [key: string]: unknown }) {
     const reply = await post(config, '/calcResult/team', {
         useEasyBG: config.useEasyBG, compress: config.compress, ...payload,
-    })
+    }, payload.budgetSeconds * 1000 + 30_000)
     const run = runMetadata(reply, payload.hitTiming ?? false)
     if (payload.text) {
         const result = reply.data.result

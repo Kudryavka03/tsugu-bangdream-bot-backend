@@ -29,23 +29,57 @@ export interface OptimizerResult {
     skillQueueNotices?: SkillQueueNotice[]
     solver?: string
     placementRevision?: string
+    baselineRevision?: string
     metrics?: { medley?: { solverQuality?: string } }
     scoringRevision?: string
     hitTiming?: { complete: boolean }
+    timedOut?: boolean
+    timeoutStage?: 'selection' | 'timing'
+}
+
+// The placement and timing replay can be current while their stored baseline
+// still came from the old zero-offset replay.
+export function hasStandardBaseline(result: OptimizerResult) {
+    return result?.baselineRevision === 'standard-v1' && Array.isArray(result.songs) &&
+        result.songs.length > 0 && result.songs.every(song =>
+            Number.isSafeInteger(song?.baselineScore) && song.baselineScore >= 0)
 }
 
 export class CalculationError extends Error {
     constructor(message: string, public readonly status = 400) { super(message) }
 }
 
-export function requestCalculation(payload: object): Promise<OptimizerResult>
-export function requestCalculation(payload: object, mode: CalculationMode): Promise<unknown>
-export async function requestCalculation(payload: object, mode: CalculationMode = 'maximize'): Promise<unknown> {
-    const base = (process.env.TEAM_SERVER_URL?.trim() || 'http://127.0.0.1:3100').replace(/\/+$/, '')
-    const token = process.env.TEAM_SERVER_TOKEN?.trim()
+function requestTimeout() {
     const timeout = Number(process.env.TEAM_SERVER_TIMEOUT_MS || 600_000)
     if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 2_147_483_647) {
         throw new CalculationError('组队计算服务超时配置无效', 500)
+    }
+    return timeout
+}
+
+export function validTeamBudget(seconds: unknown): seconds is number {
+    return typeof seconds === 'number' && Number.isInteger(seconds) && seconds >= 20 && seconds <= 300
+}
+
+export function teamDeadline(seconds = 180) {
+    if (!validTeamBudget(seconds)) throw new CalculationError('计算时限应为 20 至 300 之间的整数秒。')
+    return performance.now() + Math.min(seconds * 1000, requestTimeout())
+}
+
+export function requestCalculation(payload: object, mode?: 'maximize', deadline?: number): Promise<OptimizerResult>
+export function requestCalculation(payload: object, mode: CalculationMode): Promise<unknown>
+export async function requestCalculation(payload: object, mode: CalculationMode = 'maximize', deadline?: number): Promise<unknown> {
+    const base = (process.env.TEAM_SERVER_URL?.trim() || 'http://127.0.0.1:3100').replace(/\/+$/, '')
+    const token = process.env.TEAM_SERVER_TOKEN?.trim()
+    let timeout = requestTimeout()
+    const input = payload as { event?: { eventType?: string }, mainDeck?: MainDeck }
+    if (mode === 'maximize' && !input.mainDeck && (deadline !== undefined || input.event?.eventType === 'medley')) {
+        timeout = Math.floor((deadline ?? teamDeadline()) - performance.now())
+        // The native deadline must fire before the transport gives up, so we
+        // can receive the best completed lineup and release the worker slot.
+        if (timeout <= 0) throw new CalculationError('组队计算超时。', 504)
+        const margin = Math.min(1000, Math.ceil(timeout / 5))
+        payload = { ...payload, timeLimitMs: timeout - margin }
     }
     const signal = AbortSignal.timeout(timeout)
     try {
@@ -60,6 +94,10 @@ export async function requestCalculation(payload: object, mode: CalculationMode 
         if (status === 429) throw new CalculationError('组队计算服务正在处理其他任务，请稍后再试', 429)
         if (status === 401 || status === 403) throw new CalculationError('组队计算服务鉴权失败，请检查服务配置', 502)
         if (status === 413) throw new CalculationError('组队计算数据过大，请减少卡牌数量', 413)
+        if (status === 504) {
+            const message = data?.status === 'error' && typeof data.message === 'string' && data.message.trim()
+            throw new CalculationError(message ? message.slice(0, 240) : '组队计算超时，未收到完整方案。', 504)
+        }
         if (status === 400 || status === 422) {
             const message = typeof data?.message === 'string' ? data.message.slice(0, 240) : '请检查组队配置'
             throw new CalculationError(`组队计算失败，${message}`)

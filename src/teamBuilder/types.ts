@@ -56,6 +56,8 @@ export interface buildResult {
     orders?: Array<TeamOrder | null>
     skillQueueNotices?: SkillQueueNotice[]
     approximate?: boolean
+    timedOut?: boolean
+    timeoutStage?: 'selection' | 'timing'
     hitTiming?: boolean
     solver?: string
     scoringRevision?: string

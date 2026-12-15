@@ -7,13 +7,13 @@ import { statConfig } from '@/components/list/stat'
 import { drawTitle } from '@/components/title'
 import { resizeImage, stackImage } from '@/components/utils'
 import { drawDottedLine } from '@/image/dottedLine'
-import { drawRoundedRectWithText } from '@/image/drawRect'
+import { drawRoundedRect, drawRoundedRectWithText } from '@/image/drawRect'
 import { runWithRenderScope } from '@/image/renderScope'
 import { drawDecoratedImage, drawRoundedImage, registerSurfaceDecorations } from '@/image/surfaceShadow'
 import { drawText, drawTextMeasureText, setFontStyle } from '@/image/text'
 import { GUIDE_THEME } from '@/image/theme'
 import type { MicroSummary } from '@/teamBuilder/microTypes'
-import { maxScoreProbability, normalHitNotice } from '@/teamBuilder/timingText'
+import { maxScoreProbability, normalHitNotice, skillChordHint } from '@/teamBuilder/timingText'
 import type { cardInfo } from '@/teamBuilder/types'
 import { AreaItemType } from '@/types/AreaItem'
 import { Attribute } from '@/types/Attribute'
@@ -247,6 +247,26 @@ function mirrorBadge() {
     }])
 }
 
+function summaryHeading(title: Canvas, data: MicroSummary, width: number) {
+    const heading = data.mirror ? row([title, mirrorBadge()], cellGap) : title
+    const hint = skillChordHint(data.page)
+    if (!hint) return heading
+
+    const label = drawRoundedRectWithText({
+        text: hint.label, textSize: 32, height: 54,
+        color: GUIDE_THEME.surfaceTint, textColor: '#bf2050',
+    })
+    const content = row([label, line(hint.instruction, 34)], 16)
+    const radius = 18
+    const badge = drawRoundedRect({ width: content.width + 44, height: content.height + 26, radius, opacity: 0.97 })
+    badge.getContext('2d').drawCanvas(content, 14, 13)
+    registerSurfaceDecorations(badge, [{
+        x: 0, y: 0, width: badge.width, height: badge.height, radius, shadow: true, border: false,
+    }])
+    // The result card's outer canvas includes a transparent gutter on either side.
+    return drawListMerge([heading, badge], width, false, 'center', [width - gutter - badge.width, badge.width + gutter])
+}
+
 export async function drawMicroSummary(data: MicroSummary, hasCharge = false): Promise<Canvas> {
     return runWithRenderScope(async () => {
         const i = data.page.song - 1
@@ -288,7 +308,7 @@ export async function drawMicroSummary(data: MicroSummary, hasCharge = false): P
             list,
             contentPadding: { horizontal: gutter, vertical: sectionGap },
         })
-        const heading = data.mirror ? row([title, mirrorBadge()], cellGap) : title
+        const heading = summaryHeading(title, data, block.width)
         const group = column([heading, block], sectionGap)
         const scale = data.width / group.width
         const canvas = new Canvas(data.width, Math.ceil((gutter + group.height + sectionGap) * scale))

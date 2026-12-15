@@ -29,6 +29,32 @@ async function main() {
         assert.equal(unauthenticated.status, 401)
     }
 
+    if (process.argv.includes('--deadline')) {
+        const large = fixture('medley-fixed-155')
+        large.options = { solverPreference: 'strictExact', hitTiming: false }
+        const expired = await fetch(api('maximize'), {
+            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+            headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+            body: JSON.stringify({ ...large, timeLimitMs: 0 }),
+        })
+        assert.equal(expired.status, 504)
+        assert.equal((await expired.json()).status, 'error')
+        const partial = await post('maximize', { ...large, timeLimitMs: 3000 })
+        assert.equal(partial.timedOut, true)
+        assert.equal(partial.timeoutStage, 'selection')
+        assert.equal(partial.metrics.medley.solverQuality, 'approximate')
+        assert.equal(partial.metrics.cardCount, 155)
+        assert.equal(partial.songs.length, 3)
+        assert.equal(partial.totalScore, partial.songs.reduce((sum, s) => sum + s.score, 0))
+        assert.equal(new Set(partial.songs.flatMap(s => s.teamCardIds)).size, 15)
+        for (const song of partial.songs) {
+            assert.equal(new Set(song.teamCardIds.map(id => large.cards[id].characterId)).size, 5)
+            assert.equal(song.teamOrder.recommendedTeamCardIds[2], song.captainCardId)
+        }
+        assert.equal((await (await fetch(base + '/health')).json()).available, health.available)
+        console.log({ timedOut: partial.timedOut, best: partial.totalScore })
+    }
+
     const single = fixture('single-jp-40')
     single.options = { solverPreference: 'auto' }
     const result = await post('maximize', single)
@@ -60,7 +86,8 @@ async function main() {
         assert.equal(timed.totalScore, 6117616)
         assert.equal(timed.hitTiming.complete, true)
         assert.equal(timed.hitTiming.songs.length, 3)
-        assert.deepEqual(timed.songs.map(s => s.baselineScore), [1781497, 1995069, 2257206])
+        assert.equal(timed.baselineRevision, 'standard-v1')
+        assert.deepEqual(timed.songs.map(s => s.baselineScore), [1789944, 1997856, 2264373])
         assert.equal(new Set(timed.songs.flatMap(song => song.teamCardIds)).size, 15)
         console.log({ timing: timed.totalScore, solver: timed.solver })
     }

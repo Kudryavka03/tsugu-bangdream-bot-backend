@@ -1,12 +1,10 @@
-use crate::main_deck::{FixedTeams, MainDeck, TimingTeams};
-use bangdream_optimize_core::{
-    hit_timing::{replay, ReplayInput},
-    BuildResult, ScoreRangeChartMeta, ScoreRangeChartMetaFile,
-};
+use crate::main_deck::{joint_timing, FixedTeams, MainDeck, TimingTeams};
+use bangdream_optimize_core::{BuildResult, ScoreRangeChartMeta, ScoreRangeChartMetaFile};
 use bangdream_optimize_data::chart_from_bestdori;
 use bangdream_optimize_web_wasm::{
-    calculate_payload, pt_evaluate_payload, pt_maximize_payload, score_range_payload,
-    WebCalculationPayload, WebPtEvaluatePayload, WebPtMaximizePayload, WebScoreRangePayload,
+    calculate_payload, calculate_payload_with_progress, pt_evaluate_payload, pt_maximize_payload,
+    score_range_payload, WebCalculationPayload, WebPtEvaluatePayload, WebPtMaximizePayload,
+    WebScoreRangePayload,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -39,6 +37,8 @@ pub struct Calculation {
     timing_teams: Option<TimingTeams>,
     #[serde(default)]
     request: Value,
+    #[serde(rename = "timeLimitMs")]
+    pub time_limit_ms: Option<u64>,
 }
 
 // Only omission selects the full-pool solver. A malformed selection must fail
@@ -49,35 +49,41 @@ fn read_timing_teams<'de, D: serde::Deserializer<'de>>(
     TimingTeams::deserialize(de).map(Some)
 }
 
-// Hold the winning team, items, skill permutation and incoming combo fixed.
-// Restore the chart's native tie order as well as its Perfect reference frames.
-// Individually valid references can conflict with a routing/chain constraint.
-// In that case the chart is still useful, but has no legal baseline score.
-fn reference_score(input: &ReplayInput) -> Option<u64> {
-    let mut reference = input.clone();
-    reference.hit_frames = input.chart_reference_frames().ok()?;
-    reference.hit_order.clear();
-    replay(&reference).ok().map(|result| result.total)
-}
-
-pub(crate) fn serialize_build(build: &BuildResult) -> Value {
+pub(crate) fn serialize_build(build: &BuildResult, baselines: &[i32]) -> Value {
     let mut output = json!(build);
-    if let Some(timing) = &build.hit_timing {
-        for (i, song) in timing.songs.iter().enumerate() {
-            output["songs"][i]["baselineScore"] = json!(reference_score(&song.input));
+    if build.hit_timing.is_some() {
+        assert_eq!(baselines.len(), build.songs.len());
+        output["baselineRevision"] = json!("standard-v1");
+        for (i, score) in baselines.iter().enumerate() {
+            output["songs"][i]["baselineScore"] = json!(score);
         }
     }
     output
 }
 
 impl Calculation {
+    pub fn needs_deadline(&self, mode: &Mode) -> bool {
+        matches!(mode, Mode::Maximize)
+            && self.main_deck.is_none()
+            && (self.time_limit_ms.is_some() || self.input.event["eventType"] == "medley")
+    }
+
     pub fn run(self, mode: Mode) -> Result<Value, Box<dyn std::error::Error>> {
+        self.run_with_progress(mode, None)
+    }
+
+    pub fn run_with_progress(
+        self,
+        mode: Mode,
+        progress: Option<&mut dyn FnMut(&BuildResult)>,
+    ) -> Result<Value, Box<dyn std::error::Error>> {
         let Self {
             input,
             request,
             main_deck,
             normal_main_deck,
             timing_teams,
+            ..
         } = self;
         if normal_main_deck && (main_deck.is_none() || input.options.hit_timing) {
             return Err("正常击打需要指定主队并关闭击打优化".into());
@@ -95,7 +101,14 @@ impl Calculation {
             return teams.calculate(input);
         }
         let result = match mode {
-            Mode::Maximize => serialize_build(&calculate_payload(input)?),
+            Mode::Maximize if input.options.hit_timing => joint_timing(input)?,
+            Mode::Maximize => {
+                let result = match progress {
+                    Some(report) => calculate_payload_with_progress(input, report)?,
+                    None => calculate_payload(input)?,
+                };
+                json!(result)
+            }
             Mode::PtMaximize => json!(pt_maximize_payload(WebPtMaximizePayload {
                 cards: input.cards,
                 characters: input.characters,

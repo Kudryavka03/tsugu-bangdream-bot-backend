@@ -779,6 +779,8 @@ main().catch(error => {
 
 组曲的三队卡牌不能重复，共用道具，后续曲目继承前面曲目的连击数，总分为三曲得分之和。相同的谱面也按 `slot` 区分。`solverPreference` 的 `auto`、`fastApproximate`、`strictExact` 只用于组队。开启 `hitTiming` 后，后端对该次组队结果优化击打时机。`solver: "timingSelectedTeams"` 表示沿用选定的阵容，不同组队模式使用相同的击打优化算法。组队是否采用近似搜索见 `metrics.medley.solverQuality`。
 
+`POST /calcResult/team` 接受可选的 `budgetSeconds`，为 20 至 300 的整数，省略时为 180。Koishi 根据面板设置及当次 `-d` 或 `--duration` 参数传值。单曲和组曲均从首次求解开始计时，选队与可选的击打优化共用一次预算。若有完整方案，超时仍返回 HTTP 200，`/team` 和 `/detail` 的 `data` 含 `timedOut: true`、`timeoutStage` 和 `hitTiming: false`。文字模式的 `result` 同样含超时标记。`selection` 表示组曲选队超时，保留当前最佳完整三队，尚未确认全局最优。`timing` 表示击打优化超时，保留普通选队结果。没有完整方案时返回 HTTP 504，不生成计算 ID。
+
 #### 击打计算
 
 `POST /calcResult/micro` 沿用组队接口的鉴权和服务器配置。必填 `playerId`、`mainServer`，使用 `useEasyBG`、`compress` 控制图片样式与压缩。调用前须确认玩家已绑定到当前账号。计算前自动刷新状态，获取最新站位、属性和装备。刷新失败时返回错误，不使用旧快照。无需导入卡池，本次临时选曲不会更新组队档案或上传方案。

@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import { gzip, gunzip } from 'node:zlib'
 import { Binary, type Collection, type Db } from 'mongodb'
 import { createTimingPlan, type TimingPlan } from '@/teamBuilder/timingPlan'
-import { CalculationError } from '@/teamBuilder/client'
+import { CalculationError, hasStandardBaseline } from '@/teamBuilder/client'
 
 const compress = promisify(gzip)
 const decompress = promisify(gunzip)
@@ -37,6 +37,7 @@ export class TimingPlanDB {
         })
         if (!row) return
         const result = JSON.parse((await decompress(row.replay.value())).toString('utf8'))
+        if (!hasStandardBaseline(result)) return
         try {
             return await createTimingPlan(payload, result)
         } catch (error) {
@@ -46,7 +47,7 @@ export class TimingPlanDB {
     }
 
     async save(server: number, playerId: number, plan: TimingPlan) {
-        if (plan.result.hitTiming.rangeRestrictions || plan.result.songs.some(s => s.baselineScore === undefined)) return
+        if (plan.result.hitTiming.rangeRestrictions || !hasStandardBaseline(plan.result)) return
         this.ready ??= this.collection.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 })
             .catch(error => { this.ready = undefined; throw error })
         await this.ready

@@ -76,6 +76,8 @@ function parameters(teams: number[][], items: unknown) {
 
 function scoreResult(result: Row, songs: Row[], uncertain: boolean) {
     const timed = !!result.hitTiming
+    const timedOut = result.timedOut === true
+    const selectionTimedOut = timedOut && result.timeoutStage !== 'timing'
     const fixedCards = timed && result.solver === 'fixedMainDeck'
     const original = fixedCards && result.mainDeck != null ? cards(row(result.mainDeck).cardIds) : undefined
     const metrics = result.metrics != null ? row(result.metrics).medley : null
@@ -85,9 +87,12 @@ function scoreResult(result: Row, songs: Row[], uncertain: boolean) {
         (metrics != null && row(metrics).solverQuality === 'approximate')
     const label = timed ? '击打优化 · ' : ''
     const lines = [
-        `活动 ${integer(result.eventId)} · ${label}${selectedTeams || approximate ? '方案总分' : '最高总分'} ${integer(result.totalScore)} · 综合力 ${integer(result.totalStat)}`,
+        `活动 ${integer(result.eventId)} · ${label}${selectedTeams || approximate || timedOut ? '方案总分' : '最高总分'} ${integer(result.totalScore)} · 综合力 ${integer(result.totalStat)}`,
     ]
-    if (!timed) lines.push(normalHitNotice)
+    if (selectionTimedOut) {
+        lines.push('组曲计算超时，已返回目前找到的最佳队伍。' + (uncertain ? '' : '未确认全局最优。'))
+    }
+    if (!timed) lines.push(timedOut && result.timeoutStage === 'timing' ? '击打优化超时，已返回正常击打的组队结果。' : normalHitNotice)
     const timing = timed ? row(result.hitTiming) : undefined
     let cumulative = 0
     const teams = songs.map((song, i) => {
@@ -130,7 +135,7 @@ function scoreResult(result: Row, songs: Row[], uncertain: boolean) {
         }
         return positions
     })
-    if (approximate && !uncertain) lines.push('本次未确认全局最优，可能存在更高分的队伍。')
+    if (approximate && !uncertain && !selectionTimedOut) lines.push('本次未确认全局最优，可能存在更高分的队伍。')
     if (fixedCards) {
         // Every chart can have a different layout of the same five cards.
         // Old servers omit the original layout, so never infer a warning.

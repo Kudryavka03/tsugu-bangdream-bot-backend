@@ -226,7 +226,8 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
         item: { [AreaItemType.band]: items.band, [AreaItemType.attribute]: items.attribute, [AreaItemType.magazine]: items.magazine },
         orders: result.songs.map(song => song.teamOrder ?? null),
         skillQueueNotices: notices,
-        approximate: result.metrics?.medley?.solverQuality === 'approximate' || result.hitTiming?.complete === false ||
+        ...(result.timedOut && { timedOut: true, timeoutStage: result.timeoutStage }),
+        approximate: result.timeoutStage === 'selection' || result.metrics?.medley?.solverQuality === 'approximate' || result.hitTiming?.complete === false ||
             result.solver === 'seed' || result.solver?.startsWith('randomBucket') ||
             (selections.length === 3 && !result.hitTiming && payload.options.solverPreference === 'fastApproximate'),
         hitTiming: !!result.hitTiming,

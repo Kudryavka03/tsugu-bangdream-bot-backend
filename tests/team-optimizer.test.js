@@ -30,6 +30,7 @@ const bonus = { performance: 0, technique: 50, visual: 0 }
 stub('@/types/_Main', { __esModule: true, default: api, eventCharacterParameterBonusFix: { 287: bonus } })
 stub('@/WorkerPool', { piscina: null })
 stub('@/api/getApi', {
+    async existLocalCache() { return false },
     async callAPIAndCacheResponse(url) {
         if (url.includes('/events/')) return event
         if (url.includes('/cards/')) return { stat: { 42: { performance: 8452 } } }
@@ -120,6 +121,11 @@ test('network boundary keeps bot replies and handles busy, bad credentials, time
         if (req.headers.authorization !== 'Bearer example') return res.writeHead(401).end()
         if (payload.busy) return res.writeHead(429).end()
         if (payload.slow) return
+        if (payload.expired) {
+            assert.ok(payload.timeLimitMs > 0 && payload.timeLimitMs < 5000)
+            res.writeHead(504, { 'Content-Type': 'application/json' })
+            return res.end(JSON.stringify({ status: 'error', message: '组曲计算超时，尚未得到完整方案。' }))
+        }
         assert.equal(req.url, '/v1/maximize/from-data')
         assert.equal(payload.server, 'cn')
         assert.equal(payload.options.solverPreference, 'strictExact')
@@ -136,6 +142,10 @@ test('network boundary keeps bot replies and handles busy, bad credentials, time
     process.env.TEAM_SERVER_TIMEOUT_MS = '50'
     await assert.rejects(requestCalculation({ slow: true }), /超时/)
     process.env.TEAM_SERVER_TIMEOUT_MS = '5000'
+    await assert.rejects(requestCalculation({ expired: true, event: { eventType: 'medley' } }),
+        { status: 504, message: /尚未得到完整方案/ })
+    await assert.rejects(requestCalculation({ event: { eventType: 'medley' } }, 'maximize', performance.now() - 1),
+        { status: 504 })
     const out = await dataPrepare(example(), 3, { solverPreference: 'strictExact' })
     assert.equal(out.totalScore, 3000)
 })
@@ -189,6 +199,20 @@ test('timing refreshes the player-status deck and actual stats, never exposes th
         originalPlacement: { score: s.score, maxScorePathCount: 5, totalPathCount: 1024 },
         teamOrder: { ...s.teamOrder, recommendedTeamCardIds: p.mainDeck.cardIds, skillOrderCardIds: [1, 5, 4, 3, 2] } }))
     assert.deepEqual(adaptResult(p, fixed).capital.map(c => c.card.cardId), [4, 4, 4])
+    // Only the explicit live normal mode may reuse this five-card profile
+    // for three ordinary charts. Never drop the equipped gear or actual stats.
+    const live = await preparePayload(player, 3, { normalMainDeck: true }, 'maximize', p.player.eventSongs[287])
+    assert.equal(p.normalMainDeck, undefined)
+    assert.equal(live.normalMainDeck, true)
+    assert.equal(live.options.hitTiming, false)
+    assert.deepEqual(live.mainDeck, p.mainDeck)
+    assert.deepEqual(live.player, p.player)
+    const regular = { ...fixed, solver: 'normalMainDeck', hitTiming: undefined }
+    assert.equal(adaptResult(live, regular).hitTiming, false)
+    assert.throws(() => adaptResult(live, fixed), /方案与本次配置不符/)
+    assert.throws(() => adaptResult(p, regular), /方案与本次配置不符/)
+    await assert.rejects(preparePayload(player, 3, { normalMainDeck: true, hitTiming: true }), /有效的玩家主队/)
+    await assert.rejects(preparePayload(example(), 3, { normalMainDeck: true }), /有效的玩家主队/)
     fixed.songs[0].teamOrder.recommendedTeamCardIds = [2, 5, 4, 3, 1]
     // Equivalent layouts use the same canonical representative across inputs.
     assert.doesNotThrow(() => adaptResult(p, fixed))
@@ -259,8 +283,13 @@ test('timing can improve positions but cannot move cards between songs or substi
     t.after(() => { client.requestCalculation = original })
     const selection = result()
     const payload = selectedPayload(await preparePayload(example(), 3), selection)
-    const replay = { ...result(), solver: 'timingSelectedTeams', placementRevision: 'canonical-v1' }
+    const replay = { ...result(), solver: 'timingSelectedTeams', placementRevision: 'canonical-v1', baselineRevision: 'standard-v1' }
+    for (const song of replay.songs) song.baselineScore = song.score
     assert.equal(matchesSelection(selection, replay), true)
+    assert.equal(matchesSelection(selection, { ...replay, baselineRevision: undefined }), false)
+    const missing = structuredClone(replay)
+    delete missing.songs[1].baselineScore
+    assert.equal(matchesSelection(selection, missing), false)
     replay.songs[0].teamOrder.recommendedTeamCardIds = [2, 1, 3, 4, 5]
     assert.equal(matchesSelection(selection, replay), true)
     for (const mismatch of ['band', 'teams', 'solver', 'version', 'captain']) {
@@ -309,5 +338,83 @@ test('all --timing modes use the exact same replay step regardless of pool size'
         assert.ok(calls[1].timingTeams)
         if (previous) assert.deepEqual(calls[1], previous)
         previous = calls[1]
+    }
+})
+
+test('selection timeout returns only a complete lineup, with a regular replay even if timing was requested', async t => {
+    const { calculateTeamRun, selectedPayload, teamTextResult } = require('@/teamBuilder/teamRun')
+    const client = require('@/teamBuilder/client')
+    const p = await preparePayload(example(), 3, { hitTiming: true, solverPreference: 'strictExact' })
+    const partial = { ...result(), timedOut: true, timeoutStage: 'selection' }
+    const call = t.mock.method(client, 'requestCalculation', async () => partial)
+    const run = await calculateTeamRun(p)
+    assert.equal(call.mock.callCount(), 1)
+    assert.equal(run.plan, undefined)
+    assert.equal(run.composition.timedOut, true)
+    assert.equal(run.composition.approximate, true)
+    assert.equal(teamTextResult(run.result).timeoutStage, 'selection')
+    const saved = selectedPayload(p, run.result)
+    assert.equal(saved.options.hitTiming, false)
+    assert.equal(p.options.hitTiming, true)
+    assert.equal(Object.keys(saved.cards).length, 15)
+    assert.equal(adaptResult(saved, run.result).totalScore, 3000)
+    partial.songs.pop()
+    await assert.rejects(calculateTeamRun(p), /方案与本次配置不符/)
+})
+
+test('medley shares one deadline and falls back only on a timing timeout', async t => {
+    const { calculateTeamRun, selectedPayload } = require('@/teamBuilder/teamRun')
+    const client = require('@/teamBuilder/client')
+    const p = await preparePayload(example(), 3, { hitTiming: true })
+    const complete = { ...result(), metrics: { medley: { solverQuality: 'exact' } } }
+    const deadlines = []
+    let status = 504
+    t.mock.method(client, 'requestCalculation', async (payload, mode, deadline) => {
+        deadlines.push(deadline)
+        if (payload.timingTeams) throw new client.CalculationError('timing failed', status)
+        return complete
+    })
+    const run = await calculateTeamRun(p)
+    assert.equal(deadlines.length, 2)
+    assert.ok(deadlines[0] > performance.now() && deadlines[0] <= performance.now() + 180000)
+    assert.equal(deadlines[0], deadlines[1])
+    assert.equal(run.composition.timeoutStage, 'timing')
+    assert.equal(run.composition.approximate, false)
+    assert.equal(run.plan, undefined)
+    assert.equal(run.result.totalScore, complete.totalScore)
+    assert.equal(run.result.timedOut, true)
+    assert.equal(selectedPayload(p, run.result).options.hitTiming, false)
+    status = 502
+    await assert.rejects(calculateTeamRun(p), /timing failed/)
+})
+
+test('a per-run budget covers both requests, accepts 20–300 seconds and defaults to 180', async t => {
+    const { calculateTeamRun } = require('@/teamBuilder/teamRun')
+    const client = require('@/teamBuilder/client')
+    const p = await preparePayload(example(), 3, { hitTiming: true })
+    const previous = process.env.TEAM_SERVER_TIMEOUT_MS
+    t.after(() => {
+        if (previous === undefined) delete process.env.TEAM_SERVER_TIMEOUT_MS
+        else process.env.TEAM_SERVER_TIMEOUT_MS = previous
+    })
+    process.env.TEAM_SERVER_TIMEOUT_MS = '600000'
+    const calls = []
+    t.mock.method(client, 'requestCalculation', async (input, mode, deadline) => {
+        calls.push(deadline)
+        if (input.timingTeams) throw new client.CalculationError('timeout', 504)
+        return result()
+    })
+    for (const invalid of [0, 19, 301, 20.5, null, '90', [90]]) {
+        await assert.rejects(calculateTeamRun(p, invalid), /20 至 300/)
+    }
+    assert.equal(calls.length, 0)
+    for (const seconds of [undefined, 20, 90, 240, 300]) {
+        const start = performance.now()
+        const run = await calculateTeamRun(p, seconds)
+        const ms = (seconds ?? 180) * 1000
+        assert.ok(calls[0] >= start + ms && calls[0] <= performance.now() + ms)
+        assert.deepEqual(calls, [calls[0], calls[0]])
+        assert.equal(run.result.timeoutStage, 'timing')
+        calls.length = 0
     }
 })

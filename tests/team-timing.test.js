@@ -44,7 +44,7 @@ async function sample() {
         }
     })
     return createTimingPlan(payload, {
-        eventId: 321, eventType: 'medley', scoringRevision, songs, totalScore: 5100,
+        eventId: 321, eventType: 'medley', scoringRevision, baselineRevision: 'standard-v1', songs, totalScore: 5100,
         items: { band: '1', attribute: 'cool', magazine: 'visual' },
         hitTiming: { complete: true, model: 'chartTimeVisibleNodes', fps: 120, offsetFrames: 0,
             probabilitySemantics: 'perOrderOptimized', timingRevision: TIMING_REVISION,
@@ -178,6 +178,14 @@ test('medley cache checks all solver inputs, server, account, expiration and ker
     await db.save(0, 7, plan)
     const { payload } = plan
     assert.deepEqual((await db.match(0, 7, payload)).result, plan.result)
+    const old = structuredClone(plan)
+    delete old.result.baselineRevision
+    const stored = records.get('0:7')
+    await db.save(0, 7, old)
+    assert.equal(records.get('0:7'), stored, 'do not write zero-offset baselines')
+    stored.replay = new (require('mongodb').Binary)(require('node:zlib').gzipSync(JSON.stringify(old.result)))
+    assert.equal(await db.match(0, 7, payload), undefined, 'old baselines must miss even when the timing revision matches')
+    await db.save(0, 7, plan)
     records.get('0:7').inputHash = require('node:crypto').createHash('sha256').update(JSON.stringify(payload)).digest('hex')
     assert.equal(await db.match(0, 7, payload), undefined, 'a pre-optimization replay must miss')
     await db.save(0, 7, plan)
@@ -294,6 +302,36 @@ function regularRun() {
     }
 }
 
+test('skill chords show numbered advice in normal mode and a short baseline explanation in timing mode', () => {
+    const { regularPage } = require('@/teamBuilder/regularChart')
+    const { skillChordHint } = require('@/teamBuilder/timingText')
+    const run = regularRun()
+    const page = regularPage(run, 1, 'EXIST')
+    assert.equal(skillChordHint(page), undefined)
+    page.allRows[1].lane = 6
+    assert.match(timingText(page, run.result), /技能双押.*第 1 次.*先按技能键，再按另一键/)
+    assert.doesNotMatch(timingText(page, run.result), /基线分/)
+    const rows = [
+        { time: 1, lane: 1, hitTime: 1.03, trigger: 1 },
+        { time: 1, lane: 5, hitTime: 1.04 },
+        { time: 2, lane: 4, hitTime: 2, trigger: 2 },
+        { time: 2.04, lane: 3, hitTime: 2 },
+        { time: 3, lane: 6, hitTime: 3.02 },
+        { time: 3, lane: 2, hitTime: 3.01, trigger: 3 },
+    ]
+    assert.match(skillChordHint({ ...page, allRows: rows }).instruction, /第 1、3 次技能触发时，先按技能键，再按另一键/)
+    assert.equal(skillChordHint({ ...page, allRows: rows.slice(2, 4) }), undefined)
+    for (const fps of [60, 120]) {
+        const timed = { ...page, normal: false, allRows: rows, fps }
+        assert.equal(skillChordHint({ ...timed, allRows: rows.slice(2, 4) }), undefined)
+        for (const view of [timed, { ...timed, normal: undefined }]) {
+            const text = timingText(view, run.result, true)
+            assert.match(text, /基线分按「双押时先按技能键」计算。/)
+            assert.doesNotMatch(text, /技能双押|次技能触发时|再按另一键/)
+        }
+    }
+})
+
 test('regular details use the recorded score, slots and probability, with no optimized offsets', () => {
     const { regularPage } = require('@/teamBuilder/regularChart')
     const run = regularRun()
@@ -346,6 +384,21 @@ test('team requests retain access logs without logging profiles, share codes or 
     assert.doesNotMatch(output, /\[Request Body\]|private-|T0123456789ab/)
 })
 
+test('live normal mode identifies the calculation, shows advice only for a strict improvement and never lists offsets', () => {
+    const { regularPage } = require('@/teamBuilder/regularChart')
+    const run = regularRun()
+    const page = regularPage(run, 1, 'Amore')
+    run.result.mainDeck = { cardIds: [2, 1, 3, 4, 5] }
+    run.result.songs[0].originalPlacement = { score: 1000, maxScorePathCount: 12, totalPathCount: 1024 }
+    const body = timingText(page, run.result)
+    assert.match(body, /^正常击打计算/)
+    assert.match(body, /本次为正常击打出分，不包含击打优化。/)
+    assert.match(body, /站位非最优/)
+    assert.doesNotMatch(body, /计算 ID|基线分|提前|延后|帧按|优化键数/)
+    run.result.songs[0].originalPlacement.maxScorePathCount = 22
+    assert.doesNotMatch(timingText(page, run.result), /站位非最优/)
+})
+
 test('confirmation and disabled editing both return before touching the player or solver', async t => {
     const express = require('express')
     const { once } = require('node:events')
@@ -359,7 +412,10 @@ test('confirmation and disabled editing both return before touching the player o
     } })
     stub('@/database/compositionResultDB', { compositionResultDB: class {} })
     for (const id of ['@/view/calcResult', '@/view/hitTiming', '@/teamBuilder/dataPrepare', '@/teamBuilder/profile', '@/teamBuilder/mainDeck']) stub(id, {})
-    stub('@/teamBuilder/dataPrepare', { adaptResult: () => ({}) })
+    const load = t.mock.fn(async () => ({ mainDeck: { cardIds: [1, 2, 3, 4, 5] } }))
+    stub('@/teamBuilder/mainDeck', { loadMainDeck: load })
+    const prepare = t.mock.fn(async () => regularRun().payload)
+    stub('@/teamBuilder/dataPrepare', { adaptResult: () => ({}), preparePayload: prepare })
     stub('@/routers/utils', { listToBase64Old: values => values.map(string => ({ type: 'string', string })) })
     stub('@/routers/middleware', { middleware: (_, __, next) => next() })
     process.env.TEAM_BUILDER_TOKEN = 'micro-test'
@@ -384,6 +440,18 @@ test('confirmation and disabled editing both return before touching the player o
     assert.match(detail.data.items[0].string, /本曲得分 1001/)
     assert.doesNotMatch(detail.data.items[0].string, /9999999|提前|延后/)
     assert.equal(solver.mock.callCount(), 0)
+    const pending = await (await post('micro', { eventId: 323, normal: true })).json()
+    assert.equal(pending.data.choices.length, 3)
+    assert.equal(load.mock.callCount(), 0)
+    solver.mock.mockImplementation(async () => regularRun().result)
+    const live = await (await post('micro', { eventId: 323, slot: 2, normal: true, text: true })).json()
+    assert.equal(load.mock.callCount(), 1)
+    assert.deepEqual(load.mock.calls[0].arguments, [3, 100])
+    assert.deepEqual(prepare.mock.calls[0].arguments[2], { normalMainDeck: true })
+    assert.equal(solver.mock.callCount(), 1)
+    assert.match(live.data.items[0].string, /^正常击打计算.*第 2 首/)
+    assert.match(live.data.items[0].string, /本曲得分 1001/)
+    assert.doesNotMatch(live.data.items[0].string, /计算 ID|基线分|提前|延后/)
     for (const action of ['set', 'remove', 'clear', 'undo', 'redo']) {
         const response = await post('timing', { action })
         assert.equal(response.status, 410)

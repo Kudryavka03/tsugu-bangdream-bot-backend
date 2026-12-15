@@ -1,5 +1,6 @@
 mod calculation;
 mod main_deck;
+mod search_worker;
 
 use axum::{
     body::to_bytes,
@@ -88,6 +89,7 @@ async fn calculate(State(app): State<App>, Path(mode): Path<Mode>, request: Requ
     let Ok(permit) = app.jobs.try_acquire_owned() else {
         return error(StatusCode::TOO_MANY_REQUESTS, "calculator busy");
     };
+    let started = std::time::Instant::now();
     let body = match tokio::time::timeout(
         std::time::Duration::from_secs(30),
         to_bytes(request.into_body(), 16 * 1024 * 1024),
@@ -103,13 +105,18 @@ async fn calculate(State(app): State<App>, Path(mode): Path<Mode>, request: Requ
         }
         Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "request body timeout"),
     };
-    // Keep the permit until the CPU job actually exits, even after a client timeout.
+    // Keep the permit until the CPU job has exited, including worker termination.
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let mut job: Calculation = match serde_json::from_slice(&body) {
             Ok(input) => input,
             Err(err) => return error(StatusCode::BAD_REQUEST, err),
         };
+        if job.needs_deadline(&mode) {
+            let budget = search_worker::budget(job.time_limit_ms);
+            drop(job);
+            return search_worker::solve(&body, started, budget);
+        }
         app.repairs.apply(&mut job.input);
         match job.run(mode) {
             Ok(result) => Json(json!({"status":"ok", "data":result})).into_response(),
@@ -139,8 +146,15 @@ async fn health(State(app): State<App>) -> Json<Value> {
     )
 }
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--search-worker")) {
+        return search_worker::worker();
+    }
+    serve()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let addr: SocketAddr = env::var("TEAM_SERVER_BIND")
         .unwrap_or_else(|_| "127.0.0.1:3100".into())
         .parse()?;

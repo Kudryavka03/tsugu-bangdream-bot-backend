@@ -12,11 +12,11 @@ export type QQSession = Session & {
 // Cordis can give the command and the send hook different proxies for one
 // session. Both still refer to the same incoming event.
 const sourceKey = (session: Session) => session.event ?? session
-const teamCommands = new WeakMap<object, string>()
+const teamCommands = new WeakMap<object, { name: string, timeoutStage?: 'selection' | 'timing' }>()
 const progress = new WeakSet<object>()
 
-export function markTeamCommand(session: Session, name: string) {
-    teamCommands.set(sourceKey(session), name)
+export function markTeamCommand(session: Session, name: string, timeoutStage?: 'selection' | 'timing') {
+    teamCommands.set(sourceKey(session), { name, timeoutStage })
 }
 
 export function teamAddress(session: QQSession, config: Config, command = teamSendContext(session)) {
@@ -41,12 +41,19 @@ export async function sendSequenced(session: QQSession, content: Parameters<Sess
     }
 }
 
-export async function notifyCalculating(session: Session) {
+export function budgetLabel(seconds: number) {
+    const minutes = Math.floor(seconds / 60)
+    const rest = seconds % 60
+    if (!minutes) return `${rest} 秒`
+    return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`
+}
+
+export async function notifyCalculating(session: Session, seconds: number) {
     if (typeof session.send !== 'function') return
     const key = sourceKey(session)
     progress.add(key)
     try {
-        await sendSequenced(session, '计算中，请稍等。')
+        await sendSequenced(session, `开始计算（最大 ${budgetLabel(seconds)}），请稍等。`)
     } catch {
         // A failed progress notice must not cancel the calculation.
     } finally {
@@ -55,7 +62,7 @@ export async function notifyCalculating(session: Session) {
 }
 
 export function teamSendContext(source?: Session) {
-    return source && teamCommands.get(sourceKey(source))
+    return source && teamCommands.get(sourceKey(source))?.name
 }
 
 // In QQ groups the media encoder discards ordinary Koishi at elements.
@@ -73,7 +80,10 @@ export async function addressTeamReply(source: QQSession, outgoing: Session, con
     let tagged = false
     if ((plain || completed) && mention && !isDirectSession(outgoing) && source.platform === 'qq' && target && msgId &&
         typeof internal?.sendMessage === 'function') {
-        const body = plain ? elements.map(e => e.attrs.content).join('') : '计算完成。'
+        const timeout = teamCommands.get(sourceKey(source))?.timeoutStage
+        const body = plain ? elements.map(e => e.attrs.content).join('')
+            : timeout === 'selection' ? '组曲计算超时，已返回当前最佳队伍。'
+            : timeout === 'timing' ? '击打优化超时，已返回正常击打的组队结果。' : '计算完成。'
         source.seq = (source.seq || 0) + 1
         try {
             const response = await internal.sendMessage(target, {
