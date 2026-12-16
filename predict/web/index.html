@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f4f7fd">
+  <title>Tsugu · 活动档线</title>
+  <link rel="icon" href="/logo.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header><div class="wrap nav">
+    <div class="brand"><img src="/logo.svg" width="36" height="36" alt=""><strong>Tsugu</strong><span>活动档线</span></div>
+    <div class="actions">
+      <span id="sync"><i></i><span id="syncText">正在同步</span></span>
+      <button id="refresh" class="icon" title="刷新数据" aria-label="刷新数据"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.2 6.5M20 4v7h-7"/></svg></button>
+      <button id="help" class="icon" aria-label="预测说明" title="预测说明"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5.2 2c-1.2 1.2-2.2 1-2.2 3M12 17h.01"/></svg></button>
+    </div>
+  </div></header>
+  <main class="wrap">
+    <section id="event" hidden>
+      <img id="art" alt="" hidden>
+      <div class="hero">
+        <div class="tags"><span id="region">国服</span><span id="eventNo"></span><span id="mode"></span></div>
+        <h1 id="title"></h1>
+        <div id="dates"></div>
+        <div class="progressRow"><div class="track"><span id="bar"></span></div><b id="percent"></b><span id="timeLeft"></span></div>
+      </div>
+    </section>
+    <aside id="message" role="status">正在读取本期档线…</aside>
+    <div id="dashboard" hidden>
+      <section class="panel ranks" aria-label="选择档位">
+        <div class="sectionTitle"><h2>活动档位</h2><span>预测结榜 PT</span></div>
+        <div id="tiers"></div>
+      </section>
+      <section class="panel detail">
+        <div class="detailTitle">
+          <h2><span id="selectedTier">T1000</span> 档线走势</h2>
+          <div class="segment" id="chartMode" aria-label="选择图表">
+            <button data-view="curve" aria-pressed="true">档线预测</button><button data-view="history" aria-pressed="false">预测终值变化</button>
+          </div>
+        </div>
+        <div class="numbers" aria-live="polite">
+          <div><small>当前 PT</small><b id="current"></b></div>
+          <div class="estimate"><small>预测结榜 PT</small><b id="final"></b></div>
+          <div><small>近一小时增速</small><b id="speed"></b></div>
+          <div class="interval"><small>80% 预测区间 <span>（万 PT）</span></small><b id="range"></b></div>
+        </div>
+        <div id="revision" hidden></div>
+        <div class="chartTools">
+          <div id="legend"></div>
+          <div class="zoom" id="historyZoom" aria-label="预测历史范围" hidden>
+            <button data-extent="full" aria-pressed="true">0–100%</button><button data-extent="past" aria-pressed="false">已进行</button>
+          </div>
+          <div class="zoom" id="zoom" aria-label="选择时间范围">
+            <button data-zoom="all" aria-pressed="true">全程</button><button data-zoom="day" aria-pressed="false">近 24h</button><button data-zoom="end" aria-pressed="false">冲刺 24h</button>
+          </div>
+        </div>
+        <div id="plot" tabindex="0" role="img" aria-label="活动档线图，可用左右方向键查询分数">
+          <svg id="chart" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
+          <div id="tip" hidden></div>
+          <div id="noData" hidden></div>
+        </div>
+        <div class="meta"><span id="source"></span><span id="updated"></span></div>
+      </section>
+    </div>
+    <footer><span>Tsugu <i>✦</i> BanG Dream! 少女乐团派对！</span><span id="next"></span></footer>
+  </main>
+  <dialog id="about">
+    <div class="detailTitle"><h2>如何看这张图</h2><button class="icon" id="close" aria-label="关闭">×</button></div>
+    <p><b>档线预测</b>　实线来自活动榜单，虚线从最后一次实测延伸到收官。预测每半小时更新，曲线每 30 分钟一个点，最后一点对齐结榜。</p>
+    <p><b>预测终值变化</b>　绿线每个点表示当时估计的结榜 PT。每半小时记录一次，终值可以上调或下调。未留档的时点按当时可见的档线补算。开场后最初 24 小时和未来时段留空。</p>
+    <p><b>80% 预测区间</b>　由历史回测误差估计，无法保证入档。T20 等前排容易受控分或清榜影响。</p>
+    <p>展示国服当前活动，时间均为北京时间。数据来自 StarView、HHWX 和 Bestdori，活动资料与卡面由 <a href="https://bestdori.com/" target="_blank" rel="noreferrer">Bestdori</a> 提供。</p>
+  </dialog>
+</body>
+</html>

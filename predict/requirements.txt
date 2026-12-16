@@ -1,0 +1,10 @@
+# Python 3.11. Training and prediction must share the same scikit-learn version.
+numpy>=1.24,<2
+scipy>=1.9,<1.14
+scikit-learn==1.2.2
+joblib>=1.2,<2
+threadpoolctl>=2.2,<4 ; platform_system != "Linux"
+threadpoolctl>=3.5,<4 ; platform_system == "Linux"
+requests>=2.31,<3
+openpyxl>=3.0,<4
+aiohttp>=3.9,<4

@@ -160,6 +160,75 @@ export function computeCutoffSpeedByTime(
     return Math.round((lastCutoffEp - cutoffs[prevIndex].ep) / (actualSpan / 3600000));
 }
 
+/** 活动详情的短时速。历史对比沿用主活动的窗口，只读取对比时刻之前的记录。 */
+export function getCutoffShortSpeed(
+    { cutoffs, tier }: { cutoffs: readonly CutoffSamplingPoint[]; tier: number },
+    ts = 0,
+    minutes?: number,
+) {
+    const minute = 60_000;
+    const end = ts ? findExactCutoffIndex(cutoffs, ts) : cutoffs.length - 1;
+    if (end <= 0) return null;
+    const endTime = normalizeTs(cutoffs[end].time);
+    const maxMinutes = 30;
+    // 停涨时沿用最后一次涨分时选定的窗口，避免扩窗把已经移出的涨分重新算进来。
+    // 窗口终点仍然是最新采样，整个最长窗口都同分时自然归零。
+    let anchor = end;
+    if (minutes == null) {
+        if (endTime - normalizeTs(cutoffs[0].time) < 60 * minute) return null;
+        const limit = findNearestCutoffIndex(cutoffs, endTime - maxMinutes * minute);
+        while (anchor > limit && cutoffs[anchor - 1].ep === cutoffs[end].ep) anchor--;
+        if (anchor === limit) minutes = maxMinutes;
+    }
+    const reference = minutes == null ? normalizeTs(cutoffs[anchor].time) : endTime;
+    const lookback = (minutes ?? 60) * minute;
+    const start = findNearestCutoffIndex(cutoffs, reference - lookback);
+    if (Math.abs(reference - normalizeTs(cutoffs[start].time) - lookback) > 2 * minute) return null;
+
+    // 相对采样时间分桶，避免整分边界的毫秒抖动把 5 分钟误算成 4 分钟。
+    const relativeMinute = (time: number) => Math.round((time - reference) / minute);
+    const riseMinutes = new Set<number>();
+    const rises: number[] = [];
+    for (let i = start + 1; i <= end; i++) {
+        const time = normalizeTs(cutoffs[i].time);
+        const prev = cutoffs[i - 1];
+        // 断采和同分是两种情况，不能把半小时一次的采样当作单次跳分。
+        if (time - normalizeTs(prev.time) > 5 * minute || cutoffs[i].ep < prev.ep) return null;
+        if (cutoffs[i].ep > prev.ep) {
+            riseMinutes.add(relativeMinute(time));
+            rises.push(i);
+        }
+    }
+
+    // 所有档位的常规窗口约覆盖 5 个涨分分钟。只有 T100 以内的主档线检测重新起速。
+    const detectRestart = minutes == null && tier <= 100;
+    minutes ??= Math.min(maxMinutes, Math.max(10, Math.ceil(60 * 5 / Math.max(1, riseMinutes.size))));
+    let restartCount = 0;
+    if (detectRestart) {
+        const times = [...riseMinutes];
+        for (let i = times.length - 1; i >= 0; i--) {
+            const elapsed = times.at(-1) - times[i];
+            if (elapsed >= minutes) break;
+            const previous = i > 0 ? times[i - 1] : relativeMinute(normalizeTs(cutoffs[start].time));
+            if (times[i] - previous < 10) continue;
+            // 只看最近一次停涨。至少观察 5 分钟，前三次涨分相邻间隔均不超过 4 分钟。
+            if (elapsed >= 5 && i + 2 < times.length &&
+                times[i + 1] - times[i] <= 4 && times[i + 2] - times[i + 1] <= 4) {
+                minutes = elapsed;
+                restartCount = times.length - i;
+            }
+            break;
+        }
+    }
+    const from = findNearestCutoffIndex(cutoffs, endTime - minutes * minute);
+    if (Math.abs(endTime - normalizeTs(cutoffs[from].time) - minutes * minute) > 2 * minute) return null;
+    const speed = computeCutoffSpeedByTime(cutoffs, ts, minutes * minute);
+    if (!Number.isFinite(speed)) return null;
+    const changes = rises.filter(i => i > from);
+    const singleRiseAt = changes.length === 1 ? normalizeTs(cutoffs[changes[0]].time) : null;
+    return { minutes, speed, singleRiseAt, restartCount };
+}
+
 export interface HourlySpeedPoint {
     time: number;
     speed: number;

@@ -12,6 +12,7 @@ import { tierListOfServer } from '@/config';
 import { drawEventDatablock } from '@/components/dataBlock/event';
 import { drawTips } from '@/components/tips'
 import { statusName } from '@/config';
+import { formatCutoffPredictions } from '@/view/cutoffDetail';
 
 export async function drawEventReportCutoffListOfEvent(eventId: number, mainServer: Server): Promise<Array<Buffer | string>> {
     var event = new Event(eventId)
@@ -36,9 +37,6 @@ export async function drawEventReportCutoffListOfEvent(eventId: number, mainServ
     for (var i in tierList) {
         var tempCutoff = new Cutoff(eventId, mainServer, tierList[i])
         await tempCutoff.initFull()
-        if (tempCutoff.status == 'in_progress') {
-            tempCutoff.predict()
-        }
         cutoffList.push(tempCutoff)
     }
     //每个档线详细数据
@@ -46,14 +44,7 @@ export async function drawEventReportCutoffListOfEvent(eventId: number, mainServ
         const cutoff = cutoffList[i]
         let cutoffContent: string[] = []
         if (cutoff.status == 'in_progress') {
-            let predictText: string
-            if (cutoff.predictEP == null || cutoff.predictEP == 0) {
-                predictText = '?'
-            }
-            else {
-                predictText = cutoff.predictEP.toString() + ' | ' + cutoff.predictEP2.toString()
-            }
-            cutoffContent.push(`当前预测线: ${predictText}\n`)
+            if (cutoff.canPredict) cutoffContent.push(formatCutoffPredictions(cutoff))
             cutoffContent.push(`最新分数线: ${cutoff.latestCutoff.ep.toString()}\n`)
             cutoffContent.push(`更新时间:${changeTimefomant(cutoff.latestCutoff.time)}`)
         }

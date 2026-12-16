@@ -21,7 +21,7 @@
 
 > 本项目参考了部分来自 https://github.com/StarFreedomX/tsugu-bangdream-bot/tree/starfx-main (闪耀香澄汁) 的功能。
 
-> 本项目预测线2的实现直接来源于 https://github.com/byydzh/MYCX_1000 (邦多利国服千线预测姬)。
+> 早期预测线 2 来源于 https://github.com/byydzh/MYCX_1000 (邦多利国服千线预测姬)。当前国服活动的七档模型预测使用 [predict 服务](predict/SERVER.md)。
 
 > 本项目做了非常多关于可能可以缩短网络IO等待上的优化，旨在为了更快的出图速度。在部分情况下可能会因为Bestdori API接口限流导致无法出图，同时因为较为激进的缓存策略，对硬盘空间有一定需求，且可能会导致部分数据需要在第二次查询才会同步最新。
 
@@ -66,7 +66,12 @@ npm run build
 
 发送 `击打计算` 用最新主队查看当前活动歌榜曲的整首谱面。多首时先选歌，也可用 `击打计算 Amore ex` 指定曲名和难度。默认优化击打时机，加 `-n` 或 `--normal` 查看正常击打分数和最佳站位，例如 `微操计算 Amore ex -n`。详细用法见[击打计算](FrontEnd/koishi-plugin-tsugu-bangdream-bot/docs/api.md#击打计算)。`npm run build` 会将子模块中的谱面判定与回放校验逻辑打包进 dist。
 
-> 对于预测线2，请安装Python 3.13+版本，然后进入MYCX_1000目录运行predictMain.bat脚本
+### 国服档线预测
+
+在 `predict/` 下准备 Python 3.11 环境与训练数据，执行 `python -X utf8 server.py`。服务默认监听 80 端口，提供[档线看板](http://127.0.0.1/)和只读预测接口。详见[首次部署、端口与 API](predict/SERVER.md)。
+
+TsuguBot 默认连接 `http://127.0.0.1`。分机运行时在后端的 `.env` 设置 `TSUGU_PREDICT_URL` 为服务根地址，留空可禁用。活动开场后即可用 `ycx` 查询实时档线和时速，满 24 小时后开始预测。仅国服当期进行中的 T20、T50、T100、T500、T1000、T1500、T2000 查询模型。实线保留实测数据，虚线从最新实测点接到收官。服务不可用时保留原有查询能力。
+
 ## 📖 文章
 
 > 相关文章: https://www.bilibili.com/read/cv24464090 

@@ -836,6 +836,21 @@ export function getPredictionBaseEvent(server: Server): Event | null {
     return bestId != null ? new Event(bestId) : null;
 }
 
+// The JP and CN editions finish at different local clock times. Reuse the
+// number of calendar days, then apply the last known CN closing time.
+function projectedEnd(server: Server, start: number, jpStart: number, jpEnd: number, anchor?: Event | null) {
+    const fallback = start + (jpEnd - jpStart);
+    if (server !== Server.cn) return fallback;
+    const knownEnd = (anchor ?? getPredictionBaseEvent(server))?.endAt?.[server];
+    if (!Number.isFinite(knownEnd) || !knownEnd) return fallback;
+    const day = 86_400_000;
+    const jpDay = (t: number) => Math.floor((t + 9*3_600_000)/day);
+    const cnOffset = 8*3_600_000;
+    const days = jpDay(jpEnd) - jpDay(jpStart);
+    const end = (Math.floor((start+cnOffset)/day)+days)*day + (knownEnd+cnOffset)%day - cnOffset;
+    return end>start ? end : fallback;
+}
+
 export function getResolvedEventTimeWindow(
     eventOrId: Event | number,
     server: Server,
@@ -854,7 +869,7 @@ export function getResolvedEventTimeWindow(
             return { startAt, endAt, isPredicted: false };
         }
         if (jpStartAt != null && jpEndAt != null && Number.isFinite(jpStartAt) && Number.isFinite(jpEndAt) && jpEndAt > jpStartAt) {
-            return { startAt, endAt: startAt + (jpEndAt - jpStartAt), isPredicted: false };
+            return { startAt, endAt: projectedEnd(server,startAt,jpStartAt,jpEndAt,baseEvent), isPredicted: false };
         }
         return null;
     }
@@ -871,7 +886,7 @@ export function getResolvedEventTimeWindow(
 
     return {
         startAt: predictedStartAt,
-        endAt: predictedStartAt + (jpEndAt - jpStartAt),
+        endAt: projectedEnd(server,predictedStartAt,jpStartAt,jpEndAt,anchor),
         isPredicted: true,
     };
 }

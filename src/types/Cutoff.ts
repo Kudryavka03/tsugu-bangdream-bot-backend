@@ -2,10 +2,9 @@ import { mergeCutoffPoints, readCutoffData } from './CutoffPoints';
 import mainAPI from '@/types/_Main';
 import { USE_HHWX_SOURCE_PREFER, tierListOfServer } from '@/config';
 import { Server } from '@/types/Server';
-import { Event, getResolvedEventTimeWindow } from '@/types/Event';
+import { Event, getDefaultCutoffEvent, getResolvedEventTimeWindow } from '@/types/Event';
 import { predict } from '@/api/cutoff.cjs'
-import * as fs from 'fs';
-import path from 'path'
+import { CutoffForecast, fetchCutoffForecast, forecastDelay, forecastMaxAge, forecastTiers } from '@/api/cutoffForecast';
 import { getDateByServerTimezone, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
 import { hasSubscriptCache, readSubscriptCache } from './CutoffCacheSystem';
 import { computeCutoffSpeedByTime, HourlySpeedPoint, sampleCutoffHourlySpeed } from './cutoffCompareHelper';
@@ -33,12 +32,12 @@ export class Cutoff {
     tier: number;
     isExist = false;
     cutoffs: { time: number, ep: number }[];
-    pCutoffs: { time: number, ep: number }[];
+    private forecast?: CutoffForecast;
+    comparisonScale = 1;
     eventType: string;
     latestCutoff: { time: number, ep: number };
     rate: number | null;
-    predictEP: number;
-    predictEP2: number;
+    predictEP = 0;
     startAt: number;
     startAtAll: number[];
     endAt: number;
@@ -123,7 +122,35 @@ export class Cutoff {
         //this.useHHWX = result.sourceName == 'HHWX'
         return result.data
     }
-    async initFull(manualData?: ManualCutoffData) {
+    get predictionStartAt(): number {
+        return this.eventType === 'monthly' ? this.startAt : this.startAt + forecastDelay;
+    }
+    get canPredict(): boolean {
+        const now = Date.now();
+        return this.status === 'in_progress' && this.predictionStartAt <= now && now < this.endAt;
+    }
+    private async refreshForecast(requestedServer: Server) {
+        // A warmed snapshot may carry an earlier forecast, including after a server fallback.
+        this.forecast = undefined;
+        const now = Date.now();
+        if (!this.event || this.server !== requestedServer || this.server !== Server.cn ||
+            !forecastTiers.has(this.tier) || !this.canPredict) return;
+        const current = getDefaultCutoffEvent(this.server, now);
+        if (current?.eventId !== Number(this.eventId)) return;
+        const window = getResolvedEventTimeWindow(current, this.server);
+        if (!window || !(window.startAt <= now && now < window.endAt)) return;
+        const estimated = window.isPredicted || current.endAt[this.server] == null;
+        const forecast = await fetchCutoffForecast({
+            server: this.server, eventId: current.eventId, tier: this.tier,
+            startAt: window.startAt, endAt: window.endAt, estimated,
+        });
+        if (!forecast) return;
+        // The local Bestdori catalogue can lag behind the official CN schedule.
+        this.startAt = forecast.startAt;
+        this.endAt = forecast.endAt;
+        this.forecast = forecast;
+    }
+    async initFull(manualData?: ManualCutoffData, requestedServer: Server = this.server) {
         if (manualData != undefined) {
             if (this.isInitfull || this.isExist == false) {
                 return;
@@ -134,7 +161,6 @@ export class Cutoff {
             this.cutoffs = (manualData.cutoffs ?? [])
                 .map(cutoff => ({ time: normalizeTimestamp(cutoff.time), ep: Number(cutoff.ep) }))
                 .sort((a, b) => a.time - b.time);
-            this.pCutoffs = [];
             if (this.cutoffs.length == 0) {
                 this.latestCutoff = { time: this.startAt, ep: 0 };
             }
@@ -156,39 +182,27 @@ export class Cutoff {
             this.isInitfull = true;
             return;
         }
-        if (this.isInitfull) {
-            return
-        }
         if (this.isExist == false) {
             return
         }
-        let cutoffData
-        let pCutoffData
-        //如果cutoff的活动已经结束，则使用缓存
-        const time = new Date().getTime()
-        if (!Number.isFinite(this.endAt) || time <= this.endAt) {
-            cutoffData = await this.getFinalCutoffsData()
-            if(!cutoffData){
-                this.isExist = false;
-                return
-            }
-            var pCutoffDataTmps = await this.readPredict2Data(this.tier)
-            //console.log(cutoffResult)
-            pCutoffData = pCutoffDataTmps==null?[]:JSON.parse(pCutoffDataTmps)    // 只针对千线进行预测
+        const now = Date.now();
+        const ended = Number.isFinite(this.endAt) && now >= this.endAt;
+        const justStarted = this.status === 'not_start' && this.startAt <= now;
+        if (this.isInitfull && !justStarted && !(ended && this.status === 'in_progress')) {
+            // A prewarmed cutoff may cross the 24-hour mark before the next tracker update.
+            if (this.canPredict && !this.predictEP && this.cutoffs?.length) this.predict();
+            return this.refreshForecast(requestedServer)
         }
-        else {
-            cutoffData = await this.getFinalCutoffsData(true)
-            pCutoffData = cutoffData
-        }
-        if (cutoffData == undefined) {
+        if (justStarted) this.status = 'in_progress';
+        const [cutoffData] = await Promise.all([
+            this.getFinalCutoffsData(ended),
+            this.refreshForecast(requestedServer),
+        ]);
+        if (!cutoffData || cutoffData.result === false) {
             this.isExist = false;
             return
         }
-        else if (cutoffData['result'] == false) {
-            this.isExist = false;
-            return
-        }
-        this.pCutoffs = pCutoffData['cutoffs'] as { time: number, ep: number }[]
+        if (Date.now() >= this.endAt) this.status = 'ended';
         this.applyCutoffs(cutoffData.cutoffs ?? [])
     }
     applyCachedPoints() {
@@ -227,16 +241,11 @@ export class Cutoff {
         }
         this.getDailyIncrement()
         //console.log(this.dailyIncrement)
-        if (this.status == 'in_progress') {
-            this.predict()
-            this.predict2()
-        }
+        if (this.canPredict) this.predict()
         this.isInitfull = true
     }
     predict(points: readonly { time: number, ep: number }[] = this.cutoffs): number {
-        if (this.isExist == false) {
-            return
-        }
+        if (!this.isExist || !this.canPredict) return 0;
         const event = this.event ?? (!Number.isFinite(this.startAt) || !Number.isFinite(this.endAt) ? new Event(this.eventId) : null)
         const startMs = Number.isFinite(this.startAt) ? this.startAt : event?.startAt?.[this.server]
         const endMs = Number.isFinite(this.endAt) ? this.endAt : event?.endAt?.[this.server]
@@ -265,18 +274,20 @@ export class Cutoff {
         this.predictEP = Math.floor(result.ep)
         return this.predictEP
     }
-    predict2(): number {
-        this.predictEP2 = (this.pCutoffs &&this.pCutoffs[this.pCutoffs.length-1]) ?this.pCutoffs[this.pCutoffs.length-1]['ep']:0
-        return this.predictEP2
+    private get activeForecast(): CutoffForecast | undefined {
+        const now = Date.now();
+        if (!this.isExist || !this.forecast || !this.cutoffs?.length || !this.canPredict ||
+            this.forecast.asOf < this.predictionStartAt || now - this.forecast.asOf > forecastMaxAge ||
+            this.latestCutoff.time >= this.endAt) return;
+        return this.forecast;
     }
-    readPredict2Data(tier) {
-        try{
-            let filePathPredict = path.resolve(process.cwd(), `MYCX_1000/ycx${tier}-${this.server}.json`);
-            return fs.readFileSync(filePathPredict, 'utf-8')
-        }
-        catch{
-            return null;
-        }
+    get predictEP2(): number {
+        const forecast = this.activeForecast;
+        return forecast && this.latestCutoff.ep <= forecast.prediction ? forecast.prediction : 0;
+    }
+    getForecastHistory(): CutoffForecast['history'] {
+        // Subsequent observations clip the projected path but never erase a former estimate.
+        return this.activeForecast?.history ?? [];
     }
     checkCanBeReduce(timestamp:number){   // 只允许15/45分的数据被用于预测。
         const tempDateMin = ((Math.floor(timestamp / 60000) - LOCAL_TZ_OFFSET_MINUTES) % 60 + 60) % 60;
@@ -299,7 +310,7 @@ export class Cutoff {
         return cutoff_ts
     }
     getPredictionHistory(): { time: number, ep: number }[] {
-        if (this.isExist == false || !this.cutoffs) {
+        if (!this.isExist || !this.canPredict || !this.cutoffs) {
             return []
         }
         const event = this.event ?? (!Number.isFinite(this.startAt) || !Number.isFinite(this.endAt) ? new Event(this.eventId) : null)
@@ -321,6 +332,8 @@ export class Cutoff {
 
         const history: { time: number, ep: number }[] = []
         for (let i = 0; i < cutoff_ts.length; i++) {
+            // Retain first-day observations as input, but never issue a first-day estimate.
+            if (this.cutoffs[cutoff_ts[i].index].time < this.predictionStartAt) continue;
             let result
             try {
                 result = predict(cutoff_ts.slice(0, i + 1), start_ts, end_ts, this.rate ?? 0)
@@ -676,14 +689,6 @@ export class Cutoff {
         //console.log(result)
         return result
     }
-    changeScoreRateForCompare(rate:number){
-        this.pCutoffs = structuredClone(this.cutoffs)
-        for(let t of this.pCutoffs){
-            t.ep = Math.round(t.ep * rate)
-        }
-        //this.pCutoffData = this.pCutoffs
-        
-    }
     getAnyCutoffSpeedByTime(ts:number=0,prevTimeOffset:number=3600000){
         return computeCutoffSpeedByTime(this.cutoffs, ts, prevTimeOffset);
     }
@@ -759,16 +764,10 @@ export class Cutoff {
         // 眩耀夜行我说真好听吧。
     }
     getChartData(setStartToZero = false): { x: number, y: number }[] {
-        if (this.isExist == false) {
+        if (this.isExist == false || !this.cutoffs?.length) {
             return [];
         }
-        let chartData: { x: number, y: number }[] = [];
-        if (setStartToZero) {
-            let startTime = getDateByServerTimezone(this.server,this.startAt).getUTCHours()
-            chartData.push({ x: 3600*1000*startTime, y: 0 });    // 从第一天具体的小时开始
-        } else {
-            chartData.push({ x: this.startAt, y: 0 });
-        }
+        const chartData = [{ x: setStartToZero ? 0 : this.startAt, y: 0 }];
 
         // 在访问 this.cutoffs[0].time 之前检查 this.cutoffs 是否存在且长度大于0
         // 对Chart的精度进行下降，加快绘制速度
@@ -778,7 +777,7 @@ export class Cutoff {
         let ep = -1
         for (let i = 0; i < chartDataReduce.length; i++) {
             const element = chartDataReduce[i];
-            if (element.ep>=ep){ // 260730: 不记录比上一次ep少的数据
+            if (element.ep>=ep || i === chartDataReduce.length - 1){ // 保留上游修正过的实测尾点
                 ep = element.ep
             }else if (element.ep<ep){
                 //console.log('EP异常：上一个EP是',ep,'现在EP是',element.ep,'差值',ep-element.ep)
@@ -795,33 +794,12 @@ export class Cutoff {
         return chartData;
     }
     getPredictChartData(setStartToZero = false): { x: number, y: number }[] {
-        if (this.isExist == false) {
-            return [];
-        }
-        if (!this.pCutoffs) return []
-        let chartData: { x: number, y: number }[] = [];
-        if (setStartToZero) {
-            let startTime = getDateByServerTimezone(this.server,this.startAt).getUTCHours()
-            chartData.push({ x: 3600*1000*startTime, y: 0 });    // 从第一天具体的小时开始
-        } else {
-            chartData.push({ x: this.startAt, y: 0 });
-        }
-
-        // 在访问 this.cutoffs[0].time 之前检查 this.cutoffs 是否存在且长度大于0
-        let tempTime = this.pCutoffs && this.pCutoffs.length > 0 ? this.pCutoffs[0].time : null;
-        // 如果 tempTime 为 null，则后续逻辑应当考虑这种情况以避免错误
-
-        for (let i = 0; i < this.pCutoffs.length; i++) {
-            const element = this.pCutoffs[i];
-            if (setStartToZero) {
-                // 确保 tempTime 不为 null 才执行减法操作
-                chartData.push({ x: tempTime ? (element.time - this.startAt) : 0, y: element.ep });
-            } else {
-                chartData.push({ x: element.time, y: element.ep });
-            }
-            tempTime = element.time;
-        }
-        return chartData;
+        if (!this.predictEP2) return [];
+        // Clip on every draw, so newer tracker and pushed points always win over the cached forecast.
+        const anchor = this.latestCutoff;
+        const future = this.forecast.cutoffs.filter(p => p.time > anchor.time && p.ep >= anchor.ep);
+        const origin = setStartToZero ? this.startAt : 0;
+        return [anchor, ...future].map(p => ({ x: p.time - origin, y: p.ep }));
     }
     getAvgDailyIncrement(acc:number=10000){
 

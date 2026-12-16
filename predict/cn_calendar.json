@@ -1,0 +1,80 @@
+{
+  "years": {
+    "2019": {
+      "source": [
+        "https://www.gov.cn/gbgl/96437cb5792e4663a586349eddb82c9b/files/dd59cd2ad92740669ce2d56d1d483c5f.pdf#page=30",
+        "https://app.www.gov.cn/govdata/gov/201903/22/436883/article.html"
+      ],
+      "off": "0101 0204-0210 0405 0501-0504 0607 0913 1001-1007",
+      "work": "0202 0203 0428 0505 0929 1012"
+    },
+    "2020": {
+      "source": [
+        "https://www.gov.cn/gbgl/861b7f25a1c44d8f96866b8e01f8d8a7/files/87dfe33cf2a94938873fb7e6305df585.pdf#page=168"
+      ],
+      "off": "0101 0124-0130 0404-0406 0501-0505 0625-0627 1001-1008",
+      "work": "0119 0201 0426 0509 0628 0927 1010"
+    },
+    "2021": {
+      "source": [
+        "https://app.www.gov.cn/govdata/gov/202011/26/465359/article.html"
+      ],
+      "off": "0101-0103 0211-0217 0403-0405 0501-0505 0612-0614 0919-0921 1001-1007",
+      "work": "0207 0220 0425 0508 0918 0926 1009"
+    },
+    "2022": {
+      "source": [
+        "https://app.www.gov.cn/govdata/gov/202110/25/477434/article.html",
+        "https://app.www.gov.cn/govdata/gov/202212/08/495070/article.html"
+      ],
+      "off": "0101-0103 0131-0206 0403-0405 0430-0504 0603-0605 0910-0912 1001-1007 1231",
+      "work": "0129 0130 0402 0424 0507 1008 1009"
+    },
+    "2023": {
+      "source": [
+        "https://app.www.gov.cn/govdata/gov/202212/08/495070/article.html"
+      ],
+      "off": "0101-0102 0121-0127 0405 0429-0503 0622-0624 0929-1006",
+      "work": "0128 0129 0423 0506 0625 1007 1008"
+    },
+    "2024": {
+      "source": [
+        "../src/types/CalendarHoliday.ts#BUILTIN_CN_HOLIDAY_SCHEDULE"
+      ],
+      "off": "0101 0210-0217 0404-0406 0501-0505 0610 0915-0917 1001-1007",
+      "work": "0204 0218 0407 0428 0511 0914 0929 1012"
+    },
+    "2025": {
+      "source": [
+        "../src/types/CalendarHoliday.ts#BUILTIN_CN_HOLIDAY_SCHEDULE"
+      ],
+      "off": "0101 0128-0204 0404-0406 0501-0505 0531-0602 1001-1008",
+      "work": "0126 0208 0427 0928 1011"
+    },
+    "2026": {
+      "source": [
+        "../src/types/CalendarHoliday.ts#BUILTIN_CN_HOLIDAY_SCHEDULE"
+      ],
+      "off": "0101-0103 0215-0223 0404-0406 0501-0505 0619-0621 0925-0927 1001-1007",
+      "work": "0104 0214 0228 0509 0920 1010"
+    },
+    "2027": {
+      "source": [
+        "../src/types/CalendarHoliday.ts#BUILTIN_CN_HOLIDAY_SCHEDULE"
+      ],
+      "off": "0101-0103 0205-0213 0403-0405 0501-0505 0609 0915 1001-1007",
+      "work": "0131 0214 0508 0926 1009"
+    }
+  },
+  "amendments": [
+    {
+      "source": "https://app.www.gov.cn/govdata/gov/202001/27/453442/article.html",
+      "known_from": "2020-01-28",
+      "off": [
+        "2020-01-31",
+        "2020-02-01",
+        "2020-02-02"
+      ]
+    }
+  ]
+}

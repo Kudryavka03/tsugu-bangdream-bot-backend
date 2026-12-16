@@ -17,7 +17,7 @@ import { drawTips } from '@/components/tips';
 import path from 'path';
 import { logger } from '@/logger';
 import mainAPI from '@/types/_Main';
-import { getTop10AvgScore } from './cutoffDetail';
+import { formatCutoffPredictions, getTop10AvgScore } from './cutoffDetail';
 
 export async function drawCutoffListOfRecentEvent(eventId: number, tier: number, mainServer: Server, compress: boolean): Promise<Array<Buffer | string>> {
     //检查
@@ -25,6 +25,7 @@ export async function drawCutoffListOfRecentEvent(eventId: number, tier: number,
     if (!event.isExist) {
         return ['活动不存在']
     }
+    const requestedServer = mainServer
     mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer)
     if (!getResolvedEventTimeWindow(event, mainServer)) {
         return ['活动在该服务器不存在']
@@ -52,7 +53,7 @@ export async function drawCutoffListOfRecentEvent(eventId: number, tier: number,
     for (let i = eventList.length - 1; i >= 0; i--) {
         const cutoff = new Cutoff(eventList[i].eventId, mainServer, tier)
         const cop = (async()=>{
-            await cutoff.initFull() 
+            await cutoff.initFull(undefined, requestedServer)
             return cutoff;
         })()
         cutoffPromise.push(cop)
@@ -108,21 +109,9 @@ export async function drawCutoffListOfRecentEvent(eventId: number, tier: number,
 
         //状态
         if (cutoff.status == 'in_progress') {
-            cutoff.predict()
-            let predictText: string
             cutoffContent.push(`当期顶配: ${Math.round(cutoffT10Record.get(cutoff.eventId))}\n`)
-            if (cutoff.predictEP == null || cutoff.predictEP == 0) {
-                predictText = '?'
-                cutoffContent.push(`当前预测线: 数据不足\n`)
-                cutoffContent.push(`当前分数线: ${cutoff.latestCutoff.ep.toString()}\n`)
-            }
-            else {
-                if (cutoff.predictEP.toString()!=cutoff.predictEP2.toString()){
-                    cutoffContent.push(`第一预测线: ${cutoff.predictEP.toString()}\n`)
-                    cutoffContent.push(`第二预测线: ${cutoff.predictEP2.toString()}\n`)
-                }
-                cutoffContent.push(`当前分数线: ${cutoff.latestCutoff.ep.toString()}\n`)
-            }
+            cutoffContent.push(formatCutoffPredictions(cutoff))
+            cutoffContent.push(`当前分数线: ${cutoff.latestCutoff.ep.toString()}\n`)
 
             cutoffContent.push(`更新时间:${changeTimefomant(cutoff.latestCutoff.time,cutoff.server)}\n`)
             cutoffContent.push(`日增: ${cutoff.dailyIncrement.join('/')}`)

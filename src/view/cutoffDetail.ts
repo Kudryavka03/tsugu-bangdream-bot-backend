@@ -6,6 +6,7 @@ import { changeTimePeriodFormat, changeTimefomant, formatCutoffDailyIncrementTit
 import { Server } from '@/types/Server';
 import { drawTitle } from '@/components/title'
 import { outputFinalBuffer } from '@/image/output'
+import { drawTextMeasureText, drawTextToCtx } from '@/image/text'
 import { checkCutoffEventIfNeedFallbackToUpperServer, Cutoff, loadCutoff } from "@/types/Cutoff";
 import { drawCutoffChart } from '@/components/chart/cutoffChart'
 import { assetsRootPath, serverNameFullList } from '@/config';
@@ -18,18 +19,73 @@ import mainAPI from '@/types/_Main';
 //import { drawCutoffHistoryChart } from '@/components/chart/cutoffHistoryChart';
 import { CutoffEventTop } from '@/types/CutoffEventTop';
 import { Band } from '@/types/Band';
-import { sampleCutoffAtSameElapsedTime, TimePresentEP } from '@/types/cutoffCompareHelper';
+import { getCutoffShortSpeed, sampleCutoffAtSameElapsedTime, TimePresentEP } from '@/types/cutoffCompareHelper';
 export type { TimePresentEP };
+
+function drawSpeedRows(columns: Canvas[], speed: number, short: ReturnType<typeof getCutoffShortSpeed>) {
+    const showBoth = short && Number.isFinite(speed) && short.speed !== speed;
+    const text = showBoth ? `${short.speed}/${speed} pt/h` : `${speed} pt/h`;
+    const speedColumn = drawList({
+        key: showBoth ? `近${short.minutes}分/1小时 时速` : '当前时速',
+        text,
+    });
+    // 对比页多一列数据来源，双时速或长数字可能超出剩余列宽。
+    const width = drawTextMeasureText(text, 40) + 40;
+    const widths = columns.length === 1 && width > 400 ? [320, 480] : undefined;
+    const separate = columns.length === 1 ? width > 480 : showBoth || width > 800 / 3;
+    const rows = separate ? [drawListMerge(columns), speedColumn]
+        : [drawListMerge([...columns, speedColumn], 800, false, 'top', widths)];
+    let tip = '';
+    if (short?.singleRiseAt != null) {
+        const ago = changeTimePeriodFormat(Math.max(0, Date.now() - short.singleRiseAt));
+        tip = `近${short.minutes}分钟仅记录到 1 次涨分（${ago}前）`;
+    } else if (short?.restartCount && short.speed > 0) {
+        tip = `停涨后已涨分 ${short.restartCount} 次，按恢复后的增量计算`;
+    }
+    if (tip) {
+        const row = new Canvas(800, 42);
+        drawTextToCtx(row.getContext('2d'), 780, 0, {
+            text: tip, textSize: 28, lineHeight: 42, maxWidth: 760, align: 'right',
+        });
+        rows.push(row);
+    }
+    return rows;
+}
+
+export function formatCutoffPredictions(cutoff: Cutoff): string {
+    if (!cutoff.canPredict) return '';
+    const prediction = cutoff.predictEP2;
+    if (!prediction) return `当前预测线: ${cutoff.predictEP || '数据不足'}\n`;
+    return `模型预测: ${prediction}\n` + (cutoff.predictEP ? `预测线1: ${cutoff.predictEP}\n` : '');
+}
+
+function drawPredictionRow(cutoff: Cutoff, speed: number): Canvas {
+    const latest = cutoff.cutoffs.at(-1);
+    const prediction = cutoff.predictEP2;
+    return drawListMerge([
+        drawList({ key: '预测线1', text: String(cutoff.predictEP || '?') }),
+        drawList({
+            key: '线性外推',
+            text: latest && Number.isFinite(speed)
+                ? String(Math.round(speed * (cutoff.endAt - latest.time) / 3600000 + latest.ep))
+                : '无数据',
+        }),
+        prediction
+            ? drawList({ key: '模型预测', text: String(prediction) })
+            : drawList({ key: '与上一点变化', text: latest ? `+${getPrevDifference(cutoff)}` : '无数据' }),
+    ]);
+}
 
 export async function drawCutoffDetail(eventId: number, tier: number, mainServer: Server, compress: boolean,eventId2?:number): Promise<Array<Buffer | string>> {
     //if (!mainAPI['events'][`${eventId}`]['endAt'][mainServer]) return [`错误: ${serverNameFullList[mainServer]} 活动不存在或未举办`]
+    const requestedServer = mainServer
     mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId,mainServer)
     var cutoff = loadCutoff(eventId, mainServer, tier)
     var cutoffGroup = []
     if (cutoff.isExist == false) {
         return [`错误: ${serverNameFullList[mainServer]} 活动或档线不存在`]
     }
-    cutoffGroup.push(cutoff.initFull())
+    cutoffGroup.push(cutoff.initFull(undefined, requestedServer))
     // 获取T10分数
     var event = new Event(eventId)
     var cutoffT10AvgScoreWorkGroup = []
@@ -53,7 +109,7 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
     }
     */
     var all = []
-    all.push(await drawTitle(`预测线`, `${serverNameFullList[mainServer]} ${cutoff.tier}档线`))
+    all.push(await drawTitle(cutoff.status === 'in_progress' && !cutoff.canPredict ? '实时档线' : '预测线', `${serverNameFullList[mainServer]} ${cutoff.tier}档线`))
     var list: Array<Image | Canvas> = []
     //状态
     var time = new Date().getTime()
@@ -61,45 +117,9 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
     //如果活动在进行中    
     if (cutoff.status == 'in_progress') {
         
-        cutoff.predict()
-        cutoff.predict2()
-        if (cutoff.predictEP == null || cutoff.predictEP == 0) {
-            var predictText = '?'
-            var predictText2 = '数据不足'
-        }
-        else {
-            var predictText = cutoff.predictEP.toString()
-            var predictText2 = cutoff.predictEP2.toString()
-            if(cutoff.latestCutoff.ep.toString() == predictText2) predictText2='不预测或暂无数据'
-        }
-
-        //预测线和时速
-        const cutoffs = cutoff.cutoffs
-                //预测线和时速
         const speed = cutoff.getAnyCutoffSpeedByTime()
-        const speed15min = cutoff.getAnyCutoffSpeedByTime(0,15*60*1000)
-        const sameSpeed = speed == speed15min || !Number.isFinite(speed) || !Number.isFinite(speed15min)
-        //const lastep = cutoffs.length > 1 ? cutoffs[cutoffs.length - 2].ep : 0
-        //const timeSpan = (cutoffs.length > 1 ? cutoff.latestCutoff.time - cutoffs[cutoffs.length - 2].time : cutoff.latestCutoff.time - cutoff.startAt) / (1000 * 3600)
-        const showYcx2 = (tier ==1000||tier==500)
-        list.push(drawListMerge([
-            await drawList({
-                key: '预测线1',
-                text: predictText
-            }),
-            await drawList({
-                key: '线性外推',
-                text: (cutoffs[cutoffs.length - 1])?Math.round(speed * ((cutoff.endAt - cutoffs[cutoffs.length - 1].time) / 3600000) + cutoffs[cutoffs.length - 1].ep).toString():'无数据'
-            }),
-            showYcx2?await drawList({
-                key: '预测线2',
-                text: predictText2
-            }):await drawList({
-                key: '与上一点变化',
-                text: `+${getPrevDifference(cutoff)}`
-            }),
-        ]))
-        list.push(line)
+        const shortSpeed = getCutoffShortSpeed(cutoff)
+        if (cutoff.canPredict) list.push(drawPredictionRow(cutoff, speed), line)
 
 
         const tempImageList = []
@@ -115,13 +135,7 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
             text: `${cutoff.dataSourceName}`
         }))
 */
-        tempImageList.push(await drawList({
-            key: sameSpeed?'当前时速':"近15分/1小时 时速",
-            text:sameSpeed? `${speed} pt/h`:`${speed15min}/${speed} pt/h`
-        }))
-
-
-        list.push(drawListMerge(tempImageList)) //合并两个list
+        list.push(...drawSpeedRows(tempImageList, speed, shortSpeed))
         list.push(line)
         const tempTimeList = []
         //活动剩余时间
@@ -326,7 +340,7 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
     }
     //console.log(compareEventRateOfFirstEvent)
     for (let i =1;i<compareEventList.length;i++){
-        cutoffGroupResult[i].changeScoreRateForCompare(compareEventRateOfFirstEvent[i])
+        cutoffGroupResult[i].comparisonScale = compareEventRateOfFirstEvent[i]
     }
     
     var event = compareEventObject.get(eventId)
@@ -339,53 +353,17 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
     if (!cutoff.cutoffs) return [`错误: ${serverNameFullList[mainServer]} 活动或档线不存在`]
 
     var all = []
-    all.push(await drawTitle(`预测线`, `${serverNameFullList[mainServer]} ${cutoff.tier}档线`))
+    all.push(await drawTitle(cutoff.status === 'in_progress' && !cutoff.canPredict ? '实时档线' : '预测线', `${serverNameFullList[mainServer]} ${cutoff.tier}档线`))
     var list: Array<Image | Canvas> = []
 
     //状态
     var time = new Date().getTime()
 
     //如果活动在进行中    
+    const shortSpeed = cutoff.status === 'in_progress' ? getCutoffShortSpeed(cutoff) : null
     if (cutoff.status == 'in_progress') {
-        cutoff.predict()
-        cutoff.predict2()
-        if (cutoff.predictEP == null || cutoff.predictEP == 0) {
-            var predictText = '?'
-            var predictText2 = '数据不足'
-        }
-        else {
-            var predictText = cutoff.predictEP.toString()
-            var predictText2 = cutoff.predictEP2.toString()
-            if(cutoff.latestCutoff.ep.toString() == predictText2) predictText2='不预测或暂无数据'
-        }
-
-        //预测线和时速
         const speed = cutoff.getAnyCutoffSpeedByTime()
-        const speed15min = cutoff.getAnyCutoffSpeedByTime(0,15*60*1000)
-        const sameSpeed = speed == speed15min || !Number.isFinite(speed) || !Number.isFinite(speed15min)
-        //if (speed=speed15min)
-        const cutoffs = cutoff.cutoffs
-        const showYcx2 = (tier ==1000||tier==500)
-        //const lastep = cutoffs.length > 1 ? cutoffs[cutoffs.length - 2].ep : 0
-        //const timeSpan = (cutoffs.length > 1 ? cutoff.latestCutoff.time - cutoffs[cutoffs.length - 2].time : cutoff.latestCutoff.time - cutoff.startAt) / (1000 * 3600)
-        list.push(drawListMerge([
-            await drawList({
-                key: '预测线1',
-                text: predictText
-            }),
-            await drawList({
-                key: '线性外推',
-                text: (cutoffs[cutoffs.length - 1])?Math.round(speed * ((cutoff.endAt - cutoffs[cutoffs.length - 1].time) / 3600000) + cutoffs[cutoffs.length - 1].ep).toString():'无数据'
-            }),
-            showYcx2?await drawList({
-                key: '预测线2',
-                text: predictText2
-            }):await drawList({
-                key: '与上一点变化',
-                text: `+${getPrevDifference(cutoff)}`
-            }),
-        ]))
-        list.push(line)
+        if (cutoff.canPredict) list.push(drawPredictionRow(cutoff, speed), line)
 
         const tempImageList = []
         //最新分数线
@@ -398,12 +376,7 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
             key: '数据来源',
             text: `${cutoff.dataSourceName}`
         }))
-        tempImageList.push(await drawList({
-            key: sameSpeed?'当前时速':"近15分/1小时 时速",
-            text:sameSpeed? `${speed} pt/h`:`${speed15min}/${speed} pt/h`
-        }))
-
-        list.push(drawListMerge(tempImageList)) //合并两个list
+        list.push(...drawSpeedRows(tempImageList, speed, shortSpeed))
         list.push(line)
         const tempTimeList = []
         //活动剩余时间
@@ -517,9 +490,12 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
         list.push(line)
         const Line2List = []
         Line2List.push(await drawList({
-            key: '最终分数线',
+            key: cutoffGroupResult[i].status === 'ended' ? '最终分数线' : '最新分数线',
             text: (cutoffGroupResult[i].latestCutoff.ep).toString()
         }))
+        if (cutoffGroupResult[i].predictEP2) {
+            Line2List.push(drawList({ key: '模型预测', text: String(cutoffGroupResult[i].predictEP2) }))
+        }
         if (mainAPI['events'][eventIdStr]['totalPlayerDataCN']) Line2List.push(await drawList({
             key: '国服探底',
             text:  `${mainAPI['events'][eventIdStr]['totalPlayerDataCN']}`
@@ -535,10 +511,10 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
             let tpEP:TimePresentEP = getTimePresentEP(cutoffGroupResult[i],precent,compareEventRateOfFirstEvent[i],cutoff)
             if (tpEP.value!=0){
                 let speedCmp = cutoffGroupResult[i].getAnyCutoffSpeedByTime(tpEP.time)
-                let speedCmp1 = cutoffGroupResult[i].getAnyCutoffSpeedByTime(tpEP.time, 15 * 60 * 1000)
+                const shortCmp = shortSpeed && getCutoffShortSpeed(cutoffGroupResult[i], tpEP.time, shortSpeed.minutes)
                 let speedText = ""
-                if (Number.isFinite(speedCmp1) && speedCmp != speedCmp1) {
-                    speedText = `原始15分时速：${speedCmp1} / 补偿15分时速: ${Math.round(compareEventRateOfFirstEvent[i]*speedCmp1)}\n`
+                if (shortCmp && speedCmp !== shortCmp.speed) {
+                    speedText = `近${shortCmp.minutes}分时速：${shortCmp.speed} / 补偿后：${Math.round(compareEventRateOfFirstEvent[i]*shortCmp.speed)}\n`
                 }
                 list.push(await drawList({
                     key: '同一时刻对比',

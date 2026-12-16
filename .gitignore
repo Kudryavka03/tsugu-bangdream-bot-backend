@@ -36,6 +36,11 @@ __tests__/
 *.test.*
 *.spec.*
 
+# Keep the integration contract test alongside the other local test suites.
+!/tests/
+/tests/*
+!/tests/cutoff-forecast.test.js
+
 FrontEnd/koishi-plugin-tsugu-bangdream-bot/koishi-plugin-tsugu-bangdream-bot*
 tmp-time-preview/*
 assets/error/README.md

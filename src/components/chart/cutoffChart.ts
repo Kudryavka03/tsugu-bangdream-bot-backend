@@ -4,18 +4,23 @@ import { drawTierChart, drawTimeLineChart, RightYAxisOptions } from "@/component
 import { Event } from '@/types/Event';
 import { Server } from '@/types/Server';
 import { CutoffEventTop } from '@/types/CutoffEventTop';
-import { getPresetColor } from '@/types/Color';
+import { getColorFromHex, getPresetColor } from '@/types/Color';
 import { computeNiceSpeedAxis, formatSpeedAxisTick } from '@/types/cutoffCompareHelper';
 import { getMonthlyRankingDisplayName } from '@/types/monthlyRankingPeriod';
 import { drawList } from '@/components/list'
 import { stackImage } from '@/components/utils'
 
-export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = false, server: Server = Server['jp'], drawPredict = false, prediction: boolean | 'current' = true, drawSpeed = false) {
-    // drawPredict是官方的
-    // drawPredictHistory是后加上去的
+const historyColors = ['#008477', '#B66812', '#177891', '#93619C', '#9B4539'];
+
+function legendNote(...parts: string[]): string {
+    const note = parts.filter(Boolean).join('，');
+    return note ? `（${note}）` : '';
+}
+
+export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = false, server: Server = Server['jp'], drawComparison = false, prediction: boolean | 'current' = true, drawSpeed = false) {
     //setStartToZero:是否将开始时间设置为0
     var datasets = []
-    var time = new Date().getTime()
+    const time = Date.now()
     if (cutoffList.length == 0) {
         return (new Canvas(1, 1))
     }
@@ -28,30 +33,25 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
         const tempColor = getPresetColor(i)
 
         const cutoff = cutoffList[i];
+        const observed = cutoff.getChartData(setStartToZero);
+        const future = cutoff.getPredictChartData(setStartToZero);
+        const hasForecast = future.length > 1;
+        const scaled = drawComparison && cutoff.comparisonScale > 0 && cutoff.comparisonScale !== 1;
+        const legend = legendNote(hasForecast ? '虚线为模型预测' : '', scaled ? '点线为补偿分' : '');
         const isMonthly = cutoff.eventType === 'monthly';
         const tempEvent = isMonthly ? null : new Event(cutoff.eventId);
         const eventTitle = isMonthly
             ? getMonthlyRankingDisplayName(cutoff.server ?? server, cutoff.eventId)
             : (tempEvent.eventName[server] ?? tempEvent.eventName[Server.jp] ?? '');
 
-        let lableName: string
-        if (setStartToZero) {
-            lableName = `[${cutoff.eventId}] ${eventTitle} T${cutoff.tier}`
-            list.push(await drawList({
-                content: [tempColor.generateColorBlock(0.8, 20), lableName],
-                textSize: 20,
-            }))
-        }
-        else {
-            lableName = `T${cutoff.tier}`
-            list.push(await drawList({
-                content: [tempColor.generateColorBlock(0.8, 20), `T${cutoff.tier}`],
-                textSize: 20,
-            }))
-        }
+        const label = setStartToZero ? `[${cutoff.eventId}] ${eventTitle} T${cutoff.tier}` : `T${cutoff.tier}`;
+        list.push(drawList({
+            content: [tempColor.generateColorBlock(0.8, 20), label + legend],
+            textSize: 20,
+        }));
         datasets.push({
-            label: lableName,
-            data: cutoff.getChartData(setStartToZero),
+            label,
+            data: observed,
             borderWidth: 5,
             borderColor: [tempColor.getRGBA(1)],
             backgroundColor: [tempColor.getRGBA(0.2)],
@@ -59,24 +59,25 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
             pointBorderColor: tempColor.getRGBA(1),
             fill: onlyOne
         })
-        if (drawPredict){
+        if (scaled) {
             datasets.push({
-                label: lableName,
-                data: cutoff.getPredictChartData(setStartToZero),
+                label: label + ' 补偿分',
+                data: observed.map(p => ({ x: p.x, y: Math.round(p.y * cutoff.comparisonScale) })),
                 borderWidth: 5,
                 borderColor: [tempColor.getRGBA(1)],
                 backgroundColor: [tempColor.getRGBA(1)],
                 fill: false,
                 pointRadius: 0,
                 pointHoverRadius: 0,
-                borderDash: [10, 10],
+                borderDash: [3, 7],
             }) 
         }
-        if (cutoff.status == 'in_progress') {
-            if (cutoff.pCutoffs && cutoff.pCutoffs.length > 0) {
+        if (cutoff.canPredict) {
+            const modelHistory = prediction === true ? cutoff.getForecastHistory() : [];
+            if (hasForecast) {
                 datasets.push({
-                    label: lableName,
-                    data: cutoff.getPredictChartData(setStartToZero),
+                    label: label + ' 模型预测',
+                    data: future,
                     borderWidth: 5,
                     borderColor: [tempColor.getRGBA(1)],
                     backgroundColor: [tempColor.getRGBA(1)],
@@ -86,14 +87,42 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                     borderDash: [10, 10],
                 })
             }
-                
-
-            if (prediction && cutoff.predictEP != null && cutoff.predictEP != 0) {
+            if (prediction === true && (modelHistory.length || hasForecast)) {
+                // Keep estimates of the final PT on their original issue times.
+                // Older services may supply only the future curve. In that case
+                // show the regression's own history, never splice the two models.
+                const history = modelHistory.length ? modelHistory : cutoff.getPredictionHistory();
+                if (history.length) {
+                    const offset = setStartToZero ? cutoff.startAt : 0;
+                    const color = getColorFromHex(historyColors[i % historyColors.length]);
+                    const source = modelHistory.length ? '' : '预测线1';
+                    const historyLabel = (onlyOne ? '' : `[${cutoff.eventId}] T${cutoff.tier} `) + '预测终值变化';
+                    const previous = history.at(-2);
+                    const delta = previous ? history.at(-1).ep - previous.ep : 0;
+                    const adjustment = !onlyOne || !previous ? '' : delta === 0 ? '本次不变' :
+                        `本次${delta > 0 ? '上调' : '下调'} ${Math.abs(delta)} PT`;
+                    list.push(drawList({
+                        content: [color.generateColorBlock(1, 20), historyLabel + legendNote(source, adjustment)],
+                        textSize: 20,
+                    }));
+                    datasets.push({
+                        label: historyLabel + legendNote(source),
+                        data: history.map(p => ({ x: p.time - offset, y: p.ep })),
+                        borderWidth: 3,
+                        borderColor: color.getRGBA(1),
+                        pointBackgroundColor: color.getRGBA(1),
+                        pointBorderWidth: 0,
+                        pointRadius: history.map((_, j) => j === history.length - 1 ? 5 : 1.6),
+                        pointHoverRadius: 0,
+                        fill: false,
+                    });
+                }
+            } else if (!hasForecast && prediction && cutoff.predictEP != null && cutoff.predictEP != 0) {
                 const timeOffset = setStartToZero ? cutoff.startAt : 0;
                 const history = prediction === 'current' ? [cutoff.latestCutoff] : cutoff.getPredictionHistory();
                 const data = history.length > 0
                     ? history.map(point => ({ x: point.time - timeOffset, y: point.ep }))
-                    : [{ x: cutoff.startAt - timeOffset, y: cutoff.predictEP }];
+                    : [{ x: cutoff.predictionStartAt - timeOffset, y: cutoff.predictEP }];
                 const finalPrediction = prediction === 'current' ? cutoff.predictEP : history.at(-1)?.ep ?? cutoff.predictEP;
                 data.push({ x: cutoff.endAt - timeOffset, y: finalPrediction });
                 datasets.push({

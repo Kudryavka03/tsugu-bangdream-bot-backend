@@ -31,16 +31,16 @@ test('a live song overview shows observed scores, updates and T1 ratios without 
     const now = Date.now();
     const event = {
         eventId: 317, eventType: 'medley', isExist: true, getSongIds: () => [1, 2, 3],
-        startAt: [now - 3600000], endAt: [now + 86400000],
+        startAt: [now - 2 * 86400000], endAt: [now + 86400000],
     };
     const predict = t.mock.method(Cutoff.prototype, 'predict', () => 0);
-    const predict2 = t.mock.method(Cutoff.prototype, 'predict2', () => 0);
+    const fetchForecast = t.mock.method(require('@/api/cutoffForecast'), 'fetchCutoffForecast', async () => undefined);
     const rows = t.mock.method(list, 'drawList');
     const chart = t.mock.method(timeline, 'drawTierChart', async () => new Canvas(1, 1));
     const [image] = await drawCutoffSongAll(event, 0, true);
     assert.ok(Buffer.isBuffer(image));
     assert.equal(predict.mock.callCount(), 0);
-    assert.equal(predict2.mock.callCount(), 0);
+    assert.equal(fetchForecast.mock.callCount(), 0);
     const tiers = rows.mock.calls.map(call => call.arguments[0]).filter(row => /^T\d+$/.test(row.key));
     assert.equal(tiers.length, 13);
     for (const row of tiers) {
