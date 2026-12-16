@@ -24,7 +24,11 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
     if (cutoffList.length == 0) {
         return (new Canvas(1, 1))
     }
-    let cutoffServer = cutoffList[0].server
+    const cutoffServer = cutoffList[0].server;
+    const start = setStartToZero ? 0 : cutoffList[0].startAt;
+    const end = setStartToZero
+        ? cutoffList.reduce((longest, c) => Math.max(longest, c.endAt - c.startAt), 0)
+        : cutoffList[0].endAt;
     // getDateByServerTimezone
     const list = []
 
@@ -88,13 +92,26 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                 })
             }
             if (prediction === true && (modelHistory.length || hasForecast)) {
+                const color = getColorFromHex(historyColors[i % historyColors.length]);
+                if (hasForecast) {
+                    const y = future.at(-1).y;
+                    datasets.push({
+                        label: label + ' 预测终值参考线',
+                        data: [{ x: start, y }, { x: end, y }],
+                        borderColor: color.getRGBA(0.6),
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        pointHoverRadius: 0,
+                        fill: false,
+                        order: 1, // Draw behind the forecast and its history.
+                    });
+                }
                 // Keep estimates of the final PT on their original issue times.
                 // Older services may supply only the future curve. In that case
                 // show the regression's own history, never splice the two models.
                 const history = modelHistory.length ? modelHistory : cutoff.getPredictionHistory();
                 if (history.length) {
                     const offset = setStartToZero ? cutoff.startAt : 0;
-                    const color = getColorFromHex(historyColors[i % historyColors.length]);
                     const source = modelHistory.length ? '' : '预测线1';
                     const historyLabel = (onlyOne ? '' : `[${cutoff.eventId}] T${cutoff.tier} `) + '预测终值变化';
                     const previous = history.at(-2);
@@ -203,21 +220,8 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
     var data = {
         datasets: datasets
     }
-    if (setStartToZero) {
-        let longestTime = 0
-        for (let i = 0; i < cutoffList.length; i++) {
-            const cutoff = cutoffList[i];
-            if (cutoff.endAt - cutoff.startAt > longestTime) {
-                longestTime = cutoff.endAt - cutoff.startAt
-            }
-        }
-        all.push(await drawTimeLineChart({ data, start: 0, end: longestTime, setStartToZero, server: cutoffServer, rightYAxis }))
-        return (stackImage(all))
-    }
-    else {
-        all.push(await drawTimeLineChart({ data, start: cutoffList[0].startAt, end: cutoffList[0].endAt, setStartToZero, server: cutoffServer, rightYAxis }))
-        return (stackImage(all))
-    }
+    all.push(await drawTimeLineChart({ data, start, end, setStartToZero, server: cutoffServer, rightYAxis }))
+    return stackImage(all)
 
 }
 export async function drawCutoffEventTopChart(

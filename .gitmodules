@@ -4,3 +4,6 @@
 [submodule "bangdream-optimize-portTsugu"]
 	path = bangdream-optimize-portTsugu
 	url = https://github.com/Kudryavka03/bangdream-optimize-portTsugu
+[submodule "bangdream-predict"]
+	path = bangdream-predict
+	url = https://github.com/yyf-0404/bangdream-predict

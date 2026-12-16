@@ -123,15 +123,20 @@ test('service uses CN server, event id and tier; model joins only the unobserved
     assert.match(dashed[0].label,/模型预测/);
     assert.deepEqual(dashed[0].data[0],chart[0].data.at(-1));
     assert.deepEqual(dashed[0].data.at(-1),{x:end-start,y:990});
+    const reference = () => chart.find(ds=>ds.label.endsWith('预测终值参考线'));
+    assert.deepEqual(reference().data,[{x:0,y:990},{x:end-start,y:990}]);
+    assert.equal(reference().pointRadius,0);
     const trend = chart.find(ds=>ds.label.includes('预测终值变化'));
     assert.equal(trend.label,'预测终值变化');
     assert.deepEqual(trend.data,response().history.map(p=>({x:p.time-start,y:p.ep})));
     assert.equal(trend.data.at(-1).x,response().asOf-start);
     assert.notEqual(trend.borderColor,chart[0].borderColor[0]);
     await drawCutoffChart([c],false,cn);
+    assert.deepEqual(reference().data,[{x:start,y:990},{x:end,y:990}]);
     assert.deepEqual(chart.find(ds=>ds.label.includes('预测终值变化')).data,
         response().history.map(p=>({x:p.time,y:p.ep})));
     await drawCutoffChart([c],false,cn,false,false);
+    assert.equal(reference(),undefined);
     assert.ok(!chart.some(ds=>ds.label.includes('预测终值变化')));
     assert.equal(chart.filter(ds=>ds.borderDash).length,1);
 
@@ -146,7 +151,20 @@ test('service uses CN server, event id and tier; model joins only the unobserved
     assert.equal(c.getForecastHistory().length,4);
     await drawCutoffChart([c],false,cn);
     assert.equal(chart.filter(ds=>ds.label.includes('预测终值变化')).length,1);
+    assert.equal(reference(),undefined);
     assert.ok(!chart.some(ds=>ds.borderDash));
+});
+
+test('the final PT guide spans the longest comparison without extending the projection', async t => {
+    t.mock.method(axios,'get',async () => ({data:response()}));
+    const current = new Cutoff(active,cn,1000);
+    const past = new Cutoff(331,cn,1000);
+    await Promise.all([current.initFull(),past.initFull()]);
+    await drawCutoffChart([current,past],true,cn,true);
+    const guides = chart.filter(ds=>ds.label.endsWith('预测终值参考线'));
+    assert.equal(guides.length,1);
+    assert.deepEqual(guides[0].data,[{x:0,y:990},{x:past.endAt-past.startAt,y:990}]);
+    assert.deepEqual(chart.find(ds=>ds.label.endsWith('模型预测')).data.at(-1),{x:end-start,y:990});
 });
 
 test('ycx keeps live scores and speed on day one, then unlocks both forecasts on the same cutoff', async t => {

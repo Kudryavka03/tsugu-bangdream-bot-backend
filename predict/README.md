@@ -1,5 +1,7 @@
 # 国服活动 PT 结榜预测
 
+TsuguBot 使用上游模型的配置、历史终值和整段预测曲线见 [bangdream-predict 接入说明](BANGDREAM.md)。下文介绍原有的模型与网页看板。
+
 **启动网页与 API**　运行 `python -X utf8 server.py`，打开 [本地看板](http://127.0.0.1/)。服务内置半小时更新任务。部署与 TsuguBot 接入详见 [SERVER.md](SERVER.md)。
 
 在本目录中运行 Python 3.11。脚本用北京时间解释未带时区的输入，内部时间单位为 Unix 毫秒。训练、缓存、模型和预测结果均在本目录。不会启动后端、修改旧模型或向机器人推送结果。
