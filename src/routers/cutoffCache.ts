@@ -70,7 +70,10 @@ router.post('/append', middleware, async (req, res, next) => {
     try {
         const appended = await appendCutoffPoint({ ...key, nextStartAt: schedule?.next?.startAt }, { time, ep: pt });
         if (appended === null) {
-            return res.status(409).json({ status: 'failed', data: '时间和 PT 必须同时递增，重复时间的 PT 必须一致' });
+            const data = key.server === Server.cn
+                ? '时间和 PT 不能倒退，重复时间的 PT 必须一致'
+                : '时间和 PT 必须同时递增，重复时间的 PT 必须一致';
+            return res.status(409).json({ status: 'failed', data });
         }
         return res.json({ status: 'success', data: { appended } });
     } catch (error) {

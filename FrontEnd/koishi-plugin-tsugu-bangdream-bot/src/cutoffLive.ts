@@ -49,7 +49,6 @@ export class CutoffLive {
   private listeners = new Set<(point: Point) => void>()
   private readings = new Map<number, Point>()
   private writes = new Map<number, Promise<void>>()
-  private written = new Map<number, number>()
   private transport: HhwxRealtime
   private connection = '等待登录'
   private target: number | null = null
@@ -157,7 +156,6 @@ export class CutoffLive {
     const target = enabled ? selected : null
     if (target !== this.target || !expiresAt) {
       this.readings.clear()
-      this.written.clear()
       this.lastWrite = 0
       this.writeError = ''
     }
@@ -175,25 +173,31 @@ export class CutoffLive {
   private receive(points: Point[]) {
     const current = this.event(Server.cn)
     for (const point of points) {
-      const { eventId, time, pt, tier } = point
-      if (eventId !== this.target || time > Date.now() || !tierListOfServer.cn.includes(tier)) continue
+      const { server, eventId, time, pt, tier } = point
+      if (server !== Server.cn || eventId !== this.target || time > Date.now() || !tierListOfServer.cn.includes(tier)) continue
       const previous = this.readings.get(tier)
-      if (previous && (time <= previous.time || pt < previous.pt)) continue
-      this.readings.set(tier, point)
+      const newer = !previous || (time > previous.time && pt >= previous.pt)
+      if (newer) this.readings.set(tier, point)
       // 手选非当期活动只供查看，不能触发当期提醒或写入后端。
       if (!current || current.eventId !== eventId || time < current.startAt || time >= current.endAt) continue
-      for (const listener of this.listeners) listener(point)
-      if (!this.allowWrite) continue
-      const pending = (this.writes.get(tier) ?? Promise.resolve())
-        .then(() => this.write(point))
-        .finally(() => { if (this.writes.get(tier) === pending) this.writes.delete(tier) })
-      this.writes.set(tier, pending)
+      // 只对本地读数和盯线提醒去重，写入时每次都转发原始采样。
+      if (this.allowWrite) this.enqueueWrite(point)
+      if (newer) {
+        for (const listener of this.listeners) listener(point)
+      }
     }
   }
 
+  private enqueueWrite(point: Point) {
+    const { tier } = point
+    const pending = (this.writes.get(tier) ?? Promise.resolve())
+      .then(() => this.write(point))
+      .finally(() => { if (this.writes.get(tier) === pending) this.writes.delete(tier) })
+    this.writes.set(tier, pending)
+  }
+
   private async write({ server, eventId, tier, time, pt }: Point) {
-    if (this.controller.signal.aborted || !this.session.activeToken || this.target !== eventId || this.event(server)?.eventId !== eventId
-      || this.written.get(tier) === pt) return
+    if (this.controller.signal.aborted || !this.session.activeToken || this.target !== eventId || this.event(server)?.eventId !== eventId) return
     try {
       const token = this.config.cutoffWriteToken
       const response = await this.pool.run(() => getTsuguHttpClient().post(this.backend + '/cutoffCache/append',
@@ -201,14 +205,8 @@ export class CutoffLive {
           headers: token ? { Authorization: 'Bearer ' + token } : undefined,
           maxRedirects: 0, timeout: 10_000, signal: this.controller.signal, validateStatus: code => code === 200 || code === 409,
         }))
-      if (this.target !== eventId) return
-      // 后端已有相同或更新的分数时，无需再次写入这次采样。
-      if (response.status === 409) {
-        this.written.set(tier, pt)
-        return
-      }
+      if (this.target !== eventId || response.status === 409) return
       if (response.data?.status !== 'success') throw new Error()
-      this.written.set(tier, pt)
       this.lastWrite = Date.now()
       this.writeError = ''
     } catch {

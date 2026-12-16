@@ -76,7 +76,8 @@ export async function appendCutoffPoint(key: CutoffKey, point: CutoffPoint): Pro
     const tails = [entry.remote, entry.temp?.latest, entry.custom.at(-1)].filter(Boolean);
     if (tails.some(tail => point.time < tail.time || (point.time === tail.time && point.ep !== tail.ep))) return null;
     if (tails.some(tail => point.time === tail.time)) return false;
-    if (tails.some(tail => point.ep <= tail.ep)) return null;
+    // 国服每次采样都会上报。PT 持平也是真实的新采样，沿用采样时间刷新临时缓存。
+    if (tails.some(tail => point.ep < tail.ep || (key.server !== Server.cn && point.ep === tail.ep))) return null;
     if (key.server === Server.cn) {
         entry.temp ??= new CutoffCacheTemp(key);
         entry.temp.append(point, cached);

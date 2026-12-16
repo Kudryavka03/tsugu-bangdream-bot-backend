@@ -124,7 +124,7 @@ test('a first CN append accepts once, checks local tails and refreshes once with
     const concurrent = await Promise.all(Array.from({ length: 4 }, () => request('append', sample)));
     assert.deepEqual(concurrent.map(r => r.body.data.appended).sort(), [false, false, false, true]);
     for (const conflict of [
-        { pt: 151 }, { time: sample.time - 1, pt: 160 }, { time: now, pt: 149 }, { time: now, pt: 150 },
+        { pt: 151 }, { time: sample.time - 1, pt: 160 }, { time: now, pt: 149 },
     ]) {
         assert.equal((await request('append', { ...sample, ...conflict })).status, 409);
     }
@@ -145,10 +145,38 @@ test('a first CN append accepts once, checks local tails and refreshes once with
     const fallback = loadCutoff(active.eventId, cn, active.tier);
     await fallback.initFull();
     assert.deepEqual(fallback.cutoffs, cutoff.cutoffs);
-    // 上游可能主动记录分数未变的点。重传该尾点应幂等，仍不允许主动追加时间更晚的同分点。
+    // 原样重传上游尾点应幂等；同分但时间更新的采样仍然写入临时缓存。
     local.set(HHWX_Url + url, { result: true, cutoffs: [{ time: now - 100, ep: sample.pt }] });
     assert.deepEqual((await request('append', { ...sample, time: now - 100 })).body.data, { appended: false });
-    assert.equal((await request('append', { ...sample, time: now })).status, 409);
+    assert.deepEqual((await request('append', { ...sample, time: now })).body.data, { appended: true });
+    assert.deepEqual((await request('latest', active)).body.data, { time: now, pt: sample.pt });
+});
+
+test('CN accepts unchanged PT at newer times but an exact replay cannot extend the 3-minute TTL', async t => {
+    const tier = 10000;
+    const key = { server: cn, eventId: 100, tier, endAt: now + 3600000 };
+    let clock = bucket;
+    t.mock.method(Date, 'now', () => clock);
+    upstream = () => ({ result: true, cutoffs: [] });
+    const before = fetchCount;
+    const point = { ...sample, tier, time: bucket };
+    for (const time of [bucket, bucket + 10_000, bucket + minute]) {
+        clock = time;
+        assert.deepEqual(await request('append', { ...point, time }), {
+            status: 200, body: { status: 'success', data: { appended: true } },
+        });
+    }
+    const tail = { ...point, time: clock };
+    assert.deepEqual((await readCutoffData(key, false)).data.cutoffs, [
+        { time: bucket + 10_000, ep: point.pt }, { time: tail.time, ep: point.pt },
+    ]);
+    clock = tail.time + 3 * minute - 1;
+    assert.deepEqual((await request('append', tail)).body.data, { appended: false });
+    assert.deepEqual((await request('latest', tail)).body.data, { time: tail.time, pt: tail.pt });
+    assert.equal(fetchCount, before + 1);
+    clock++;
+    assert.equal((await request('latest', tail)).body.data, null);
+    assert.equal(fetchCount, before + 2);
 });
 
 test('CN pushes are visible before the background request completes; only missing minutes are merged', { timeout: 5000 }, async () => {
@@ -163,7 +191,7 @@ test('CN pushes are visible before the background request completes; only missin
     local.set(url, { result: true, cutoffs: [recorded] });
     let resolve, requested;
     upstream = address => new Promise(done => { resolve = done; requested = address; });
-    assert.equal((await request('append', { ...point, pt: recorded.ep })).status, 409);
+    assert.equal((await request('append', { ...point, pt: recorded.ep - 1 })).status, 409);
     assert.equal(fetchCount, before);
     assert.equal((await request('append', point)).body.data.appended, true);
     assert.equal(requested, url);
@@ -322,6 +350,7 @@ test('queries alone and non-CN pushes never activate a temp cache', async () => 
     assert.equal(getCutoffCacheTemp(key), undefined);
     const jp = { ...key, server: 0 };
     assert.equal((await request('append', { ...sample, mainServer: 0, tier: 500 })).body.data.appended, true);
+    assert.equal((await request('append', { ...sample, mainServer: 0, tier: 500, time: now })).status, 409);
     assert.equal(fetchCount, before + 2);
     assert.equal(getCutoffCacheTemp(jp), undefined);
     assert.deepEqual((await readCutoffData(jp, false)).data.cutoffs.map(p => p.ep), [100, 150]);

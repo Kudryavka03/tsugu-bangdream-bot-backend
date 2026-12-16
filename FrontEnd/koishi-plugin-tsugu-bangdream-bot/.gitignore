@@ -20,3 +20,8 @@ tsconfig.tsbuildinfo
 cache/*
 article/pythonSrc/eventPreview.exe
 article/pythonSrc/eventReport.exe
+
+!/tests/
+/tests/*
+!/tests/cutoffLive.test.js
+!/tests/hhwxRealtime.test.js

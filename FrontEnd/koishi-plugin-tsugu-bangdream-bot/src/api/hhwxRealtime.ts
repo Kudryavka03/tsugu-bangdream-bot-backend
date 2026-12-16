@@ -245,7 +245,8 @@ export class HhwxRealtime {
   }
 
   private deliver(connection: Connection, { revision, points }: Snapshot) {
-    if (this.active !== connection || revision <= this.revision) return
+    // 同版本的快照也要逐次交给写入队列，只丢弃已经过时的版本。
+    if (this.active !== connection || revision < this.revision) return
     this.revision = revision
     try {
       this.onPoints(points)
