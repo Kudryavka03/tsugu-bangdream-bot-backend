@@ -6,13 +6,13 @@ import { changeTimePeriodFormat, changeTimefomant, formatCutoffDailyIncrementTit
 import { Server } from '@/types/Server';
 import { drawTitle } from '@/components/title'
 import { outputFinalBuffer } from '@/image/output'
-import { drawTextMeasureText, drawTextToCtx } from '@/image/text'
+import { drawTextMeasureText } from '@/image/text'
 import { checkCutoffEventIfNeedFallbackToUpperServer, Cutoff, loadCutoff } from "@/types/Cutoff";
 import { drawCutoffChart } from '@/components/chart/cutoffChart'
 import { assetsRootPath, serverNameFullList } from '@/config';
 import { drawEventDatablock } from '@/components/dataBlock/event';
 import { statusName } from '@/config';
-//import { drawTips } from '@/components/tips';
+import { drawTips } from '@/components/tips';
 //import path from 'path';
 import { logger } from '@/logger';
 import mainAPI from '@/types/_Main';
@@ -33,23 +33,19 @@ function drawSpeedRows(columns: Canvas[], speed: number, short: ReturnType<typeo
     const width = drawTextMeasureText(text, 40) + 40;
     const widths = columns.length === 1 && width > 400 ? [320, 480] : undefined;
     const separate = columns.length === 1 ? width > 480 : showBoth || width > 800 / 3;
-    const rows = separate ? [drawListMerge(columns), speedColumn]
+    return separate ? [drawListMerge(columns), speedColumn]
         : [drawListMerge([...columns, speedColumn], 800, false, 'top', widths)];
-    let tip = '';
+}
+
+function drawSpeedTip(short: ReturnType<typeof getCutoffShortSpeed>) {
     if (short?.singleRiseAt != null) {
         const ago = changeTimePeriodFormat(Math.max(0, Date.now() - short.singleRiseAt));
-        tip = `近${short.minutes}分钟仅记录到 1 次涨分（${ago}前）`;
-    } else if (short?.restartCount && short.speed > 0) {
-        tip = `停涨后已涨分 ${short.restartCount} 次，按恢复后的增量计算`;
+        return drawTips({ text: `近${short.minutes}分钟仅记录到 1 次涨分（${ago}前）` });
     }
-    if (tip) {
-        const row = new Canvas(800, 42);
-        drawTextToCtx(row.getContext('2d'), 780, 0, {
-            text: tip, textSize: 28, lineHeight: 42, maxWidth: 760, align: 'right',
-        });
-        rows.push(row);
+    if (short?.restartCount && short.speed > 0) {
+        return drawTips({ text: `停涨后已涨分 ${short.restartCount} 次，按恢复后的增量计算` });
     }
-    return rows;
+    return null;
 }
 
 export function formatCutoffPredictions(cutoff: Cutoff): string {
@@ -115,10 +111,9 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
     var time = new Date().getTime()
    
     //如果活动在进行中    
+    const shortSpeed = cutoff.status === 'in_progress' ? getCutoffShortSpeed(cutoff) : null
     if (cutoff.status == 'in_progress') {
-        
         const speed = cutoff.getAnyCutoffSpeedByTime()
-        const shortSpeed = getCutoffShortSpeed(cutoff)
         if (cutoff.canPredict) list.push(drawPredictionRow(cutoff, speed), line)
 
 
@@ -234,6 +229,8 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
     var listImage = await drawDatablock({ list })
     all.push(drawPromise)
     all.push(listImage)
+    const speedTip = await drawSpeedTip(shortSpeed)
+    if (speedTip) all.push(speedTip)
     var buffer = await outputFinalBuffer({
         imageList: all,
         useEasyBG: true,
@@ -552,6 +549,8 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
     var listImage = await drawDatablock({ list })
     all.push(drawPromise)
     all.push(listImage)
+    const speedTip = await drawSpeedTip(shortSpeed)
+    if (speedTip) all.push(speedTip)
 
     var buffer = await outputFinalBuffer({
         imageList: all,
