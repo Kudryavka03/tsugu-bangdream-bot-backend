@@ -110,8 +110,8 @@ export class Cutoff {
             this.status = 'in_progress'
         }
     }
-    async getFinalCutoffsData (forceReadCache:boolean = false ){
-        const result = await readCutoffData({
+    async getFinalCutoffsData(forceReadCache = false, readTracker = readCutoffData) {
+        const result = await readTracker({
             server: this.server,
             eventId: this.eventId,
             tier: this.tier,
@@ -150,7 +150,7 @@ export class Cutoff {
         this.endAt = forecast.endAt;
         this.forecast = forecast;
     }
-    async initFull(manualData?: ManualCutoffData, requestedServer: Server = this.server) {
+    async initFull(manualData?: ManualCutoffData, requestedServer: Server = this.server, readTracker = readCutoffData) {
         if (manualData != undefined) {
             if (this.isInitfull || this.isExist == false) {
                 return;
@@ -195,7 +195,7 @@ export class Cutoff {
         }
         if (justStarted) this.status = 'in_progress';
         const [cutoffData] = await Promise.all([
-            this.getFinalCutoffsData(ended),
+            this.getFinalCutoffsData(ended, readTracker),
             this.refreshForecast(requestedServer),
         ]);
         if (!cutoffData || cutoffData.result === false) {

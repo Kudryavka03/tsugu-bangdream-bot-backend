@@ -40,6 +40,7 @@ __tests__/
 !/tests/
 /tests/*
 !/tests/cutoff-forecast.test.js
+!/tests/cutoff-points.test.js
 
 FrontEnd/koishi-plugin-tsugu-bangdream-bot/koishi-plugin-tsugu-bangdream-bot*
 tmp-time-preview/*

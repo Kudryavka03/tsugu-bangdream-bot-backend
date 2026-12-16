@@ -61,12 +61,14 @@ router.post('/append', middleware, async (req, res, next) => {
     const key = resolveCutoffKey(req.body);
     const { pt, time } = req.body ?? {};
     const now = Date.now();
+    const schedule = key?.server === Server.cn ? getCurrentEvents(mainAPI['events'], now)[Server.cn] : undefined;
     if (!key || !positiveInteger(pt) || !positiveInteger(time)
-        || time < key.startAt || time > now || now >= key.endAt) {
+        || time < key.startAt || time > now || now >= key.endAt
+        || (schedule && schedule.current?.eventId !== key.eventId)) {
         return res.status(400).json({ status: 'failed', data: '活动、档线、PT 或时间无效' });
     }
     try {
-        const appended = await appendCutoffPoint(key, { time, ep: pt });
+        const appended = await appendCutoffPoint({ ...key, nextStartAt: schedule?.next?.startAt }, { time, ep: pt });
         if (appended === null) {
             return res.status(409).json({ status: 'failed', data: '时间和 PT 必须同时递增，重复时间的 PT 必须一致' });
         }
@@ -221,7 +223,7 @@ export function commandCutoffCacheStatus(): string[] {
 }
 
 function formatCacheTime(timestamp: number): string {
-    if (!Number.isFinite(timestamp)) {
+    if (!Number.isFinite(timestamp) || timestamp <= 0) {
         return '未知';
     }
 

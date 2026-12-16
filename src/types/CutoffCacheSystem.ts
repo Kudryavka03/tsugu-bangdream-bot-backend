@@ -2,7 +2,8 @@
 
 import { enableAutoTrackerDataSourceSwitch, setAutoTrackerDataSourceSwitch } from "@/config";
 import { Cutoff } from "./Cutoff";
-import { cutoffRefreshSeconds, pruneCutoffPoints } from "./CutoffPoints";
+import { getCachedCutoff, pruneCutoffPoints, readUpstreamCutoffData } from "./CutoffPoints";
+import { getSubscription, makeSubscriptCacheKey, subscriptCacheMap, subscriptCacheTtlSeconds as ttl } from "./CutoffSubscriptions";
 import { checkEventEndOrNot, Event } from "./Event";
 import { Server } from "./Server";
 import { promises as fs } from "fs";
@@ -11,7 +12,7 @@ import path from "path";
 
 const cacheListFile = path.resolve(process.cwd(), "subscript-cache-list.txt");
 const cacheKeyPattern = /^S(\d+)E(\d+)T(\d+)D(\d+)$/;
-export const subscriptCacheTtlSeconds = cutoffRefreshSeconds
+export { makeSubscriptCacheKey, subscriptCacheTtlSeconds } from './CutoffSubscriptions';
 export class CacheStatus {
     server: Server;
     eventId: number;
@@ -43,14 +44,25 @@ export class CacheOptions {
         this.eventId = eventId
         this.tier = tier
         this.ttl = ttl
-        this.prevUpdate = new Date().getTime()
         this.cutoffObj = new Cutoff(this.eventId,this.server,this.tier)
+    }
+    get fresh(): boolean {
+        const now = Date.now();
+        return this.cutoffObj.isInitfull && this.cutoffObj.status === 'in_progress'
+            && now < this.cutoffObj.endAt && this.prevUpdate <= now && now - this.prevUpdate < this.ttl * 1000;
+    }
+    get latest() {
+        return this.cutoffObj.latestCutoff;
+    }
+    snapshot() {
+        const { cutoffs, dataSourceName } = this.cutoffObj;
+        return { sourceName: dataSourceName, data: { result: true, cutoffs: cutoffs.map(p => ({ ...p })) } };
     }
     async fetchNewData(){
         const cutoff = new Cutoff(this.eventId,this.server,this.tier)
-        await cutoff.initFull()
-        // 在相同的实时点基础上比较两个快照，避免刷新失败时丢掉已预热的历史。
-        if (this.cutoffObj.isInitfull) this.cutoffObj.applyCachedPoints()
+        // 预热只用上游结果续期，不能把临时推送或上次预热的快照存回自己。
+        await cutoff.initFull(undefined, this.server, readUpstreamCutoffData)
+        if (this.server !== Server.cn && this.cutoffObj.isInitfull) this.cutoffObj.applyCachedPoints()
         if (cutoff.isInitfull && (!this.cutoffObj.isInitfull ||
             cutoff.latestCutoff.time > this.cutoffObj.latestCutoff.time ||
             (cutoff.latestCutoff.time === this.cutoffObj.latestCutoff.time &&
@@ -60,6 +72,13 @@ export class CacheOptions {
         }
     }
     getData(): Cutoff {
+        // 只在命中本次预热时复用计算结果。否则使用实时点或交给 initFull 拉取。
+        const cached = getCachedCutoff(this.cutoffObj);
+        if (cached !== this) {
+            const cutoff = new Cutoff(this.eventId, this.server, this.tier);
+            if (cached) cutoff.applyCachedPoints();
+            return cutoff;
+        }
         // 复制一个
         const copy = structuredClone(this.cutoffObj);
         Object.setPrototypeOf(copy, Cutoff.prototype);
@@ -71,8 +90,6 @@ export class CacheOptions {
     }
 };
 
-let subscriptCacheMap = new Map<string,CacheOptions>()
-let ttl = subscriptCacheTtlSeconds
 let runStatus = false
 export async function addSubscriptCache(server:Server,eventId:number,tier:number,isLoad=false){
     const key = makeSubscriptCacheKey(server, eventId, tier, ttl);
@@ -168,17 +185,10 @@ async function updateSubscriptCache(): Promise<void> {
 
 }
 export function hasSubscriptCache(server:Server,eventId:number,tier:number):boolean{
-    const key = makeSubscriptCacheKey(server, eventId, tier, ttl);
-    return subscriptCacheMap.has(key)
+    return !!getSubscription(server, eventId, tier);
 }
 export function readSubscriptCache(server:Server,eventId:number,tier:number):Cutoff{
-    const key = makeSubscriptCacheKey(server, eventId, tier, ttl);
-    if (subscriptCacheMap.has(key)){
-        return subscriptCacheMap.get(key).getData()
-    }
-    else{
-        return null
-    }
+    return getSubscription(server, eventId, tier)?.getData() ?? null;
 }
 export function readSubscriptCacheStatusTotal(){
     let status:CacheStatus[] =[]
@@ -196,14 +206,5 @@ export async function runSubscriptCache(){
             console.error(error);
         }
     }, ttl * 1000);
-}
-
-export function makeSubscriptCacheKey(
-    server: Server,
-    eventId: number,
-    tier: number,
-    cacheTtl: number,
-): string {
-    return `S${server}E${eventId}T${tier}D${cacheTtl}`;
 }
 
