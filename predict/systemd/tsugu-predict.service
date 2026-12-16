@@ -1,5 +1,5 @@
 [Unit]
-Description=BanG Dream! conditional curve predictor
+Description=Tsugu forecast (bangdream-predict)
 Wants=network-online.target
 After=network-online.target
 
@@ -7,7 +7,7 @@ After=network-online.target
 User=tsugu-forecast
 WorkingDirectory=/opt/tsugu-forecast/bangdream-predict
 Environment=OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
-ExecStart=/opt/tsugu-forecast/venv/bin/python -B -u -X utf8 -m uvicorn service.app:app --host 127.0.0.1 --port 8000
+ExecStart=/opt/tsugu-forecast/venv/bin/python -B -u -X utf8 -m uvicorn predict.tsugu_app:app --app-dir .. --host 127.0.0.1 --port 8000
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
