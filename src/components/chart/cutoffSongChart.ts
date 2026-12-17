@@ -14,10 +14,8 @@ export interface CutoffSongChartPoint {
 export interface CutoffSongChartEntry {
     song: Song;
     t1List: CutoffSongChartPoint[];
-    //t10List: CutoffSongChartPoint[];
     tierList: CutoffSongChartPoint[];
-    currentT1: number;
-    //currentT10: number;
+    previousScore?: number;
 }
 
 function toChartData(
@@ -48,17 +46,8 @@ export async function drawCutoffSongChart(
     startAt: number,
     endAt: number,
     server: Server,
+    previousTier?: number,
 ) {
-    /*
-    const T1_ABNORMAL_THRESHOLD = 0.995;
-    
-    let isT1Abnormal = entries.some((x,i)=>{
-        if ((x.t10List.at(-1).ep / x.t1List.at(-1).ep)<T1_ABNORMAL_THRESHOLD){
-            return true
-        }
-        return false
-    })
-        */
     if (entries.length === 0) {
         return new Canvas(1, 1);
     }
@@ -70,9 +59,8 @@ export async function drawCutoffSongChart(
     for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
         const tempColor = getPresetColor(i);
-        const songLabel = entry.song.musicTitle[server] || `歌曲${entry.song.songId}`;
+        const songLabel = entry.song.musicTitle?.[server] || `歌曲${entry.song.songId}`;
         const tierTop = 'T1'
-        const tierTopEp = entry.t1List[entry.t1List.length-1].ep
         if (tier === (1)) {
             const labelName = onlyOne ? tierTop : `${songLabel} ${tierTop}`;
             legendList.push(await drawList({
@@ -92,22 +80,32 @@ export async function drawCutoffSongChart(
             continue;
         }
 
-        const t1Label = onlyOne ? `${tierTop} 参考线 (${tierTopEp})` : `${songLabel} ${tierTop} 参考线 (${tierTopEp})`;
-        legendList.push(await drawList({
-            content: [tempColor.generateColorBlock(0.4, 20), t1Label],
-            textSize: 20,
-        }));
-        datasets.push({
-            label: t1Label,
-            data: toHorizontalLineData(entry.currentT1, startAt, endAt),
-            borderWidth: 4,
-            borderColor: [tempColor.getRGBA(0.6)],
-            backgroundColor: [tempColor.getRGBA(0.6)],
-            fill: false,
-            pointRadius: 0,
-            pointHoverRadius: 0,
-            borderDash: [20, 10],
-        });
+        const tierTopEp = entry.t1List.at(-1)?.ep;
+        const hasPreviousScore = previousTier !== undefined && previousTier !== 1 && entry.previousScore !== undefined;
+        const sameReference = hasPreviousScore && entry.previousScore === tierTopEp;
+        const references = [
+            { names: sameReference ? `T1 / T${previousTier}` : tierTop, score: tierTopEp, opacity: 0.5, dash: [20, 10] },
+        ];
+        if (hasPreviousScore && !sameReference) {
+            references.push({ names: `T${previousTier}`, score: entry.previousScore, opacity: 0.85, dash: [7, 6] });
+        }
+        for (const { names, score, opacity, dash } of references) {
+            if (score === undefined) continue;
+            const label = `${onlyOne ? '' : `${songLabel} `}${names} 参考线 (${score.toLocaleString('en-US')} Pt)`;
+            datasets.push({
+                label,
+                data: toHorizontalLineData(score, startAt, endAt),
+                borderWidth: 3,
+                borderColor: [tempColor.getRGBA(opacity)],
+                backgroundColor: [tempColor.getRGBA(opacity)],
+                fill: false,
+                pointRadius: 0,
+                pointHoverRadius: 0,
+                borderDash: dash,
+                order: 1,
+            });
+            legendList.push(drawList({ content: [tempColor.generateColorBlock(opacity, 20), label], textSize: 20 }));
+        }
 
         const tierLabel = onlyOne ? `T${tier}` : `${songLabel} T${tier}`;
         legendList.push(await drawList({

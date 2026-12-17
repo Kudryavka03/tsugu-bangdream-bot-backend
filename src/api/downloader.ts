@@ -321,13 +321,12 @@ export async function getJsonAndSave(
     const fileContent = fileBuffer.toString('utf-8');
     const jsonObject = JSON.parse(fileContent);
 
-    const newETag = response.headers.etag;
-    if (newETag && directory && fileName) {
-      await fs.promises.writeFile(path.join(directory, `${fileName}.etag`), newETag);
-    }
-
     if (directory && fileName) {
       await fs.promises.writeFile(path.join(directory, fileName), fileContent);
+      const newETag = response.headers.etag;
+      if (newETag) {
+        await fs.promises.writeFile(path.join(directory, `${fileName}.etag`), newETag);
+      }
     }
 
     //console.log(`Downloaded JSON data from "${url}"`);

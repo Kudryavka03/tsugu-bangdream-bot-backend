@@ -4,7 +4,7 @@ import { drawSongTop10 } from '@/view/songTop10';
 import { Server, getServerByServerId, isServer } from '@/types/Server';
 import { Event, getLatestSongRankingEventId, hasSongRanking } from '@/types/Event';
 import { Song } from '@/types/Song';
-import { getSongCutoffData, getSongCutoffPoints, type SongCutoffData } from '@/api/songCutoffData';
+import { getSongCutoffData, getSongCutoffPoints, songCutoffTiers, type SongCutoffData } from '@/api/songCutoffData';
 import { serverNameFullList } from '@/config';
 import { createCutoffReply, type SetRankingHint, type SuggestTier } from '@/routers/cutoffReply';
 import { body } from 'express-validator';
@@ -44,13 +44,12 @@ export async function commandCutoffSong(
     suggest?: SuggestTier, setHint?: SetRankingHint,
 ): Promise<Array<Buffer | string>> {
     const normalizedTier = tier === 'all' ? tier : Number(tier);
-    const validTiers = [1, 10, 20, 30, 40, 50, 100, 200, 300, 400, 500, 1000, 2000, 5000, 10000, 20000];
     if (!normalizedTier && !suggest) {
         return ['请输入排名'];
     }
-    const unsupported = normalizedTier !== 'all' && !validTiers.includes(normalizedTier);
+    const unsupported = normalizedTier !== 'all' && !songCutoffTiers.includes(normalizedTier);
     if (unsupported && !suggest) {
-        return [`错误: 档位请输入 all 或以下数字之一：${validTiers.join(', ')}`];
+        return [`错误: 档位请输入 all 或以下数字之一：${songCutoffTiers.join(', ')}`];
     }
     const normalizedSongId = songId == undefined ? undefined : Number(songId);
     const selectedEventId = Number(eventId) || getLatestSongRankingEventId(mainServer, normalizedSongId);
@@ -116,7 +115,7 @@ export async function commandCutoffSong(
         setHint?.({ kind: 'song-choices', eventId: selectedEventId, songs: songChoices() });
         return [`错误: 活动中不存在歌曲 ${normalizedSongId}`];
     }
-    if (unsupported) return suggest(Number(normalizedTier), validTiers, '歌榜');
+    if (unsupported) return suggest(Number(normalizedTier), songCutoffTiers, '歌榜');
     if (songIds.length === 0) return [`错误: 第 ${selectedEventId} 期活动没有歌曲数据`];
     if (!isMedley && normalizedSongId === undefined && songIds.length > 1) {
         const choices = songChoices();
@@ -128,9 +127,10 @@ export async function commandCutoffSong(
 
     const selectedSongId = isMedley ? undefined : normalizedSongId ?? songIds[0];
     const result = normalizedTier === 'all'
-        ? await drawCutoffSongAll(event, mainServer, compress ?? false, selectedSongId)
+        ? await drawCutoffSongAll(event, mainServer, compress ?? false, selectedSongId, trackerData)
         : normalizedTier === 10
-            ? await drawSongTop10(event, mainServer, compress ?? false, selectedSongId)
+            ? await drawSongTop10(event, mainServer, compress ?? false, selectedSongId,
+                trackerData && getSongCutoffPoints(trackerData, isMedley, selectedSongId))
             : await drawCutoffSongsDetail(selectedEventId, normalizedTier, mainServer, compress ?? false, selectedSongId, event, trackerData);
     if (result.length === 1 && typeof result[0] === 'string') suggestEvent();
     return result;

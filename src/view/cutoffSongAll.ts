@@ -1,11 +1,12 @@
 import type { Canvas, Image } from 'skia-canvas';
-import { canUseFlatSongCutoffs, formatSongCutoffRatio, getSongCutoffData, getSongCutoffPoints } from '@/api/songCutoffData';
+import { canUseFlatSongCutoffs, getSongCutoffData, getSongCutoffPoints, previousSongCutoffTier, songCutoffTiers, type SongCutoffData } from '@/api/songCutoffData';
 import { getSongT1History } from '@/api/songTopScoreData';
 import { drawCutoffChartSongAll } from '@/components/chart/cutoffChart';
 import { drawDatablock } from '@/components/dataBlock';
 import { drawEventDatablock } from '@/components/dataBlock/event';
 import { drawList, line } from '@/components/list';
 import { drawSongInList } from '@/components/list/song';
+import { drawSongCutoffComparison } from '@/components/list/songCutoffComparison';
 import { changeTimefomant } from '@/components/list/time';
 import { drawTitle } from '@/components/title';
 import { serverNameFullList, statusName } from '@/config';
@@ -16,13 +17,14 @@ import { Event, getResolvedEventTimeWindow } from '@/types/Event';
 import { Server } from '@/types/Server';
 import { Song } from '@/types/Song';
 
-const songOverviewTiers = [1, 10, 20, 30, 40, 50, 100, 200, 300, 400, 500, 1000, 2000];
+const songOverviewTiers = songCutoffTiers.filter(tier => tier <= 2000);
 
 export async function drawCutoffSongAll(
     event: Event,
     mainServer: Server,
     compress: boolean,
     songId?: number,
+    t1DataFromLookup?: SongCutoffData,
 ): Promise<Array<Buffer | string>> {
     const resolvedWindow = getResolvedEventTimeWindow(event, mainServer);
     const startAt = resolvedWindow?.startAt ?? event.startAt[mainServer];
@@ -35,14 +37,15 @@ export async function drawCutoffSongAll(
     const serverSongIds = event.getSongIds(mainServer);
     const songIds = serverSongIds.length > 0 ? serverSongIds : event.getSongIds(Server.jp);
     const allowFlatCutoffs = canUseFlatSongCutoffs(event.eventType, songIds.length);
-    const t10Points = getSongCutoffData(mainServer, event.eventId, 10)
-        .then(data => getSongCutoffPoints(data, isMedley, songId, allowFlatCutoffs));
+    const pointsFor = (data: SongCutoffData) => getSongCutoffPoints(data, isMedley, songId, allowFlatCutoffs);
+    const t10Points = getSongCutoffData(mainServer, event.eventId, 10).then(pointsFor);
     const results = await Promise.allSettled(songOverviewTiers.map(async tier => {
-        const rawPoints = tier === 10 ? t10Points : getSongCutoffData(mainServer, event.eventId, tier)
-            .then(data => getSongCutoffPoints(data, isMedley, songId, allowFlatCutoffs));
+        const lookup = tier === 1 ? t1DataFromLookup : undefined;
+        const rawPoints = tier === 10 ? await t10Points
+            : pointsFor(lookup ?? await getSongCutoffData(mainServer, event.eventId, tier));
+        if (rawPoints.length === 0) return undefined;
         const history = tier === 1 ? await getSongT1History(event, mainServer, songId, rawPoints, undefined, t10Points) : undefined;
-        const points = history?.points ?? await rawPoints;
-        if (points.length === 0) return undefined;
+        const points = history?.points ?? rawPoints;
 
         const cutoff = new Cutoff(event.eventId, mainServer, tier, {
             startAt, endAt, eventType: 'song', dataSourceName: 'HHWX',
@@ -76,17 +79,28 @@ export async function drawCutoffSongAll(
     const list: Array<Canvas | Image> = [songRow, line, drawList({ key: '状态', text: statusName[status] })];
     for (const tier of songOverviewTiers) {
         const cutoff = cutoffs.get(tier);
-        let text = '暂无档线数据';
-        if (cutoff) {
-            const { ep, time } = cutoff.latestCutoff;
-            const inProgress = cutoff.status === 'in_progress';
-            const rows = [`${inProgress ? '最新分数线' : '最终分数线'} ${ep}`];
-            if (tier === 1 && t1Correction) rows.push(`T1 取原榜 T${t1Correction.effectiveT1Rank}`);
-            if (inProgress) rows.push(`更新时间 ${changeTimefomant(time, mainServer)}`);
-            if (tier !== 1) rows.push(`占比T1 ${formatSongCutoffRatio(ep, t1)}`);
-            text = rows.join('\n');
+        list.push(line);
+        if (!cutoff) {
+            list.push(drawList({ key: `T${tier}`, text: '暂无档线数据' }));
+            continue;
         }
-        list.push(line, drawList({ key: `T${tier}`, text }));
+
+        const { ep, time } = cutoff.latestCutoff;
+        const inProgress = cutoff.status === 'in_progress';
+        const rows = [`${inProgress ? '最新分数线' : '最终分数线'} ${ep}`];
+        if (tier === 1 && t1Correction) rows.push(`T1 取原榜 T${t1Correction.effectiveT1Rank}`);
+        if (inProgress) rows.push(`更新时间 ${changeTimefomant(time, mainServer)}`);
+        list.push(drawList({ key: `T${tier}`, text: rows.join('\n') }));
+
+        const previousTier = previousSongCutoffTier(tier);
+        if (previousTier !== undefined) {
+            list.push(drawSongCutoffComparison({
+                current: ep,
+                t1,
+                previousTier,
+                previous: cutoffs.get(previousTier)?.latestCutoff.ep,
+            }));
+        }
     }
 
     const eventBlock = await drawEventDatablock(event, [mainServer]).catch(error => {

@@ -28,6 +28,11 @@ export interface RightYAxisOptions {
   formatTick?: (value: number) => string;
 }
 
+export interface TimelineYAxisRange {
+  min: number;
+  max: number;
+}
+
 interface drawTimeLineChartOptions {
   start: number | Date;
   end: number | Date;
@@ -36,6 +41,7 @@ interface drawTimeLineChartOptions {
     datasets: any[];
   };
   server?:Server;
+  leftYAxis?: TimelineYAxisRange;
   rightYAxis?: RightYAxisOptions;
 }
 
@@ -188,7 +194,7 @@ function normalizeNumericChartPoints(data: any[]): { points: { x: number; y: num
 
 // 6. 主函数：生成时间轴图表
 export async function drawTimeLineChart(
-  { start, end, setStartToZero = false, data, server, rightYAxis }: drawTimeLineChartOptions,
+  { start, end, setStartToZero = false, data, server, leftYAxis, rightYAxis }: drawTimeLineChartOptions,
   displayLabel = false,widthNum:number = 800,heightNum:number =900
 ) {
   const width = widthNum;
@@ -271,14 +277,15 @@ export async function drawTimeLineChart(
   const scales: any = {
     x: xOptions,
     y: {
-      min: 0,
-      max: Math.floor((yMax + 1000) * 1.1), // 美观输出
+      min: leftYAxis?.min ?? 0,
+      max: leftYAxis?.max ?? Math.floor((yMax + 1000) * 1.1),
       border: { color: GUIDE_THEME.border },
       grid: { color: GUIDE_THEME.divider, drawTicks: false },
       ticks: {
         color: GUIDE_THEME.muted,
         font: { family: GUIDE_THEME.fontFamily, size: 16 },
         padding: 10,
+        ...(leftYAxis ? { precision: 0 } : {}),
       },
     },
   };

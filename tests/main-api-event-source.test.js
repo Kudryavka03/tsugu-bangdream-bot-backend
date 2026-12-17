@@ -219,6 +219,7 @@ test('refresh uses the supplemental CN schedule for 查活动, ycx 1000 and gb 1
     assert.deepEqual(eventTrackerRequests, [{ eventId, server: cn, tier: 1000 }]);
     assert.deepEqual(songTrackerRequests.sort((a, b) => a.tier - b.tier), [
         { eventId, server: cn, tier: 1 },
+        { eventId, server: cn, tier: 500 },
         { eventId, server: cn, tier: 1000 },
     ]);
 
@@ -246,6 +247,7 @@ test('refresh uses the supplemental CN schedule for 查活动, ycx 1000 and gb 1
     assertImage(await post('/cutoffSong', { tier: 1000, suggestTier: true }));
     assert.deepEqual(songTrackerRequests.sort((a, b) => a.tier - b.tier), [
         { eventId: sourceOnlyId, server: cn, tier: 1 },
+        { eventId: sourceOnlyId, server: cn, tier: 500 },
         { eventId: sourceOnlyId, server: cn, tier: 1000 },
     ]);
     assert.deepEqual(songCharts.at(-1), {

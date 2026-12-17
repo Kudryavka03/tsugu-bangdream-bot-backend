@@ -1,6 +1,7 @@
 import { callAPIAndCacheResponse } from '@/api/getApi';
 import { HHWX_Url } from '@/config';
 import { Server } from '@/types/Server';
+import { SongCutoffCache } from '@/api/songCutoffCache';
 import pLimit from 'p-limit';
 
 export interface SongCutoffPoint {
@@ -13,21 +14,49 @@ export interface SongCutoffData {
     cutoffs?: SongCutoffPoint[] | Record<string, SongCutoffPoint[]>;
 }
 
+export const songCutoffTiers: readonly number[] = [1, 10, 20, 30, 40, 50, 100, 200, 300, 400, 500, 1000, 2000, 5000, 10000, 20000];
+
+export function previousSongCutoffTier(tier: number): number | undefined {
+    const index = songCutoffTiers.indexOf(tier);
+    return index > 0 ? songCutoffTiers[index - 1] : undefined;
+}
+
 const limitSongTrackerRequests = pLimit(8);
 const pendingSongTrackerRequests = new Map<string, Promise<object>>();
+const cutoffCache = new SongCutoffCache(url => getSongTrackerResponse(url, 1, 1, 10_000));
+let cacheEnabled = false;
+let scheduledEvents: ReadonlySet<string> = new Set();
 
-export function getSongTrackerResponse(url: string, retryCount: number, realtimeLevel: number): Promise<object> {
+export function getSongTrackerResponse(url: string, retryCount: number, realtimeLevel: number, timeoutMs?: number): Promise<object> {
     const pending = pendingSongTrackerRequests.get(url);
     if (pending) return pending;
     const request = limitSongTrackerRequests(
-        () => callAPIAndCacheResponse(url, 0, retryCount, false, realtimeLevel),
+        () => callAPIAndCacheResponse(url, 0, retryCount, false, realtimeLevel, timeoutMs),
     ).finally(() => pendingSongTrackerRequests.delete(url));
     pendingSongTrackerRequests.set(url, request);
     return request;
 }
 
+function songCutoffUrl(server: Server, eventId: number, tier: number): string {
+    return `${HHWX_Url}/api/bandori/tracker/data?server=${server}&event=${eventId}&type=song&tier=${tier}`;
+}
+
+export function setScheduledSongCutoffEvents(events: ReadonlySet<string>): void {
+    cacheEnabled = true;
+    scheduledEvents = events;
+}
+
+export async function peekSongCutoffData(server: Server, eventId: number, tier: number): Promise<SongCutoffData | undefined> {
+    return cacheEnabled ? cutoffCache.peek(songCutoffUrl(server, eventId, tier)) : undefined;
+}
+
+export function refreshSongCutoffData(server: Server, eventId: number, tier: number) {
+    return cutoffCache.refresh(songCutoffUrl(server, eventId, tier));
+}
+
 export async function getSongCutoffData(server: Server, eventId: number, tier: number): Promise<SongCutoffData> {
-    const url = `${HHWX_Url}/api/bandori/tracker/data?server=${server}&event=${eventId}&type=song&tier=${tier}`;
+    const url = songCutoffUrl(server, eventId, tier);
+    if (cacheEnabled) return cutoffCache.get(url, scheduledEvents.has(`${server}:${eventId}`));
     return await getSongTrackerResponse(url, 1, 2) as SongCutoffData;
 }
 
@@ -50,8 +79,7 @@ export function getSongCutoffPoints(
         .sort((a, b) => a.time - b.time);
 }
 
-export function formatSongCutoffRatio(current: number | undefined, baseline: number | undefined, t1SourceRank?: number): string {
+export function formatSongCutoffRatio(current: number | undefined, baseline: number | undefined): string {
     if (!Number.isFinite(current) || !Number.isFinite(baseline) || baseline <= 0) return 'N/A';
-    const ratio = `${((current / baseline) * 100).toFixed(3)}%`;
-    return t1SourceRank === undefined ? ratio : `${ratio}（T1 取原榜 T${t1SourceRank}）`;
+    return `${((current / baseline) * 100).toFixed(3)}%`;
 }

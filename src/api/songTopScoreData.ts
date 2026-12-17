@@ -99,7 +99,7 @@ async function getActiveSongReviewStart(
     server: Server,
     songId: number | undefined,
     reviewStart: number | undefined,
-    t10Points?: Promise<SongCutoffPoint[]>,
+    t10Points?: SongCutoffPoint[] | Promise<SongCutoffPoint[]>,
 ): Promise<number | undefined> {
     if (reviewStart === undefined) return;
     const endAt = getResolvedEventTimeWindow(event, server)?.endAt ?? event.endAt[server];
@@ -128,12 +128,12 @@ export async function getSongTopSnapshotData(
     songId: number | undefined,
     trackerData: Promise<SongRankingData | undefined>,
     now?: number,
+    t10Points?: SongCutoffPoint[],
 ): Promise<SongTopSnapshotData> {
     const resolvedWindow = getResolvedEventTimeWindow(event, server);
     const startAt = resolvedWindow?.startAt ?? event.startAt[server];
     const endAt = resolvedWindow?.endAt ?? event.endAt[server];
     const eligibleStart = getEligibleSongReviewStart(event, server, now ?? Date.now());
-    const reviewStartPromise = getActiveSongReviewStart(event, server, songId, eligibleStart);
     const data = await trackerData;
     if (!data) return { ranking: [], cutoffs: [] };
     const snapshots = collectSongSnapshots(data.points, startAt ?? 0, now ?? Date.now());
@@ -149,8 +149,9 @@ export async function getSongTopSnapshotData(
             latestTime = time;
         }
     }
-    const reviewStart = ranking.length ? await reviewStartPromise : undefined;
-    const correction = reviewStart !== undefined && latestTime >= reviewStart
+    const reviewStart = eligibleStart !== undefined && latestTime >= eligibleStart
+        ? await getActiveSongReviewStart(event, server, songId, eligibleStart, t10Points) : undefined;
+    const correction = reviewStart !== undefined
         ? evaluateSongSnapshot(latestTime, ranking, getPlayerLevels(data.users), startAt, endAt)
         : undefined;
     return { ranking, cutoffs: cutoffs.sort((a, b) => a.time - b.time), correction };
@@ -160,24 +161,18 @@ export async function getSongT1History(
     event: Event,
     server: Server,
     songId: number | undefined,
-    rawPoints: SongCutoffPoint[] | Promise<SongCutoffPoint[]>,
+    points: SongCutoffPoint[],
     now?: number,
     t10Points?: Promise<SongCutoffPoint[]>,
 ): Promise<SongT1History> {
     const eligibleStart = getEligibleSongReviewStart(event, server, now ?? Date.now());
-    if (eligibleStart === undefined) return { points: await rawPoints };
-    if (Array.isArray(rawPoints) && rawPoints.length === 0) return { points: rawPoints };
-
-    const reviewStartPromise = getActiveSongReviewStart(event, server, songId, eligibleStart, t10Points);
-    const trackerDataPromise = getTrackerTopData({ server, eventId: event.eventId, type: 'song', songId }).catch(error => {
+    if (eligibleStart === undefined || !points.some(point => normalizeTimestamp(point.time) >= eligibleStart)) return { points };
+    const reviewStart = await getActiveSongReviewStart(event, server, songId, eligibleStart, t10Points);
+    if (reviewStart === undefined) return { points };
+    const data = await getTrackerTopData({ server, eventId: event.eventId, type: 'song', songId }).catch(error => {
         logger('getSongT1History', `读取歌榜前十失败 (${error})`);
         return null;
     });
-    const points = await rawPoints;
-    if (points.length === 0) return { points };
-    const reviewStart = await reviewStartPromise;
-    if (reviewStart === undefined) return { points };
-    const data = await trackerDataPromise;
     if (!data) return { points };
 
     const resolvedWindow = getResolvedEventTimeWindow(event, server);

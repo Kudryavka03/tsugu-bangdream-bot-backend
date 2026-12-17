@@ -1,6 +1,6 @@
 import { Canvas } from 'skia-canvas';
 import { Cutoff } from "@/types/Cutoff";
-import { drawTierChart, drawTimeLineChart, RightYAxisOptions } from "@/components/chart_Timeline";
+import { drawTierChart, drawTimeLineChart, RightYAxisOptions, type TimelineYAxisRange } from "@/components/chart_Timeline";
 import { Event } from '@/types/Event';
 import { Server } from '@/types/Server';
 import { CutoffEventTop } from '@/types/CutoffEventTop';
@@ -237,6 +237,7 @@ export async function drawCutoffEventTopChart(
     w = 800,
     h = 900,
     excludedPlayerIds?: ReadonlySet<number>,
+    leftYAxis?: TimelineYAxisRange,
 ) {
     var datasets = []
     if (CutoffEventTop == undefined) {
@@ -248,24 +249,29 @@ export async function drawCutoffEventTopChart(
         return newText;
     }
     let colorNumber = 0
+    const originTime = setStartToZero ? 0 : CutoffEventTop.startAt;
     for (const key in allData) {
         if (excludedPlayerIds?.has(Number(key))) continue;
         const tempColor = getPresetColor(colorNumber)
+        const points = allData[key];
+        // A bounded score chart should start at the first real score.
+        const data = leftYAxis && points[0]?.x === originTime && points[0].y === 0 ? points.slice(1) : points;
+        const singlePoint = leftYAxis !== undefined && data.length === 1;
         datasets.push({
             label: removeBraces(CutoffEventTop.getUserNameById(Number(key))),
-            data: allData[key],
+            data,
             borderWidth: 4,
             borderColor: [tempColor.getRGBA(1)],
             backgroundColor: [tempColor.getRGBA(0.2)],
-            pointBackgroundColor: tempColor.getRGBA(0),
-            pointBorderColor: tempColor.getRGBA(0),
-            pointStyle: false,
+            pointBackgroundColor: tempColor.getRGBA(singlePoint ? 1 : 0),
+            pointBorderColor: tempColor.getRGBA(singlePoint ? 1 : 0),
+            pointStyle: singlePoint ? 'circle' : false,
             fill: false
         })
         colorNumber++
     }
     var data = { datasets: datasets }
-    return await drawTimeLineChart({ data, start: CutoffEventTop.startAt, end: CutoffEventTop.endAt, setStartToZero }, true,w,h)
+    return await drawTimeLineChart({ data, start: CutoffEventTop.startAt, end: CutoffEventTop.endAt, setStartToZero, leftYAxis }, true,w,h)
 }
 // 歌榜仅展示各档位实测分数相对 T1 的占比。
 export async function drawCutoffChartSongAll(cutoffList: Cutoff[]) {

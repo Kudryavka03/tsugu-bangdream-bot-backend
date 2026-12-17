@@ -5,13 +5,14 @@ import { Server } from '@/types/Server';
 import { Event, getResolvedEventTimeWindow } from '@/types/Event';
 import { Song } from '@/types/Song';
 import { TrackerTop10 } from '@/types/TrackerTop';
-import { formatSongCutoffRatio } from '@/api/songCutoffData';
+import type { SongCutoffPoint } from '@/api/songCutoffData';
 import { getSongTopSnapshotData, SongTopSnapshotData } from '@/api/songTopScoreData';
 import { drawDatablock } from '@/components/dataBlock';
 import { drawEventDatablock } from '@/components/dataBlock/event';
 import { drawPlayerRankingInList } from '@/components/list/playerRanking';
 import { drawCutoffEventTopChart } from '@/components/chart/cutoffChart';
 import { drawSongInList } from '@/components/list/song';
+import { drawSongCutoffComparison } from '@/components/list/songCutoffComparison';
 import { drawList, line } from '@/components/list';
 import { outputFinalBuffer } from '@/image/output';
 import { logger } from '@/logger';
@@ -52,8 +53,12 @@ async function drawSongTopBlock(
 ): Promise<Canvas> {
     const { cutoffs, correction, ranking } = snapshot;
     const list: Array<Image | Canvas> = [];
-    const drawCutoffEventTopChartPromise = drawCutoffEventTopChart(
+    const t1 = correction?.effectiveT1Score ?? ranking[0].point;
+    const t10 = ranking[9].point;
+    const padding = Math.max(1, Math.ceil((t1 - t10) * 0.1));
+    const chartPromise = drawCutoffEventTopChart(
         trackerTop, false, mainServer, undefined, undefined, undefined, correction?.excludedUids,
+        { min: Math.max(0, t10 - padding), max: t1 + padding },
     ).catch(err => {
         logger('drawCutoffEventTopChart error:', err);
         return null;
@@ -81,14 +86,11 @@ async function drawSongTopBlock(
     });
     list.push(...await drawT10CutoffSummary(songCutoff, false));
     list.push(line);
-    const t1 = correction?.effectiveT1Score ?? ranking[0].point;
-    list.push(await drawList({
-        key: '占比T1',
-        text: formatSongCutoffRatio(ranking[9].point, t1, correction?.effectiveT1Rank),
-    }));
+    list.push(drawSongCutoffComparison({ current: t10, t1, previousTier: 1 }));
     if (correction) {
         list.push(drawList({
             key: '⚠原始T1分数异常',
+            text: `T1 取原榜 T${correction.effectiveT1Rank}`,
             RoundedRectColor: '#dc3545',
             RoundedRectTextColor: '#ffffff',
         }));
@@ -111,7 +113,7 @@ async function drawSongTopBlock(
         if (image != undefined) list.push(image);
     }
     list.push(new Canvas(800, 50));
-    const chart = await drawCutoffEventTopChartPromise;
+    const chart = await chartPromise;
     if (chart != null) list.push(chart);
     return song?await drawDatablock({ list, topLeftText: `歌曲${ song.songId } T10` }):await drawDatablock({ list, topLeftText: `T10档线` });
 }
@@ -121,6 +123,7 @@ export async function drawSongTop10(
     mainServer: Server,
     compress: boolean,
     songId?: number,
+    tierPointsFromLookup?: SongCutoffPoint[],
 ): Promise<Array<Buffer | string>> {
     const eventId = event.eventId;
     const eventTime = getEventTime(event, mainServer);
@@ -133,7 +136,7 @@ export async function drawSongTop10(
         endAt: eventTime.endAt,
     });
     const trackerData = trackerTop.initFull().then(() => trackerTop.isExist ? trackerTop : undefined);
-    const snapshot = await getSongTopSnapshotData(event, mainServer, songId, trackerData);
+    const snapshot = await getSongTopSnapshotData(event, mainServer, songId, trackerData, undefined, tierPointsFromLookup);
     if (snapshot.ranking.length === 0) {
         return [`错误: ${ serverNameFullList[mainServer] } 歌榜不存在或数据不足`];
     }
