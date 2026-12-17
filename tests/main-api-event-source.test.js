@@ -3,6 +3,9 @@ require('tsconfig-paths/register');
 
 const assert = require('node:assert/strict');
 const { once } = require('node:events');
+const { mkdtemp, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 const { test } = require('node:test');
 const express = require('express');
 const { unpack } = require('msgpackr');
@@ -69,6 +72,19 @@ test('refresh uses the supplemental CN schedule for 查活动, ycx 1000 and gb 1
 
     const { BestdoriapiPath, Bestdoriurl, StarFx_Url } = require('@/config');
     const masterPaths = new Set(Object.values(BestdoriapiPath).map(path => Bestdoriurl + path));
+    const trackerCacheDir = await mkdtemp(join(tmpdir(), 'tsugu-event-source-'));
+    t.after(() => rm(trackerCacheDir, { recursive: true, force: true }));
+    const utils = require('@/api/utils');
+    const resolveCachePath = utils.resolveCachePath;
+    t.mock.method(utils, 'resolveCachePath', url => {
+        const target = new URL(url);
+        const trackedEvent = Number(target.searchParams.get('event'));
+        if (!target.pathname.endsWith('/topdata') || ![eventId, sourceOnlyId].includes(trackedEvent)) {
+            return resolveCachePath(url);
+        }
+        const fileName = `topdata-${trackedEvent}-${target.searchParams.get('song')}.json`;
+        return { dir: trackerCacheDir, fileName, fullPath: join(trackerCacheDir, fileName) };
+    });
 
     stub('@/WorkerPool', { piscina: null, updateWorkerSyncState() {} });
     stub('@/api/downloadFileCache', {

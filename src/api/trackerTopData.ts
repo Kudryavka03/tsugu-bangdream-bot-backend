@@ -90,16 +90,32 @@ function mergeSongTopData(previous: SongTopData | undefined, incoming: SongTopDa
     };
 }
 
-export function latestSongTopTime(data: TrackerTopDataResponse | undefined): number {
+function latestSongTopTime(data: TrackerTopDataResponse | undefined): number {
     return data?.points?.at(-1)?.time ?? -Infinity;
 }
 
-export function hasCompleteSongTopSample(data: TrackerTopDataResponse | undefined, slot: number): boolean {
+function latestCompleteSongTopSample(data: TrackerTopDataResponse | undefined, slot: number): TrackerTopDataPoint[] | undefined {
     const points = data?.points ?? [];
-    for (let i = points.length - 1; i >= 9 && points[i].time >= slot; i--) {
-        if (points[i].time === points[i - 9].time) return true;
+    for (let end = points.length; end >= 10 && points[end - 1].time >= slot;) {
+        const time = points[end - 1].time;
+        let start = end - 1;
+        while (start > 0 && points[start - 1].time === time) start--;
+        if (end - start >= 10) return points.slice(start, end);
+        end = start;
     }
-    return false;
+}
+
+export function hasCompleteSongTopSample(data: TrackerTopDataResponse | undefined, slot: number): boolean {
+    return latestCompleteSongTopSample(data, slot) !== undefined;
+}
+
+export function changedSongTopSample(before: TrackerTopDataResponse | undefined, after: TrackerTopDataResponse | undefined, slot: number): boolean {
+    const previous = latestCompleteSongTopSample(before, slot);
+    const current = latestCompleteSongTopSample(after, slot);
+    return Boolean(current && (previous?.length !== current.length || current.some(({ time, uid, value }, index) => {
+        const point = previous[index];
+        return time !== point.time || uid !== point.uid || value !== point.value;
+    })));
 }
 
 export function createSongTopCache(fetch: (url: string) => Promise<unknown>, now?: () => number, filePath?: (url: string) => string) {

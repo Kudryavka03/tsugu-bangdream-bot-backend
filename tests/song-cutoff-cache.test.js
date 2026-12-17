@@ -190,40 +190,67 @@ function createSchedule(songs, tiers = [20, 200, 500, 20000]) {
             peekSongTopData: async (_server, _event, song) => topCached.get(song),
             refreshSongTopData: async (_server, _event, song) => {
                 calls.push(song === undefined ? 'medley' : 'song' + song);
-                const data = topIncoming.get(song);
+                const data = await topIncoming.get(song);
                 if (data) topCached.set(song, data);
                 return { data: topCached.get(song), empty: !data };
             },
         },
     );
-    return { tick: now => schedule.tick([songs], now), calls: () => calls.splice(0).sort(), topIncoming, tierIncoming };
+    return { tick: now => schedule.tick([songs], now), calls: () => calls.splice(0), topCached, tierCached, topIncoming, tierIncoming };
 }
 
-test('the schedule uses topdata and T20 as probes and rechecks closing snapshots once', async () => {
+test('only topdata is polled until a complete new sample, then only lagging tiers retry', async () => {
     const slot = at('12:15:00');
     const { tick, calls, topIncoming, tierIncoming } = createSchedule({ ...event, flatTop: true });
+    tierIncoming.set(20, flat(point(slot, 4500)));
     await tick(slot + 30000);
     await tick(slot + 31000);
-    assert.deepEqual(calls(), ['T20', 'medley']);
-    tierIncoming.set(20, flat(point(slot, 4500)));
-    tierIncoming.set(500, flat(point(slot, 2000)));
+    assert.deepEqual(calls(), ['medley']);
+    topIncoming.set(undefined, topSample(slot - 30 * minute));
     await tick(slot + 90000);
-    assert.deepEqual(calls(), ['T20', 'T200', 'T20000', 'T500', 'medley']);
-    topIncoming.set(undefined, topSample(slot));
+    assert.deepEqual(calls(), ['medley']);
+    topIncoming.set(undefined, topSample(slot, 1, 9));
     await tick(slot + 150000);
     assert.deepEqual(calls(), ['medley']);
+    topIncoming.set(undefined, topSample(slot));
+    tierIncoming.set(500, flat(point(slot - 30 * minute, 2000)));
     await tick(slot + 210000);
+    assert.deepEqual(calls(), ['medley', 'T20', 'T200', 'T500', 'T20000']);
+    tierIncoming.set(500, flat(point(slot, 2000)));
+    await tick(slot + 270000);
+    assert.deepEqual(calls(), ['T500']);
+    await tick(slot + 330000);
     assert.deepEqual(calls(), []);
+});
 
+test('a fresh T20 upstream cannot start or open the tier batch while topdata is in flight', async () => {
+    const slot = at('12:15:00');
+    const { tick, calls, topIncoming, tierIncoming } = createSchedule({ ...event, flatTop: true }, [20, 200]);
+    let publish;
+    topIncoming.set(undefined, new Promise(resolve => { publish = resolve; }));
+    tierIncoming.set(20, flat(point(slot, 5000)));
+    const round = tick(slot + 30000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls(), ['medley']);
+    publish(topSample(slot));
+    await round;
+    assert.deepEqual(calls(), ['T20', 'T200']);
+});
+
+test('closing rechecks topdata first and only rechecks tiers when rankings actually change', async () => {
     const final = at('15:15:00');
-    topIncoming.set(undefined, topSample(final));
-    for (const tier of [20, 200, 500]) tierIncoming.set(tier, flat(point(final, 4000)));
-    await tick(final + 30000);
-    assert.deepEqual(calls(), ['T20', 'T200', 'T20000', 'T500', 'medley']);
-    await tick(final + 5 * minute + 30000);
-    assert.deepEqual(calls(), ['T20', 'T200', 'T500', 'medley']);
-    await tick(final + 6 * minute + 30000);
-    assert.deepEqual(calls(), []);
+    for (const changed of [false, true]) {
+        const { tick, calls, topIncoming, tierIncoming } = createSchedule({ ...event, flatTop: true });
+        topIncoming.set(undefined, topSample(final));
+        for (const tier of [20, 200, 500]) tierIncoming.set(tier, flat(point(final, 4000)));
+        await tick(final + 30000);
+        assert.deepEqual(calls(), ['medley', 'T20', 'T200', 'T500', 'T20000']);
+        topIncoming.set(undefined, changed ? topSample(final, 2) : { ...topSample(final), users: [{ uid: 1, rank: 250 }] });
+        await tick(final + 5 * minute + 30000);
+        assert.deepEqual(calls(), changed ? ['medley', 'T20', 'T200', 'T500'] : ['medley']);
+        await tick(final + 6 * minute + 30000);
+        assert.deepEqual(calls(), []);
+    }
 });
 
 test('a late or incomplete song snapshot does not block other songs and completed tiers', async () => {
@@ -235,7 +262,7 @@ test('a late or incomplete song snapshot does not block other songs and complete
     topIncoming.set(98, topSample(slot));
     topIncoming.set(99, topSample(slot, 1, 9));
     await tick(slot + 30000);
-    assert.deepEqual(calls(), ['T20', 'T200', 'song98', 'song99']);
+    assert.deepEqual(calls(), ['song98', 'song99', 'T20', 'T200']);
     topIncoming.set(99, topSample(slot));
     await tick(slot + 90000);
     assert.deepEqual(calls(), ['song99']);
@@ -243,13 +270,42 @@ test('a late or incomplete song snapshot does not block other songs and complete
     assert.deepEqual(calls(), []);
 });
 
-test('when song metadata is absent, the schedule learns keyed IDs from T20', async () => {
+test('when song metadata is absent, the scheduler reads the cached keyed tier without downloading it first', async () => {
     const slot = at('12:15:00');
-    const { tick, calls, topIncoming, tierIncoming } = createSchedule(event, [20, 200]);
+    const { tick, calls, topIncoming, tierIncoming, tierCached } = createSchedule(event, [20, 200]);
     tierIncoming.set(20, keyed({ 98: [point(slot, 5000)] }));
+    await tick(slot + 30000);
+    assert.deepEqual(calls(), []);
+    tierCached.set(20, keyed({ 98: [point(slot - 30 * minute, 4800)] }));
+    topIncoming.set(98, topSample(slot));
+    await tick(slot + 90000);
+    assert.deepEqual(calls(), ['song98', 'T20', 'T200']);
+    await tick(slot + 150000);
+    assert.deepEqual(calls(), []);
+});
+
+test('a pending grouped tier waits for a missing song to publish its topdata', async () => {
+    const slot = at('12:15:00');
+    const { tick, calls, topIncoming, tierIncoming } = createSchedule({ ...event, songIds: [98, 99] }, [20]);
+    const firstOnly = keyed({ 98: [point(slot, 5000)] });
+    tierIncoming.set(20, firstOnly);
     topIncoming.set(98, topSample(slot));
     await tick(slot + 30000);
-    assert.deepEqual(calls(), ['T20', 'T200', 'song98']);
+    assert.deepEqual(calls(), ['song98', 'song99', 'T20']);
     await tick(slot + 90000);
-    assert.deepEqual(calls(), []);
+    assert.deepEqual(calls(), ['song99', 'T20']);
+    await tick(slot + 150000);
+    assert.deepEqual(calls(), ['song99']);
+    topIncoming.set(99, topSample(slot));
+    tierIncoming.set(20, keyed({ ...firstOnly.cutoffs, 99: [point(slot, 4000)] }));
+    await tick(slot + 210000);
+    assert.deepEqual(calls(), ['song99', 'T20']);
+});
+
+test('a foreground topdata snapshot can unlock scheduled tiers without a duplicate topdata download', async () => {
+    const slot = at('12:15:00');
+    const { tick, calls, topCached } = createSchedule({ ...event, songIds: [98] }, [20]);
+    topCached.set(98, topSample(slot));
+    await tick(slot + 30000);
+    assert.deepEqual(calls(), ['T20']);
 });
