@@ -63,9 +63,14 @@ pub(crate) fn serialize_build(build: &BuildResult, baselines: &[i32]) -> Value {
 
 impl Calculation {
     pub fn needs_deadline(&self, mode: &Mode) -> bool {
-        matches!(mode, Mode::Maximize)
-            && self.main_deck.is_none()
-            && (self.time_limit_ms.is_some() || self.input.event["eventType"] == "medley")
+        self.main_deck.is_none()
+            && match mode {
+                Mode::Maximize => {
+                    self.time_limit_ms.is_some() || self.input.event["eventType"] == "medley"
+                }
+                Mode::PtMaximize => self.time_limit_ms.is_some(),
+                _ => false,
+            }
     }
 
     pub fn run(self, mode: Mode) -> Result<Value, Box<dyn std::error::Error>> {

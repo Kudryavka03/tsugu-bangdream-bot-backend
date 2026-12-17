@@ -1,6 +1,7 @@
 import { h, type Session } from 'koishi'
 import type { Config } from './index'
 import { isDirectSession, qqLine } from './reminder'
+import { timingTimeoutNotice } from './commands/teamTiming'
 
 export type TeamReplyMode = 'at' | 'quote' | 'both' | 'off' | 'global'
 export type QQSession = Session & {
@@ -22,7 +23,10 @@ export function markTeamCommand(session: Session, name: string, timeoutStage?: '
 export function teamAddress(session: QQSession, config: Config, command = teamSendContext(session)) {
     if (command === '击打详情' || command === '击打计算') return {}
     const mode = config.teamReplyMode ?? 'at'
-    const at = mode === 'global' ? config.at : mode === 'at' || mode === 'both'
+    // Immediate guide messages never ping, even if a keyboard falls back to text.
+    // Quoting and the eventual calculation result still follow the user's settings.
+    const guide = command === '组队向导' || command === 'PT向导'
+    const at = !guide && (mode === 'global' ? config.at : mode === 'at' || mode === 'both')
     const quote = mode === 'global' ? config.reply : mode === 'quote' || mode === 'both'
     const direct = isDirectSession(session) || session.channelId?.startsWith('private:')
     const uid = session.qq?.d?.author?.member_openid || session.userId || session.event?.user?.id
@@ -83,7 +87,7 @@ export async function addressTeamReply(source: QQSession, outgoing: Session, con
         const timeout = teamCommands.get(sourceKey(source))?.timeoutStage
         const body = plain ? elements.map(e => e.attrs.content).join('')
             : timeout === 'selection' ? '组曲计算超时，已返回当前最佳队伍。'
-            : timeout === 'timing' ? '击打优化超时，已返回正常击打的组队结果。' : '计算完成。'
+            : timeout === 'timing' ? timingTimeoutNotice : '计算完成。'
         source.seq = (source.seq || 0) + 1
         try {
             const response = await internal.sendMessage(target, {

@@ -1,11 +1,11 @@
 import { Canvas, CanvasRenderingContext2D as Context } from 'skia-canvas'
 import { assetsRootPath } from '@/config'
-import { drawNote, drawRibbons, loadSprites } from './chartDrawing'
+import { chartBackground, drawFeverRail, drawNote, drawRibbons, loadSprites } from './chartDrawing'
 import { setFontStyle } from '@/image/text'
 import type { HitPage, RegularRow, TimingRow } from '@/teamBuilder/timingTypes'
 import { chartClock, type ChartEvent } from '@/teamBuilder/regularChart'
 import { mirrorMicroPoint } from '@/teamBuilder/microChartData'
-import { isDrawableChart, preparePreview, type PreviewEvent } from './previewChart'
+import { feverTimes, getFeverBeats, isDrawableChart, preparePreview, type FeverRange, type PreviewEvent } from './previewChart'
 
 const skillColors = ['#ff646c', '#3fd9ff', '#ffd14c', '#b28cff', '#3be6ad', '#ff9855']
 type Point = { lane: number, time: number }
@@ -32,11 +32,12 @@ function displayRows(data: HitPage, preview: ReturnType<typeof preparePreview>):
 
 // Hidden slide bends aren't scored. Keep their fractional lanes for the ribbon
 // only, so visual bends never affect the replay's key indices or coverage.
-function geometry(data: HitPage, chart: ChartEvent[], duration: number, mirror: boolean) {
+function geometry(data: HitPage, chart: ChartEvent[], duration: number, mirror: boolean, feverBeats?: FeverRange) {
     const source = chart as PreviewEvent[]
-    const preview = isDrawableChart(source) ? preparePreview(source) : undefined
+    const preview = isDrawableChart(source) ? preparePreview(source, feverBeats) : undefined
     const legacy = preview ? undefined : chartClock(chart)
     const tempos = preview?.tempos ?? legacy.tempos
+    const fever = legacy && tempos.length ? feverTimes(feverBeats ?? getFeverBeats(chart), legacy.at) : preview?.fever
     const beats: number[] = []
     const paths: Point[][] = []
     if (tempos[0]?.beat === 0) {
@@ -63,8 +64,8 @@ function geometry(data: HitPage, chart: ChartEvent[], duration: number, mirror: 
         for (const edge of data.connections) paths.push([data.allRows[edge.before - 1], data.allRows[edge.after - 1]])
     }
     const rows: DrawRow[] = preview ? displayRows(data, preview) : data.allRows
-    if (mirror) return { beats, paths: paths.map(path => path.map(mirrorMicroPoint)), rows: rows.map(mirrorMicroPoint) }
-    return { beats, paths, rows }
+    if (mirror) return { beats, paths: paths.map(path => path.map(mirrorMicroPoint)), rows: rows.map(mirrorMicroPoint), fever }
+    return { beats, paths, rows, fever }
 }
 
 // Every marked note gets a label. Prefer the gap on its own row. For chords,
@@ -129,7 +130,8 @@ function annotations(ctx: Context, height: number, left: number, right: number, 
 /** Full chart in reading order: bottom to top, then left to right.
  * Positions and simultaneous hits belong to the source chart. The rings give
  * the offsets from its Perfect reference frames, in the chosen display FPS. */
-export async function drawMicroChart(data: HitPage, skillLabels: string[], width: number, rawChart: ChartEvent[] = [], mirror = false): Promise<Canvas> {
+export async function drawMicroChart(data: HitPage, skillLabels: string[], width: number, rawChart: ChartEvent[] = [],
+    mirror = false, feverBeats?: FeverRange): Promise<Canvas> {
     const images = await loadSprites(assetsRootPath)
     const duration = Math.ceil(data.allRows[data.allRows.length - 1].time + 0.25)
     const columns = Math.max(3, Math.min(16, Math.round(Math.sqrt(duration * 1.08))))
@@ -145,11 +147,11 @@ export async function drawMicroChart(data: HitPage, skillLabels: string[], width
     const canvas = new Canvas(width, height)
     canvas.gpu = false
     const ctx = canvas.getContext('2d')
-    ctx.fillStyle = '#000'
+    ctx.fillStyle = chartBackground.field
     ctx.fillRect(0, 0, width, height)
     ctx.textBaseline = 'middle'
     ctx.lineJoin = 'round'
-    const { beats, paths, rows: chartRows } = geometry(data, rawChart, duration, mirror)
+    const { beats, paths, rows: chartRows, fever } = geometry(data, rawChart, duration, mirror, feverBeats)
     const bands = data.skills.map(s => ({
         ...s, color: skillColors[s.index - 1], label: '#' + s.index + ' ' + (skillLabels[s.index - 1] ?? '') +
             ' 覆盖' + data.allRows.filter(r => r.skill === s.index).length,
@@ -170,11 +172,16 @@ export async function drawMicroChart(data: HitPage, skillLabels: string[], width
         ctx.beginPath()
         ctx.rect(left - 2, margin, right - left + 4, trackHeight)
         ctx.clip()
+        ctx.fillStyle = chartBackground.lane
+        ctx.fillRect(left, margin, right - left, trackHeight)
+        ctx.fillStyle = chartBackground.centerLane
+        ctx.fillRect(left + 3 * lane, margin, lane, trackHeight)
         for (const band of bands) {
             if (band.start >= end || band.end < start) continue
             const top = band.end >= end ? 0 : y(band.end)
             const bottom = band.start < start ? height : y(band.start)
-            ctx.fillStyle = band.color + '50'
+            // Keep the notes prominent over the skill tint on the navy lanes.
+            ctx.fillStyle = band.color + '32'
             ctx.fillRect(left, top, right - left, bottom - top)
             if (here(band.start)) line(band.start, band.color, 3)
             if (here(band.end)) line(band.end, band.color, 2)
@@ -185,6 +192,7 @@ export async function drawMicroChart(data: HitPage, skillLabels: string[], width
             const thickness = outer ? 4 : 1.5
             ctx.fillRect(left + i * lane - thickness / 2, 0, thickness, height)
         }
+        drawFeverRail(ctx, fever, { start, end, left, y })
         for (const beat of beats) if (here(beat)) line(beat, '#2c797da8', 1.5)
         const chords = new Map<number, number[]>()
         for (const row of rows) {

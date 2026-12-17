@@ -28,6 +28,7 @@ predictor.log
 ConfigRepo/
 .vs/
 *.dll
+/src/teamBuilder/out/
 
 # Local tests and generated test scripts
 tests/
@@ -36,11 +37,14 @@ __tests__/
 *.test.*
 *.spec.*
 
-# Keep the integration contract test alongside the other local test suites.
+# Keep integration and regression tests alongside the other local test suites.
 !/tests/
 /tests/*
 !/tests/cutoff-forecast.test.js
 !/tests/cutoff-points.test.js
+!/tests/cutoff-predicted-event.test.js
+!/tests/main-api-event-source.test.js
+!/tests/song-chart-query.test.js
 
 FrontEnd/koishi-plugin-tsugu-bangdream-bot/koishi-plugin-tsugu-bangdream-bot*
 tmp-time-preview/*

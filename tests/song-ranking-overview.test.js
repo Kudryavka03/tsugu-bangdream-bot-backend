@@ -47,7 +47,7 @@ test('a live song overview shows observed scores, updates and T1 ratios without 
         assert.match(row.text, /最新分数线 \d+\n更新时间 /);
         assert.doesNotMatch(row.text, /预测/);
     }
-    assert.match(tiers.find(row => row.key === 'T1000').text, /占比T1 99\.00%/);
+    assert.match(tiers.find(row => row.key === 'T1000').text, /占比T1 99\.001%/);
     const { datasets } = chart.mock.calls[0].arguments[0].data;
     assert.deepEqual(datasets.map(series => series.label), ['占比T1']);
     assert.deepEqual(datasets[0].data[0], { x: 1, y: 100 });

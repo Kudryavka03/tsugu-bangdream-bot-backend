@@ -1,5 +1,7 @@
 import axios from 'axios'
 import type { MainDeck, SkillQueueNotice, SongSelection, TeamOrder } from './types'
+import type { PtResult } from './ptMaximize'
+import type { ScoreRangeResult } from './scoreRange'
 
 export type SolverPreference = 'auto' | 'strictExact' | 'fastApproximate'
 export const calculationModes = ['maximize', 'pt-maximize', 'pt-evaluate', 'score-range'] as const
@@ -67,13 +69,16 @@ export function teamDeadline(seconds = 180) {
 }
 
 export function requestCalculation(payload: object, mode?: 'maximize', deadline?: number): Promise<OptimizerResult>
+export function requestCalculation(payload: object, mode: 'pt-maximize' | 'pt-evaluate', deadline?: number): Promise<PtResult>
+export function requestCalculation(payload: object, mode: 'score-range'): Promise<ScoreRangeResult[]>
 export function requestCalculation(payload: object, mode: CalculationMode): Promise<unknown>
 export async function requestCalculation(payload: object, mode: CalculationMode = 'maximize', deadline?: number): Promise<unknown> {
     const base = (process.env.TEAM_SERVER_URL?.trim() || 'http://127.0.0.1:3100').replace(/\/+$/, '')
     const token = process.env.TEAM_SERVER_TOKEN?.trim()
     let timeout = requestTimeout()
     const input = payload as { event?: { eventType?: string }, mainDeck?: MainDeck }
-    if (mode === 'maximize' && !input.mainDeck && (deadline !== undefined || input.event?.eventType === 'medley')) {
+    if ((mode === 'maximize' && !input.mainDeck && (deadline !== undefined || input.event?.eventType === 'medley')) ||
+        (mode === 'pt-maximize' && deadline !== undefined)) {
         timeout = Math.floor((deadline ?? teamDeadline()) - performance.now())
         // The native deadline must fire before the transport gives up, so we
         // can receive the best completed lineup and release the worker slot.

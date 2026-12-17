@@ -454,6 +454,8 @@ Legacy 请求同时省略 `index` 和 `date` 时返回整期试炼。主端口�
 
 `text: "latest"` 查询主服务器最新发布的歌曲。也可以直接在 `latest` 后加服务器别名，例如 `"latest jp"`。
 
+等级前缀不区分大小写，`lv28`、`Lv.28`、`Lv 28`、`Lv. 28` 等价。物量可写成 `note560` 或 `note 560`。同时指定等级、难度和物量时，须由同一张谱面满足这些条件；单独输入 `28` 仍查歌曲 ID。
+
 物量条件支持整数加法，可直接将成绩中的 PERFECT、GREAT、GOOD、BAD、MISS 数量相加，数量为 0 的项可以省略。例如 PERFECT 1018、GREAT 81、GOOD 20、BAD 0、MISS 101 时，`查曲 note1018+81+20+101` 与 `查曲 note1220` 等价。`note` 条件还可与乐队、等级等其他筛选条件组合使用。
 
 前端提供仅按物量查询的 `物量查曲` 指令，无需添加 `note` 前缀。例如 `物量查曲 1220` 和 `物量查曲 1018 + 81 + 20 + 101` 都以 `text: "note1220"` 调用此接口，同时传递用户的 `mainServer`、`displayedServerList` 和压缩设置。该指令只接受非负整数与 `+`，各项及总数须为安全整数（不超过 `9007199254740991`）。
@@ -770,7 +772,7 @@ main().catch(error => {
 |:--|:--|
 | `/searchComposition` | 查询已上传的组曲、挑战或对邦方案。`eventId` 默认按该服当前活动排期，`id` 为从 `1` 开始的方案序号，默认 `1`。 |
 | `/calcResult` | 按可选 `eventId` 计算最高分方案，省略时优先用玩家已选择的活动，其次按当前活动排期。`save` 默认 `false`，可附 `description` 保存说明。可选 `hitTiming`（默认关闭）、`solverPreference`（组曲可选 `auto`、`strictExact`、`fastApproximate`）。 |
-| `/teamBuildDetail` | 查看配置。可传 `eventId` 切换组曲、挑战或对邦活动。`page` 从 1 开始，每页预览 60 张卡，计算使用全部卡牌。 |
+| `/teamBuildDetail` | 查看配置。可传 `eventId` 切换组曲、挑战、对邦、任务、试炼或 5v5 活动。`page` 从 1 开始，每页预览 60 张卡，计算使用全部卡牌。 |
 | `/teamBuildDetail/importPlayerData` | 从公开玩家资料导入主乐队卡牌的等级、特训、插画、技能与突破，推算剧情、潜能和角色任务，并读取可访问的区域道具。 |
 | `/teamBuildDetail/updateSong` | `songId` 与 `songName` 二选一，曲名或昵称须唯一匹配。必填 `difficulty`（0–4）。对邦、挑战可省略曲位。组曲必须指定 `slot`（0–2）或旧参数 `id`，省略时保留原选曲。`id` 使用位掩码 1、2、4，可组合，0 兼容首曲，-1 等同于 7（全部曲目）。 |
 | `/teamBuildDetail/resetSong` | 将已选活动的曲目恢复为默认设置。 |
@@ -779,23 +781,29 @@ main().catch(error => {
 | `/teamBuildDetail/addCard` | 必填 `text`（卡牌 ID 或关键词）、整数 `skill_level`（1–5）和 `break_rank`（0–4）。可选 `level`（0 为满级）、`training`、`illustTrainingStatus` 和 `episodes`（两个布尔值）。 |
 | `/teamBuildDetail/delCard` | 必填 `text`（卡牌 ID 或关键词）。`all` 或旧参数 `>0` 清空卡池，保留选曲、道具和角色加成。 |
 
-如需结构化 JSON，可使用 `POST /calcResult/maximize`、`/calcResult/pt-maximize`、`/calcResult/pt-evaluate` 或 `/calcResult/score-range`。它们只要求 `playerId`、`mainServer` 及对应模式参数，不绘图、不上传方案。可传 `songs` 指定临时曲目。参数和示例见[计算服务说明](../../../team-server/README.md)。
+如需结构化 JSON，可使用 `POST /calcResult/maximize`、`/calcResult/pt-maximize`、`/calcResult/pt-evaluate` 或 `/calcResult/score-range`。它们只要求 `playerId`、`mainServer` 及对应模式参数，默认不绘图、不上传方案。可传 `songs` 指定临时曲目。后面三个接口加 `image: true` 时改为返回 `data.items` 图文列表，可指定 `useEasyBG` 和 `compress`。控分图最多展示前三个方案，无解时返回文字提示。未传 `image` 时仍返回内核原始结果。参数和示例见[计算服务说明](../../../team-server/README.md)。
 
 #### 计算菜单、组队结果和击打详情
+
+`开始计算` 先展示计算目标。组曲点「分数最大化」后，`开始计算 score` 再展示搜索方式；「返回上一步」回到目标菜单。这两层菜单只读 `/calcResult/context`。对邦和挑战点「分数最大化」直接使用 `auto`。选定搜索方式或补齐 PT 参数后才提交 `/calcResult/team`，`score` 只是前端菜单指令，不是接口的 `mode` 值。向导只允许原发起人在原会话中使用，不艾特用户。目标与搜索菜单中的 `-k` 是插件自动附加的校验标记，不传给后端。任务 LIVE 支援卡预填 `支援 290000`，用户确认发送后才使用实际填写的数值。
 
 以下三个接口使用 POST，可选 `eventId`，成功返回 `{ "status": "ok", "data": ... }`。按计算 ID 查看详情无需指定账号或区服。其他请求必填 `playerId`、`mainServer`，启用 `RemoteDBSwitch` 时，Koishi 会一并发送 `binding: { platform, userId }`。使用本地用户数据库时由插件验证绑定。
 
 | 路径 | 请求与响应 |
 |:--|:--|
-| `/calcResult/context` | 按指定活动、已选活动、当前活动的顺序查找，返回 `eventId` 和 `eventType`（`challenge`、`versus` 或 `medley`）。只读，不更新选曲。 |
-| `/calcResult/team` | 使用已配置的卡池、道具和歌曲。支持 `hitTiming`、`solverPreference`、`fps`（60 或 120）、`useEasyBG`、`compress`。临时选曲可传 `songs` 数组，每项包含 `songId` 和 `difficulty`。单曲传一首，组曲传三首。结果图放在 `items` 中，`text: true` 时改为返回 `result`。插件仅允许权限等级 5 的非文字、非临时选曲请求附加 `save: true` 与 `description`。 |
+| `/calcResult/context` | 按指定活动、已选活动、当前活动的顺序查找，返回 `eventId` 和 `eventType`（`challenge`、`versus`、`medley`、`mission_live`、`live_try` 或 `festival`）。只读，不更新选曲。后三类仅支持 PT 组队。 |
+| `/calcResult/team` | 使用已配置的卡池、道具和歌曲。支持 `hitTiming`、`solverPreference`、`fps`（60 或 120）、`useEasyBG`、`compress`。临时选曲可传 `songs` 数组，每项包含 `songId` 和 `difficulty`。单曲传一首，组曲传三首。结果图放在 `items` 中，`text: true` 时改为返回 `result`。插件不再上传公开方案。旧客户端的 `save` 与 `description` 字段仍由后端兼容。 |
 | `/calcResult/detail` | 按 `calculationId` 查看本次谱面，可选 `slot`（1–3）、`mirror`、`text`、`useEasyBG`、`compress`。省略 ID 时取同服同账号最近一次结果，可用 `eventId` 限定活动。组曲未传曲位时返回 `choices`，每项包含 `songId`、`name`、`difficulty`、`slot`。再次请求时请带回实际 `calculationId`、所选曲位和显示参数。选定曲位后返回 `slot` 和 `items`。 |
 
-`/team` 和 `/detail` 都返回 `calculationId`（T 加 12 位十六进制字符）、`eventId`、`songCount`、`fps` 和布尔值 `hitTiming`。记录有效期为 24 小时，持有 ID 即可公开查看详情。插件请求时保留组队接口鉴权，不传 `playerId`、`mainServer` 或 `binding`。显式指定的 ID 不存在或已过期时返回错误。详情始终沿用原计算模式。`hitTiming: false` 时展示正常击打的得分、最佳站位和谱面，不计算按键偏移。只有 `hitTiming: true` 的详情才会使用击打优化回放。
+`/team` 的 `mode` 默认 `maximize`。传 `mode: "pt-maximize"` 按平均活动 PT 选队，`request` 可覆盖演出设置，例 `{"liveVariant":"cooperative","minimumPersonalStat":0,"cooperative":{"teammates":{"expectedStat":290000,"leaderScoreUp":1.3,"leaderSkillDuration":7}}}`。两个 PT 最大化入口的协力模式都必须传入 `request.cooperative.teammates`，四人相同时传单个对象，各不相同时传四个对象的数组。活动类型和曲目由服务器确定。返回 `mode`、`eventId`、`songCount` 和 `items`；`text: true` 时改为 `result`（内核输出及 `rewards` 消耗收益表）。不接受 `solverPreference`、`hitTiming: true` 或 `save: true`，不生成计算 ID，超过 `budgetSeconds` 返回 HTTP 504。
 
-组曲的三队卡牌不能重复，共用道具，后续曲目继承前面曲目的连击数，总分为三曲得分之和。相同的谱面也按 `slot` 区分。`solverPreference` 的 `auto`、`fastApproximate`、`strictExact` 只用于组队。开启 `hitTiming` 后，后端对该次组队结果优化击打时机。`solver: "timingSelectedTeams"` 表示沿用选定的阵容，不同组队模式使用相同的击打优化算法。组队是否采用近似搜索见 `metrics.medley.solverQuality`。
+最高分模式的 `/team` 和 `/detail` 都返回 `calculationId`（T 加 12 位十六进制字符）、`eventId`、`songCount`、`fps` 和布尔值 `hitTiming`。记录有效期为 24 小时，持有 ID 即可公开查看详情。插件请求时保留组队接口鉴权，不传 `playerId`、`mainServer` 或 `binding`。显式指定的 ID 不存在或已过期时返回错误。详情始终沿用原计算模式。`hitTiming: false` 时展示正常击打的得分、最佳站位和谱面，不计算按键偏移。只有 `hitTiming: true` 的详情才会回放击打优化，即在分数最大化基础上微调后的按键时机。
 
-`POST /calcResult/team` 接受可选的 `budgetSeconds`，为 20 至 300 的整数，省略时为 180。Koishi 根据面板设置及当次 `-d` 或 `--duration` 参数传值。单曲和组曲均从首次求解开始计时，选队与可选的击打优化共用一次预算。若有完整方案，超时仍返回 HTTP 200，`/team` 和 `/detail` 的 `data` 含 `timedOut: true`、`timeoutStage` 和 `hitTiming: false`。文字模式的 `result` 同样含超时标记。`selection` 表示组曲选队超时，保留当前最佳完整三队，尚未确认全局最优。`timing` 表示击打优化超时，保留普通选队结果。没有完整方案时返回 HTTP 504，不生成计算 ID。
+组曲的三队卡牌不能重复，共用道具，后续曲目继承前面曲目的连击数，总分为三曲得分之和。相同的谱面也按 `slot` 区分。`solverPreference` 的 `auto`、`fastApproximate`、`strictExact` 只用于组队。开启 `hitTiming` 后，后端先按分数最大化选队，再在该阵容和道具的基础上微调按键时机。`solver: "timingSelectedTeams"` 表示沿用选定的阵容，不同组队模式使用相同的击打优化算法。组队是否采用近似搜索见 `metrics.medley.solverQuality`。
+
+`POST /calcResult/team` 接受可选的 `budgetSeconds`，为 20 至 300 的整数，省略时为 180。Koishi 根据面板设置及当次 `-d` 或 `--duration` 参数传值。单曲和组曲均从首次求解开始计时，分数最大化选队与后续的按键时机微调共用一次预算。若有完整方案，超时仍返回 HTTP 200，`/team` 和 `/detail` 的 `data` 含 `timedOut: true`、`timeoutStage` 和 `hitTiming: false`。文字模式的 `result` 同样含超时标记。`selection` 表示组曲选队超时，保留当前最佳完整三队，尚未确认全局最优。`timing` 表示按键时机微调超时，保留分数最大化阶段的正常击打结果。没有完整方案时返回 HTTP 504，不生成计算 ID。
+
+任务 LIVE（`mission_live`）的 `/calcResult/team` PT 模式、`/calcResult/pt-maximize`、`/calcResult/pt-evaluate`、`/calcResult/score-range` 需要顶层 `supportBand`（活动支援乐队综合力，整数 0–10000000）或旧字段 `request.missionSupportPtBonus`（已换算的 PT）。例如 `"supportBand": 282999` 折合 +94 PT。二者同时提供时必须一致。结果图仅在传入原值时显示支援乐队综合力，不从 PT 倒推。其他活动忽略支援信息。
 
 #### 击打计算
 
@@ -803,7 +811,7 @@ main().catch(error => {
 
 启用 `RemoteDBSwitch` 时，Koishi 同样会把查询远端用户绑定所用的 `binding: { platform, userId }` 发送给击打计算接口。启用 `LOCAL_DB` 的计算后端会复核对应账号和服务器的绑定。使用 Koishi 本地数据库时由插件验证绑定，不传 `binding`。
 
-击打优化固定五张卡和道具，逐曲搜索站位与队长。先最大化分数，再最大化达到该分数的概率。同分同概率时按统一规则选定展示顺序。「最高分概率」先显示路径数，再用括号标出百分比。仅当实时主队的推荐站位提高分数或在同分时提高概率，才另行提示调整建议。
+实时击打优化固定当前主队的五张卡和道具，在分数最大化的基础上微调按键时机，逐曲搜索站位与队长。先最大化分数，再最大化达到该分数的概率。同分同概率时按统一规则选定展示顺序。「最高分概率」先显示路径数，再用括号标出百分比。仅当实时主队的推荐站位提高分数或在同分时提高概率，才另行提示调整建议。
 
 在 `/calcResult/maximize` 的 `data` 中，`solver` 为 `fixedMainDeck` 时，`mainDeck.cardIds` 记录原站位。`songs[i].teamOrder.recommendedTeamCardIds` 按从左到右给出该曲推荐站位，第三张为 `songs[i].captainCardId`。按推荐站位解读 `teamOrder.skillOrderCardIds`，第六次固定由队长发动。最高分概率取 `teamOrder.maxScorePathCount / teamOrder.totalPathCount`，例如 `66/1024（6.45%）`。旧版响应缺少原站位时仅展示计算结果，不推断是否需要调整。
 
@@ -813,9 +821,9 @@ main().catch(error => {
 | `songId`、`songName` | 可选歌曲 ID 或曲名，至多传一个，省略则使用歌榜曲。 |
 | `difficulty` | 可选整数 0–4，依次为 EZ、NM、HD、EX、SP。省略时按无 Fever 效率选难度，资料不全优先 EX，其次取最高可用难度。 |
 | `slot` | 可选组曲曲位 1–3。按活动顺序累计前序连击，展示对应曲位的谱面。新曲默认仅本次替换第一首。 |
-| `normal` | 可选布尔值，默认开启击打优化。仅在用户指定 `-n` 或 `--normal` 时，插件发送 `normal: true`，按正常击打计算最新主队的得分和最佳站位，不优化按键时机。此字段与歌曲难度 NORMAL 无关，不用于 `/calcResult/detail`。 |
+| `normal` | 可选布尔值，默认在分数最大化的基础上微调按键时机。仅在用户指定 `-n` 或 `--normal` 时，插件发送 `normal: true`，按正常击打计算最新主队的得分和最佳站位，不优化按键时机。此字段与歌曲难度 NORMAL 无关，不用于 `/calcResult/detail`。 |
 | `mirror` | 可选布尔值，默认 `false`。传入 `true` 时，图片和文字版均按镜像显示轨道和左右滑动方向。得分、站位和偏移不变。`/calcResult/detail` 使用相同语义。选曲后请再次传入。 |
-| `fps`、`text` | 击打优化按 120 帧/秒计算。`fps` 仅控制偏移显示单位，120（默认）或 60，分别对应 `-120` 和 `-60`。正常击打不显示偏移，帧率参数不影响得分。两种模式均可传入 `text: true` 获取文字回复。 |
+| `fps`、`text` | 在分数最大化基础上微调按键时机时，按 120 帧/秒计算。`fps` 仅控制偏移显示单位，120（默认）或 60，分别对应 `-120` 和 `-60`。正常击打不显示偏移，帧率参数不影响得分。两种模式均可传入 `text: true` 获取文字回复。 |
 
 例如在国服用指定活动和歌曲计算 EX 谱面。
 

@@ -7,7 +7,7 @@ import { getPreviewChart } from '@/api/songChart'
 import { supportsTiming } from './microChartData'
 import { AreaItemType } from '@/types/AreaItem'
 import mainAPI, { eventCharacterParameterBonusFix } from '@/types/_Main'
-import { buildResult, eventTypeList, kernelAreaItemId, playerDetail, PlayerCard, SongSelection } from './types'
+import { buildResult, eventTypeList, kernelAreaItemId, playerDetail, PlayerCard, ptLiveVariants, SongSelection } from './types'
 import { CalculationError, CalculationMode, CalculationOptions, OptimizerResult, requestCalculation } from './client'
 
 export function checkCard(player: playerDetail, eventType: string, rangeOnly = false): string {
@@ -56,9 +56,10 @@ export async function preparePayload(
     const eventId = player.currentEvent
     if (event.eventId !== eventId) throw new CalculationError('活动与选曲不匹配，请重新选曲。')
     if (!event.isExist) throw new CalculationError('活动不存在')
-    const supported = eventTypeList.includes(event.eventType) ||
-        (mode !== 'maximize' && ['mission_live', 'festival', 'live_try'].includes(event.eventType))
-    if (!supported) throw new CalculationError(`活动 ${eventId} 不支持该计算模式`)
+    if (!ptLiveVariants.has(event.eventType)) throw new CalculationError(`活动 ${eventId} 不支持该计算模式`)
+    if (mode === 'maximize' && !eventTypeList.includes(event.eventType)) {
+        throw new CalculationError(`活动 ${eventId} 不支持最高分组队，请用「开始计算 pt」。`)
+    }
     if (options.normalMainDeck && (mode !== 'maximize' || options.hitTiming || !player.mainDeck)) {
         throw new CalculationError('正常击打计算需要有效的玩家主队。')
     }
@@ -147,8 +148,30 @@ export async function preparePayload(
     }
 }
 
-function verify(valid: unknown): asserts valid {
+export function verify(valid: unknown): asserts valid {
     if (!valid) throw new CalculationError('组队计算服务返回的方案与本次配置不符，请检查服务版本')
+}
+
+export function checkedItems(items: OptimizerResult['items'], optional = false) {
+    verify(items && ((optional && items.band === null) ||
+        (typeof items.band === 'string' && /^\d+(,\d+)*$/.test(items.band))))
+    verify((optional && items.attribute === null) || (typeof items.attribute === 'string' &&
+        (items.attribute === '~all' || items.attribute.split(',').every(a => ['cool', 'happy', 'powerful', 'pure'].includes(a)))))
+    verify((optional && items.magazine === null) || ['performance', 'technique', 'visual'].includes(items.magazine))
+    return { [AreaItemType.band]: items.band, [AreaItemType.attribute]: items.attribute, [AreaItemType.magazine]: items.magazine }
+}
+
+export function verifyLineup(payload: Awaited<ReturnType<typeof preparePayload>>, ids: number[], used = new Set<number>()) {
+    const deck = payload.mainDeck
+    verify(Array.isArray(ids) && ids.length === 5 && new Set(ids).size === 5)
+    verify(ids.every(id => Number.isSafeInteger(id) && payload.player.cardList[id] &&
+        (deck ? deck.cardIds.includes(id) : !used.has(id))))
+    verify(new Set(ids.map(id => payload.cards[id].characterId)).size === 5)
+    ids.forEach(id => used.add(id))
+}
+
+export function lineupCards(cardList: Record<number, PlayerCard>, ids: number[]) {
+    return ids.map(id => ({ card: new Card(id), ...cardList[id] }))
 }
 
 export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>, result: OptimizerResult): buildResult {
@@ -156,7 +179,6 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
     const selections = player.eventSongs[eventId]
     verify(result?.eventId === eventId && result.eventType === payload.event.eventType &&
         Array.isArray(result.songs) && result.songs.length === selections.length)
-    const items = result.items
     const deck = payload.mainDeck
     if (deck) {
         const solver = payload.normalMainDeck ? 'normalMainDeck' : 'fixedMainDeck'
@@ -164,22 +186,15 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
             deck.cardIds.length === 5 && result.mainDeck.cardIds?.length === 5 &&
             deck.cardIds.every((id, i) => id === result.mainDeck.cardIds[i]))
     }
-    verify(items && ((deck && items.band === null) ||
-        (typeof items.band === 'string' && /^\d+(,\d+)*$/.test(items.band))))
-    verify((deck && items.attribute === null) || (typeof items.attribute === 'string' &&
-        (items.attribute === '~all' || items.attribute.split(',').every(a => ['cool', 'happy', 'powerful', 'pure'].includes(a)))))
-    verify((deck && items.magazine === null) || ['performance', 'technique', 'visual'].includes(items.magazine))
+    const item = checkedItems(result.items, !!deck)
 
     const used = new Set<number>()
     const team = result.songs.map((song, index) => {
         verify(song?.songId === selections[index].songId && song.difficulty === selections[index].difficulty &&
             Number.isSafeInteger(song.score) && song.score >= 0 && Number.isSafeInteger(song.stat) && song.stat >= 0)
         const ids = song.teamCardIds
-        verify(Array.isArray(ids) && ids.length === 5 && new Set(ids).size === 5 && ids.includes(song.captainCardId))
-        verify(ids.every(id => Number.isSafeInteger(id) && player.cardList[id] &&
-            (deck ? deck.cardIds.includes(id) : !used.has(id))))
-        verify(new Set(ids.map(id => payload.cards[id].characterId)).size === 5)
-        ids.forEach(id => used.add(id))
+        verifyLineup(payload, ids, used)
+        verify(ids.includes(song.captainCardId))
         const order = song.teamOrder
         if (order) {
             for (const sequence of [order.recommendedTeamCardIds, order.skillOrderCardIds]) {
@@ -205,7 +220,7 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
                 : song.score > original.score ||
                     (song.score === original.score && order.maxScorePathCount >= original.maxScorePathCount))
         }
-        return (order?.skillOrderCardIds ?? ids).map(id => ({ card: new Card(id), ...player.cardList[id] }))
+        return lineupCards(player.cardList, order?.skillOrderCardIds ?? ids)
     })
     const score = result.songs.map(song => song.score)
     const stat = result.songs.map(song => song.stat)
@@ -223,7 +238,7 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
         totalStat: result.totalStat,
         score, stat, team,
         capital: team.map((members, i) => members.find(m => m.card.cardId === result.songs[i].captainCardId)),
-        item: { [AreaItemType.band]: items.band, [AreaItemType.attribute]: items.attribute, [AreaItemType.magazine]: items.magazine },
+        item,
         orders: result.songs.map(song => song.teamOrder ?? null),
         skillQueueNotices: notices,
         ...(result.timedOut && { timedOut: true, timeoutStage: result.timeoutStage }),

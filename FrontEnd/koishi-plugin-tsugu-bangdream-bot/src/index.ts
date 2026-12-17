@@ -143,7 +143,7 @@ export const Config = koishi_1.Schema.intersect([
             koishi_1.Schema.const('both').description('艾特发起人并引用原消息'),
             koishi_1.Schema.const('off').description('不艾特也不引用'),
             koishi_1.Schema.const('global').description('沿用全局 at 和 reply 设置'),
-        ]).default('at').description('组队菜单与计算结果的回复方式。私聊不艾特。击打计算、击打详情和计算中的提示不艾特也不引用。'),
+        ]).default('at').description('组队结果的回复方式。组队向导仅发起人可操作，向导和私聊不艾特。击打计算、击打详情和计算中的提示不艾特也不引用。'),
         qqButtons: koishi_1.Schema.union([
             koishi_1.Schema.const('all').description('玩家绑定、组队、表情冲突、档线建议和翻页'),
             koishi_1.Schema.const('team').description('仅组队和组队方案翻页'),
@@ -151,7 +151,7 @@ export const Config = koishi_1.Schema.intersect([
         ]).default('all').description('QQ 群聊和私聊的纯文字按钮面板，需要机器人拥有自定义按钮权限。'),
         teamBuilderToken: koishi_1.Schema.string().role('secret').description('组队接口令牌。Tsugu 后端配置 TEAM_BUILDER_TOKEN 时填写相同的值。'),
         calcBackendUrl: koishi_1.Schema.string().description('可选的 Tsugu 计算接口地址，留空沿用 backendUrl。应指向提供 /calcResult 的 Tsugu 后端。'),
-        teamBuilderBudgetSeconds: koishi_1.Schema.natural().min(20).max(300).default(180).description('「开始计算」默认时限（秒）。选队和击打优化共用，超过下方上限时按上限执行。'),
+        teamBuilderBudgetSeconds: koishi_1.Schema.natural().min(20).max(300).default(180).description('「开始计算」默认时限（秒）。击打优化在分数最大化的基础上微调按键时机，两步共用时限。超过下方上限时按上限执行。'),
         teamBuilderMaxBudgetSeconds: koishi_1.Schema.natural().min(20).max(300).default(300).description('「开始计算」时限上限（秒）。用户可用 -d 或 --duration 指定 20 秒到此上限之间的整数。'),
         teamBuilderTimeoutMs: koishi_1.Schema.natural().min(1).max(2_147_483_647).default(660000).description('组队接口 HTTP 等待时间（毫秒）。「开始计算」至少等待本次计算时限加 30 秒，以便接收结果。'),
     }).description('组队与组曲'),
@@ -297,7 +297,9 @@ export function apply(ctx: Context, config: Config) {
             if (session.content === 'mycx10' || session.content.startsWith('mycx10 ')) {
                 return next();
             }
-            const keyword = keywords.find(keyword => session.content.startsWith(keyword));
+            // 前十别名后仍有数字时，保留完整档位，避免把 gb1000 拆成 gb10 00。
+            const songTierPrefix = session.content.match(/^(c?gb|查?歌榜)10\d/)?.[1];
+            const keyword = songTierPrefix ?? keywords.find(keyword => session.content.startsWith(keyword));
             if (keyword) {
                 if (session.content[keyword.length] === ' ') {
                     return next();
@@ -817,9 +819,9 @@ export function apply(ctx: Context, config: Config) {
             '根据关键词或歌曲 ID 查询歌曲信息，多个查询条件请用空格分隔。',
             '不输入参数时，查询你设置的主服务器最新已开始活动的歌榜歌曲；没有歌榜歌曲时，查询该服务器在活动期间的相关歌曲。',
             'latest 查询主服务器最新发布的曲目，也可以在 latest 后指定服务器别名。',
-            'note 后可填写谱面总物量，也可用 + 将 PERFECT、GREAT、GOOD、BAD、MISS 的数量相加；数量为 0 的项可以省略。',
+            'note 后可填写谱面总物量，如 note560 或 note 560。也可用 + 将 PERFECT、GREAT、GOOD、BAD、MISS 的数量相加；数量为 0 的项可以省略。',
             '例如 note1018+81+20+101 等同于 note1220，也可以与乐队、等级等条件组合使用。',
-            '指定等级后可再写一个难度，例如 ag lv27 ex 只查询 EX 27。支持 ez、nm、hd、ex、sp 或完整难度名。',
+            '等级可写成 lv28、Lv.28 或 Lv 28。指定等级后可再写一个难度，例如 ag lv27 ex 只查询 EX 27。支持 ez、nm、hd、ex、sp 或完整难度名。',
             '乐队昵称后可直接写 3 到 30 的等级，例如 ag 27 等同于 ag lv27。',
             '多首歌曲返回列表，只有一首时返回歌曲详情。',
             '在查询条件末尾加 -f 150 7（也可写 --fever 150 7），用 +150% 的分数加成和 7 秒的技能计算有 Fever 出分。',

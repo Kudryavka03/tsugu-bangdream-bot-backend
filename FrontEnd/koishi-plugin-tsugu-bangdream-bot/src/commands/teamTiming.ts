@@ -1,3 +1,4 @@
+import { Argv } from 'koishi'
 import { isCalculationId, TeamError, type MicroChoice, type TeamRun } from '../api/teamBuilder'
 import type { QQPanel } from './qqActions'
 import { difficultyId, integer } from './teamInput'
@@ -5,9 +6,12 @@ import { difficultyId, integer } from './teamInput'
 const levels = ['EZ', 'NM', 'HD', 'EX', 'SP']
 
 export const normalHitNotice = '本次为正常击打出分，不包含击打优化。'
+export const scoreTimingNotice = '在分数最大化的基础上微调按键时机，不更换已选的卡牌和道具。'
+export const deckTimingNotice = '固定当前阵容的五张卡和道具，在分数最大化的基础上微调按键时机。'
+export const timingTimeoutNotice = '击打优化超时，按键时机微调未完成，已返回分数最大化阶段的正常击打结果。'
 
 export const microHelp = [
-    '发送「击打计算」查看当前活动歌榜曲的击打优化谱面。多首时先选歌，无需导入卡池。',
+    `「击打计算」默认开启击打优化：${deckTimingNotice}无需导入卡池，多首歌榜曲时先选歌。`,
     '加 -n 或 --normal 只计算正常击打得分和最佳站位，不优化按键时机。例如「微操计算 Amore ex -n」。',
     '加 -m、--mirror、镜像或反转可切换本次谱面方向。已开启「默认镜像谱面」时，加 -m 查看原谱。文字版同步切换轨道和滑动方向。',
     '从左到右查看推荐站位，第三张为队长。若需调整站位，会提示摆放建议。',
@@ -28,11 +32,25 @@ export interface MicroOptions {
     mirror?: boolean
 }
 
-export function frameArguments(args: string[], beforeSave?: string) {
+export function microPlayerArgs(input: string[], source: string) {
+    // strictOptions keeps -pid positional. Check the original token order, so an option
+    // consumed by Koishi between -pid and a song ID cannot turn that song ID into a player ID.
+    const index = input.indexOf('-pid')
+    if (index === -1) return { args: input }
+    const { tokens } = Argv.parse(source)
+    const flags = tokens.flatMap((token, i) => !token.quoted && token.content === '-pid' ? [i] : [])
+    if (!flags.length) return { args: input }
+    if (flags.length > 1) throw new TeamError('玩家 ID 请只指定一次。')
+    const value = tokens[flags[0] + 1]?.content
+    if (value !== input[index + 1]) throw new TeamError('请提供有效的玩家 ID。')
+    const playerId = integer(value, '玩家 ID', 1, Number.MAX_SAFE_INTEGER)
+    return { playerId, args: [...input.slice(0, index), ...input.slice(index + 2)] }
+}
+
+export function frameArguments(args: string[]) {
     // Koishi splits short options into individual characters. strictOptions
     // leaves these numeric flags intact as arguments, in either position.
-    // A remark following -s can itself include "-60". Leave it verbatim.
-    const frameFlags = (beforeSave === undefined ? args : beforeSave.split(/\s+/)).filter(arg => /^--?(?:\d|fps\b)/i.test(arg))
+    const frameFlags = args.filter(arg => /^--?(?:\d|fps\b)/i.test(arg))
     if (frameFlags.some(flag => flag !== '-60' && flag !== '-120')) throw new TeamError('显示帧率只支持 -60 或 -120。')
     if (frameFlags.length > 1) throw new TeamError('帧率请只指定一次，使用 -60 或 -120。')
     const index = args.indexOf(frameFlags[0])
@@ -89,8 +107,8 @@ export function detailPanel(run: TeamRun, prefix = '', choices?: MicroChoice[], 
     const { calculationId, songCount, hitTiming } = run
     const title = `击打详情 · ${calculationId}`
     const mode = run.timeoutStage === 'selection' ? '组曲计算超时，当前最佳队伍按正常击打出分，未确认全局最优。'
-        : run.timeoutStage === 'timing' ? '击打优化超时，已返回正常击打的组队结果。'
-        : hitTiming === undefined ? '' : hitTiming ? '本次已启用击打优化。' : normalHitNotice
+        : run.timeoutStage === 'timing' ? timingTimeoutNotice
+        : hitTiming === undefined ? '' : hitTiming ? `本次已启用击打优化。${scoreTimingNotice}` : normalHitNotice
     const prompt = songCount === 3 ? '请选择曲位，连击和分数按组曲顺序累计。'
         : hitTiming ? '查看最佳站位和逐键击打时机。' : '查看本次得分和最佳站位。'
     const description = [mode, prompt].filter(Boolean).join('\n')
@@ -115,21 +133,28 @@ export function detailPanel(run: TeamRun, prefix = '', choices?: MicroChoice[], 
     return { title, description, rows, replyCommand: '击打详情', fallback: lines.join('\n') }
 }
 
-export function microPanel(eventId: number, choices: MicroChoice[], options: { fps: number, text?: boolean, normal?: boolean, mirror?: boolean }, suffix: string, prefix = ''): QQPanel {
+export function microPanel(eventId: number, choices: MicroChoice[], options: {
+    fps: number, text?: boolean, normal?: boolean, mirror?: boolean, manualSelection?: boolean,
+}, suffix: string, prefix = ''): QQPanel {
     // QQ keyboards support five rows. For broad name searches keep the first
     // ten choices accessible and suggest narrowing the query.
     const visible = choices.slice(0, 10)
     const columns = visible.length > 5 ? 2 : 1
     const rows: QQPanel['rows'] = []
     const title = `${options.normal ? '正常击打' : '击打优化'} · 第 ${eventId} 期活动`
-    const prompt = choices.length > visible.length
-        ? '请选择要展示的谱面。这里只列出前 10 首，可用更完整的曲名或歌曲 ID 缩小范围。'
-        : '请选择要展示的曲目和难度，确认后开始计算。'
-    const description = options.normal ? normalHitNotice + '\n' + prompt : prompt
+    const limit = choices.length > visible.length ? '这里只列出前 10 首，可用更完整的曲名或歌曲 ID 缩小范围。' : ''
+    const prompt = options.manualSelection
+        ? `请在原指令中换成所选歌曲的 ID 和难度，保留其他参数，并使用 -e ${eventId}。若该曲列出 --slot，请一并带上。${limit}`
+        : limit ? `请选择要展示的谱面。${limit}` : '请选择要展示的曲目和难度，确认后开始计算。'
+    const description = (options.normal ? normalHitNotice : deckTimingNotice) + '\n' + prompt
     const lines = [title, description]
     visible.forEach(({ songId, name, difficulty, slot }, i) => {
         const level = levels[difficulty]
         const clean = name.replace(/[\s\p{Cc}]+/gu, ' ').trim() || `#${songId}`
+        if (options.manualSelection) {
+            lines.push(`${i + 1}. ${clean} ${level}（歌曲 ID ${songId}${slot === undefined ? '' : `，--slot ${slot}`}）`)
+            return
+        }
         const chars = [...clean]
         const max = columns === 2 ? 8 : 14
         const short = chars.length > max ? chars.slice(0, max - 1).join('') + '…' : clean

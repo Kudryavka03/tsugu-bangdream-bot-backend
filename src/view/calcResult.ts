@@ -1,138 +1,293 @@
-import { Canvas } from 'skia-canvas'
+import { Canvas, CanvasRenderingContext2D, Image } from 'skia-canvas'
 import { drawCardIcon } from '@/components/card'
 import { drawDatablock } from '@/components/dataBlock'
-import { drawList, drawListMerge, drawListTextWithImages } from '@/components/list'
-import { drawSongInListMid } from '@/components/list/song'
+import { drawList } from '@/components/list'
+import { drawDifficulity } from '@/components/list/difficulty'
 import { statConfig } from '@/components/list/stat'
 import { drawTitle } from '@/components/title'
-import { resizeImage, stackImage } from '@/components/utils'
+import { resizeImage } from '@/components/utils'
 import { drawDottedLine } from '@/image/dottedLine'
 import { outputFinalBuffer } from '@/image/output'
+import { drawChild } from '@/image/resample'
 import { runWithRenderScope } from '@/image/renderScope'
-import { GUIDE_THEME } from '@/image/theme'
-import type { buildResult } from '@/teamBuilder/types'
+import { GUIDE_THEME, drawGuideSingleLineText } from '@/image/theme'
+import { drawRoundedImage, roundedRectPath } from '@/image/surfaceShadow'
+import { setFontStyle } from '@/image/text'
+import type { buildResult, cardInfo } from '@/teamBuilder/types'
+import type { PtDisplay } from '@/teamBuilder/ptMaximize'
+import type { ScoreRangeDisplay } from '@/teamBuilder/scoreRange'
 import { maxScoreProbability, normalHitNotice } from '@/teamBuilder/timingText'
 import { AreaItemType } from '@/types/AreaItem'
 import { Attribute } from '@/types/Attribute'
 import { Band, getBandIcon } from '@/types/Band'
 import { Event } from '@/types/Event'
-import { Song } from '@/types/Song'
+import { Song, difficultyNameList } from '@/types/Song'
+import { getServerByName } from '@/types/Server'
+import { microSongName } from '@/teamBuilder/microSongs'
+import { globalDefaultServer } from '@/config'
 
 const width = 1020
-const columnWidth = width / 3
+const gap = (height = 20) => new Canvas(1, height)
+const divider = () => drawDottedLine({
+    width, height: 36, startX: 0, startY: 18, endX: width, endY: 18, radius: 2, gap: 10, color: GUIDE_THEME.divider,
+})
+const formatNumber = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 }).format
+const block = (topLeftText: string, list: Canvas[]) => drawDatablock({ topLeftText, list, contentPadding: { vertical: 32 } })
 
-async function drawBandItem(target: string) {
-    const key = '乐队道具'
-    if (!target) return drawList({ key, text: '未装备', maxWidth: columnWidth })
-    if (target === '1000') return drawList({ key, text: '全部乐队', maxWidth: columnWidth })
+type Metric = [label: string, value: string | number | (Image | Canvas)[]]
 
-    // Each group is a list of eligible bands. Some sets exclude newer bands.
+function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, maxWidth: number,
+    size: number, color: string = GUIDE_THEME.text, align: 'left' | 'center' = 'center') {
+    ctx.textAlign = align
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = color
+    setFontStyle(ctx, size, 'old')
+    drawGuideSingleLineText(ctx, value, x, y, maxWidth)
+}
+
+// Scores, conditions and equipment use the same columns, baselines and gutters.
+function metrics(fields: Metric[], primary = false) {
+    const canvas = new Canvas(width, primary ? 114 : 96)
+    const ctx = canvas.getContext('2d')
+    const cell = width / fields.length
+    fields.forEach(([label, value], i) => {
+        const center = cell * (i + 0.5)
+        if (i) {
+            ctx.fillStyle = GUIDE_THEME.divider
+            ctx.fillRect(cell * i - 1, 12, 2, canvas.height - 24)
+        }
+        text(ctx, label, center, 20, cell - 24, 28, GUIDE_THEME.muted)
+        if (Array.isArray(value)) {
+            const len = value.reduce((sum, icon) => sum + icon.width + 4, -4)
+            let x = Math.round(center - len / 2)
+            for (const icon of value) {
+                drawChild(ctx, icon, x, Math.round(68 - icon.height / 2))
+                x += icon.width + 4
+            }
+        } else {
+            const highlight = primary && !i
+            text(ctx, typeof value === 'number' ? formatNumber(value) : value, center, primary ? 76 : 68, cell - 24,
+                highlight ? 54 : primary ? 44 : 35, highlight ? GUIDE_THEME.primary : GUIDE_THEME.text)
+        }
+    })
+    return canvas
+}
+
+function table(rows: string[][], firstColumn = width / rows[0].length) {
+    const rowHeight = 56
+    const canvas = new Canvas(width, rows.length * rowHeight)
+    const ctx = canvas.getContext('2d')
+    roundedRectPath(ctx, 0, 0, width, canvas.height, 14)
+    ctx.clip()
+    const cell = (width - firstColumn) / (rows[0].length - 1)
+    rows.forEach((row, i) => {
+        ctx.fillStyle = !i ? GUIDE_THEME.surfaceTint : i % 2 ? GUIDE_THEME.surface : '#faf7f8'
+        ctx.fillRect(0, i * rowHeight, width, rowHeight)
+        row.forEach((value, j) => text(ctx, value, j ? firstColumn + (j - 0.5) * cell : firstColumn / 2,
+            (i + 0.5) * rowHeight, (j ? cell : firstColumn) - 12,
+            i && j ? 32 : 28, !i ? GUIDE_THEME.primary : !j ? GUIDE_THEME.muted : GUIDE_THEME.text))
+    })
+    return canvas
+}
+
+async function bandItem(target: string): Promise<Metric[1]> {
+    if (!target) return '未装备'
+    if (target === '1000') return '全部乐队'
     const ids = target.split(',').map(Number)
     if (ids.length === 1) {
         const image = await new Band(ids[0]).getLogo()
-        const heightMax = Math.min(80, (columnWidth - 40) * image.height / image.width)
-        return drawListTextWithImages({ key, content: [resizeImage({ image, heightMax })], maxWidth: columnWidth })
+        return [resizeImage({ image, heightMax: Math.min(54, 300 * image.height / image.width) })]
     }
-    const size = Math.min(48, Math.floor((columnWidth - 40) / ids.length) - 4)
-    const content = await Promise.all(ids.map(async id => {
+    // Some sets exclude newer bands. Keep all eligible icons visible.
+    const size = Math.min(44, Math.floor(300 / ids.length) - 4)
+    return Promise.all(ids.map(async id => {
         const icon = await getBandIcon(id, size)
         return icon.width === size ? icon : resizeImage({ image: icon, widthMax: size })
     }))
-    return drawListTextWithImages({ key, content, spacing: 4, maxWidth: columnWidth })
 }
 
 async function drawAreaItems(items: buildResult['item']) {
     const attribute = items[AreaItemType.attribute]
-    const attributeItem = !attribute || attribute === '~all'
-        ? drawList({ key: '颜色道具', text: attribute ? '全部颜色' : '未装备', maxWidth: columnWidth })
-        : drawListTextWithImages({
-            key: '颜色道具',
-            content: await Promise.all(attribute.split(',').map(value => new Attribute(value).getIcon(40))),
-            maxWidth: columnWidth
-        })
-    const magazine = statConfig[items[AreaItemType.magazine]]
-    return drawListMerge([
-        await drawBandItem(items[AreaItemType.band]),
-        attributeItem,
-        drawList({ key: '杂志道具', text: magazine?.name ?? '未装备', maxWidth: columnWidth })
-    ], width)
+    const icons = !attribute ? '未装备' : attribute === '~all' ? '全部颜色'
+        : await Promise.all(attribute.split(',').map(value => new Attribute(value).getIcon(42)))
+    return metrics([
+        ['乐队道具', await bandItem(items[AreaItemType.band])],
+        ['颜色道具', icons],
+        ['杂志道具', statConfig[items[AreaItemType.magazine]]?.name ?? '未装备'],
+    ])
 }
 
-async function drawSongResult(data: buildResult, i: number) {
+type Result = buildResult | PtDisplay
+
+async function songStrip(data: Result, i: number) {
+    const { songId, difficulty } = data.songList[i]
+    const song = new Song(songId)
+    const server = 'distributions' in data ? getServerByName(data.server) : globalDefaultServer[0]
+    const canvas = new Canvas(width, 126)
+    const ctx = canvas.getContext('2d')
+    drawRoundedImage(ctx, await song.getSongJacketImage(), 0, 3, 120, 120, { radius: 12 })
+    text(ctx, microSongName(song, server), 146, 32, 566, 38, GUIDE_THEME.text, 'left')
+    const badge = await drawDifficulity(difficulty, song.difficulty[difficulty].playLevel, 46)
+    drawChild(ctx, badge, 146, 70)
+    text(ctx, `${difficultyNameList[difficulty].toUpperCase()}  ·  #${songId}`, 206, 93, 496, 28, GUIDE_THEME.muted, 'left')
+    text(ctx, '队伍综合力', 870, 32, 280, 28, GUIDE_THEME.muted)
+    text(ctx, formatNumber(data.stat[i]), 870, 88, 280, 42)
+    return canvas
+}
+
+async function drawLineup(team: cardInfo[], captainId?: number, positions = team.map(info => info.card.cardId)) {
+    const byId = new Map(team.map(info => [info.card.cardId, info]))
+    const icons = await Promise.all(positions.map(id => {
+        const info = byId.get(id)
+        return drawCardIcon({
+            card: info.card, trainingStatus: info.training ?? true, illustTrainingStatus: info.illustTrainingStatus,
+            limitBreakRank: info.limitBreakRank, skillTypeVisible: true, cardTypeVisible: false,
+            leader: id === captainId,
+        })
+    }))
+    const showLevels = team.some(member => member.skillLevel != null)
+    const lineup = new Canvas(width, showLevels ? 264 : 228)
+    const ctx = lineup.getContext('2d')
+    icons.forEach((icon, j) => {
+        const x = j * (width - icon.width) / (icons.length - 1)
+        drawChild(ctx, icon, x, 0)
+        const center = x + icon.width / 2
+        text(ctx, `ID ${positions[j]}`, center, 207, icon.width, 28,
+            positions[j] === captainId ? GUIDE_THEME.primary : GUIDE_THEME.text)
+        const level = byId.get(positions[j]).skillLevel
+        if (level != null) text(ctx, `技能 Lv.${level}`, center, 242, icon.width, 24, GUIDE_THEME.muted)
+    })
+    return lineup
+}
+
+async function drawSongResult(data: Result, i: number) {
     const { songId, difficulty } = data.songList[i]
     const captainId = data.capital[i].card.cardId
     const team = data.team[i]
-    const order = data.orders?.[i]
-    const icons = await Promise.all(team.map(info => drawCardIcon({
-        card: info.card,
-        trainingStatus: info.training ?? true,
-        illustTrainingStatus: info.illustTrainingStatus,
-        limitBreakRank: info.limitBreakRank,
-        cardIdVisible: true,
-        skillTypeVisible: true,
-        cardTypeVisible: false,
-        skillLevel: info.skillLevel,
-        leader: info.card.cardId === captainId
-    })))
-    const iconById = new Map(team.map((info, index) => [info.card.cardId, icons[index]]))
-    const songImage = drawListTextWithImages({
-        key: `第 ${i + 1} 首`,
-        content: [await drawSongInListMid(new Song(songId), difficulty)],
-        maxWidth: columnWidth
-    })
-    const captainImage = drawListTextWithImages({
-        key: '队长',
-        content: [iconById.get(captainId)],
-        maxWidth: columnWidth
-    })
+    const pt = 'distributions' in data
+    const order = pt ? undefined : data.orders?.[i]
     const medley = data.songList.length > 1
-    const stat = (key: string, value: number) => drawList({ key, text: String(value), maxWidth: columnWidth })
-    const stats = stackImage([
-        stat(medley ? '本曲得分' : '分数', data.score[i]),
-        medley ? stat('累计分', data.score.slice(0, i + 1).reduce((sum, score) => sum + score, 0)) : new Canvas(1, 40),
-        stat('综合力', data.stat[i]),
-    ])
-    const list = [drawListMerge([songImage, captainImage, stats], width), new Canvas(1, 16)]
-
-    // Older saved compositions only contain the first five skill activations.
-    if (order) {
-        const positions = order.recommendedTeamCardIds
-        list.push(drawListTextWithImages({
-            key: data.hitTiming ? '推荐站位（从左到右 1 至 5 号位）' : '最佳站位（从左到右 1 至 5 号位）',
-            content: positions.map(id => iconById.get(id)),
-            maxWidth: width,
-            spacing: 20
-        }))
-        const slots = [...order.skillOrderCardIds, captainId].map(id => positions.indexOf(id) + 1)
-        list.push(drawListMerge([
-            drawList({ key: '技能触发顺序（第 6 次为队长）', text: slots.join('>'), textSize: 34, maxWidth: 580 }),
-            drawList({
-                key: '最高分概率',
-                text: maxScoreProbability(order),
-                textSize: 32,
-                maxWidth: width - 580
-            })
-        ], width, false, 'top', [580, width - 580]))
+    const positions = order?.recommendedTeamCardIds ?? team.map(info => info.card.cardId)
+    const list = [await songStrip(data, i), gap(28), await drawLineup(team, captainId, positions)]
+    if (pt) {
+        const { averageScore, minScore, maxScore } = data.distributions[i]
+        list.push(divider(), metrics([['最低分', minScore], ['平均分', averageScore], ['最高分', maxScore]]))
     } else {
-        list.push(drawListTextWithImages({
-            key: '技能触发顺序（第 6 次由队长发动）',
-            content: icons,
-            maxWidth: width,
-            spacing: 20
-        }))
+        if (medley) list.push(divider(), metrics([
+            ['本曲得分', data.score[i]], ['累计得分', data.score.slice(0, i + 1).reduce((sum, score) => sum + score, 0)],
+        ]))
+        if (order) {
+            const slots = [...order.skillOrderCardIds, captainId].map(id => positions.indexOf(id) + 1)
+            list.push(divider(), metrics([
+                ['技能触发顺序（第 6 次为队长）', slots.join(' > ')], ['最高分概率', maxScoreProbability(order)],
+            ]))
+        }
     }
     const queue = data.skillQueueNotices?.find(n => n.songId === songId && n.difficulty === difficulty)
-    if (queue) {
-        list.push(drawList({
-            text: queue.searchMayBeSuboptimal
-                ? '已计入技能延后。连锁排队可能导致搜索遗漏更高分的队伍。'
-                : '计算已计入技能排队导致的延后触发。',
-            color: queue.searchMayBeSuboptimal ? GUIDE_THEME.primary : GUIDE_THEME.muted,
-            textSize: 30,
-            maxWidth: width
-        }))
-    }
-    return drawDatablock({ list })
+    if (queue) list.push(gap(), drawList({
+        text: queue.searchMayBeSuboptimal
+            ? `已计入技能延后。连锁排队可能导致搜索遗漏${pt ? '平均 PT 更高' : '更高分'}的队伍。`
+            : '计算已计入技能排队导致的延后触发。',
+        color: queue.searchMayBeSuboptimal ? GUIDE_THEME.primary : GUIDE_THEME.muted, textSize: 28, maxWidth: width,
+    }))
+    // Old saves have no layout: these five cards describe activations, not positions.
+    const heading = pt && data.scoreMode ? '指定站位（从左到右，队长居中）'
+        : pt || order ? '推荐站位（从左到右，队长居中）' : '技能触发顺序（第 6 次为队长）'
+    return block((medley ? `第 ${i + 1} 首  ·  ` : '') + heading, list)
+}
+
+function ptConditions(data: PtDisplay): Metric[] {
+    const { versus, festival, missionSupportPtBonus } = data.scenario
+    const fields: Metric[] = []
+    if (data.supportBand != null) fields.push(['支援乐队综合力', data.supportBand])
+    if (missionSupportPtBonus != null) fields.push(['支援加成', `+${missionSupportPtBonus} PT`])
+    if (data.bonus) fields.push(['活动 PT 加成', `+${data.bonus}%`])
+    if (versus) fields.push(['预计名次', `第 ${versus.teamRank + 1} 名`])
+    if (festival) fields.push(['队内名次', `第 ${festival.teamRank + 1} 名`], ['队伍结果', festival.won ? '获胜' : '未获胜'])
+    if (data.songList.length === 3 && data.totalStat != null) fields.push(['三队总综合力', data.totalStat])
+    return fields
+}
+
+async function cooperativeBlock({ cooperative, minimumPersonalStat }: PtDisplay['scenario']) {
+    const { teammates, leaderSelection: leader } = cooperative
+    const label = leader?.mode === 'specified' ? (leader.playerIndex ? `队友 ${leader.playerIndex}` : '自己')
+        : leader?.mode === 'random' ? '随机' : '最高综合力'
+    const rows = (Array.isArray(teammates) ? teammates : [teammates]).map((m, i) => [
+        Array.isArray(teammates) ? `队友 ${i + 1}` : '四人相同', formatNumber(m.expectedStat),
+        `+${formatNumber(m.leaderScoreUp * 100)}%`, `${m.leaderSkillDuration} 秒`,
+    ])
+    return block('协力演出条件', [
+        metrics([['个人最低综合力', minimumPersonalStat || '不限制'], ['协力队长', label]]), gap(),
+        table([['队友', '综合力', '队长加分', '技能时长'], ...rows]),
+    ])
+}
+
+async function finishReport(event: Event, imageList: Canvas[], useEasyBG: boolean, compress: boolean) {
+    const BGimage = useEasyBG ? undefined : await event.getEventBGImage()
+    return [await outputFinalBuffer({ imageList, useEasyBG, BGimage, text: 'Event', compress })]
+}
+
+async function report(data: Result, event: Event, title: string, heading: string, summary: Canvas[], useEasyBG: boolean, compress: boolean) {
+    summary.push(divider(), await drawAreaItems(data.item))
+    const imageList = [await drawTitle('组队计算', title), await block(heading, summary)]
+    for (let i = 0; i < data.songList.length; i++) imageList.push(await drawSongResult(data, i))
+    if ('distributions' in data && data.scenario.cooperative) imageList.push(await cooperativeBlock(data.scenario))
+    return finishReport(event, imageList, useEasyBG, compress)
+}
+
+export async function drawPtResult(data: PtDisplay, useEasyBG: boolean, compress: boolean) {
+    return runWithRenderScope(async () => {
+        const medley = data.songList.length === 3
+        const rewards = [
+            ['演出消耗', ...data.rewards.map(r => r.label)],
+            [medley ? '三曲总 PT' : '平均 PT', ...data.rewards.map(r => formatNumber(r.pt))],
+        ]
+        if (data.rewards[0].cp != null) rewards.push(['平均获 CP', ...data.rewards.map(r => formatNumber(r.cp))])
+        const summary = [metrics([
+            ['基础 PT 期望', Number(data.averagePt.toFixed(2))], ['基础 PT 范围', `${formatNumber(data.minPt)} – ${formatNumber(data.maxPt)}`],
+            [medley ? '三曲平均总分' : '平均分数', data.averageScore],
+        ], true), gap(), table(rewards)]
+        const conditions = ptConditions(data)
+        if (conditions.length) summary.push(gap(), metrics(conditions))
+        const event = new Event(data.eventId)
+        const mode = data.scoreMode?.mode === 'auto' ? `Auto ×${data.scoreMode.baseMultiplier}` : '手动'
+        const heading = [`活动 ${data.eventId}`, event.getTypeName().split(' (')[0], ...(medley ? [] : [data.variant]),
+            ...(data.scoreMode ? [mode] : []), data.scenario.includesFever ? '有 Fever' : '无 Fever'].join('  ·  ')
+        return report(data, event, data.scoreMode ? '指定队伍 PT' : 'PT 最大化', heading, summary, useEasyBG, compress)
+    })
+}
+
+export async function drawScoreRange(data: ScoreRangeDisplay, useEasyBG: boolean, compress: boolean) {
+    if (!data.plans.length) return ['所选谱面和卡池没有可用的控分方案，请更换曲目、难度或目标 PT。']
+    return runWithRenderScope(async () => {
+        const event = new Event(data.eventId)
+        const server = getServerByName(data.server)
+        // A single-number request only specifies a delta, not the player's current score.
+        const summary = [metrics(data.currentPt ? [['待补 PT', data.delta], ['当前 PT', data.currentPt], ['目标 PT', data.targetTotalPt]]
+            : [['待补 PT', data.delta], ['可选方案', data.plans.length]], true)]
+        if (data.missionSupportPtBonus != null) {
+            const fields: Metric[] = [['支援加成', `+${data.missionSupportPtBonus} PT`]]
+            if (data.supportBand != null) fields.unshift(['支援乐队综合力', data.supportBand])
+            summary.push(gap(), metrics(fields))
+        }
+        summary.push(gap(), drawList({ text: '任选一个方案，按从左到右的顺序摆放卡牌。换位可能影响得分。',
+            textSize: 30, maxWidth: width, color: GUIDE_THEME.muted }))
+        const imageList = [await drawTitle('组队计算', 'Auto 控分'),
+            await block(`活动 ${data.eventId}  ·  ${event.getTypeName().split(' (')[0]}`, summary)]
+        for (const [i, plan] of data.plans.entries()) {
+            const fields: Metric[] = [['演出局数', plan.count], ['总火耗', plan.fire], ['队伍综合力', plan.totalStat]]
+            if (plan.bonus) fields.push(['活动 PT 加成', `+${plan.bonus}%`])
+            const rows = plan.plays.map(play => [
+                microSongName(new Song(play.songId), server), `#${play.songId} ${['EZ', 'NM', 'HD', 'EX', 'SP'][play.difficulty]}`,
+                formatNumber(play.score), `${play.cost} 火`, formatNumber(play.pt), `${play.count} 局`,
+            ])
+            imageList.push(await block(`方案 ${i + 1}`, [metrics(fields), gap(),
+                table([['歌曲', '谱面', '每局分数', '每局消耗', '每局 PT', '次数'], ...rows], 270),
+                divider(), await drawLineup(plan.team), divider(), await drawAreaItems(plan.item),
+            ]))
+        }
+        return finishReport(event, imageList, useEasyBG, compress)
+    })
 }
 
 function timingNotice(data: buildResult) {
@@ -144,42 +299,23 @@ function timingNotice(data: buildResult) {
 
 export async function drawResult(data: buildResult, eventId: number, useEasyBG: boolean, compress: boolean, calculationId?: string) {
     return runWithRenderScope(async () => {
+        const event = new Event(eventId)
         const fixedTeam = data.solver === 'timingSelectedTeams'
         const approximate = data.approximate || data.skillQueueNotices?.some(n => n.searchMayBeSuboptimal)
-        const divider = drawDottedLine({
-            width, height: 30, startX: 5, startY: 15, endX: width - 5, endY: 15, radius: 2, gap: 10, color: GUIDE_THEME.divider,
-        })
-        const summary = [
-            drawListMerge([
-                drawList({ key: fixedTeam ? '本队击打优化总分' : approximate || data.timedOut ? '方案总分' : '最高总分', text: String(data.totalScore), maxWidth: width / 2 }),
-                drawList({ key: '总综合力', text: String(data.totalStat), maxWidth: width / 2 })
-            ], width),
-            divider,
-            await drawAreaItems(data.item)
-        ]
-        if (calculationId) {
-            summary.push(divider, drawListMerge([
-                drawList({ key: '计算 ID（24 小时内有效）', text: calculationId, textSize: 34, maxWidth: width / 2 }),
-                drawList({ key: '查看本次方案', text: `击打详情 ${calculationId}`, textSize: 32, maxWidth: width / 2 }),
-            ], width))
-        }
-        summary.push(drawList({
-            text: timingNotice(data), textSize: 30, maxWidth: width,
-            color: data.hitTiming ? GUIDE_THEME.text : GUIDE_THEME.primary,
-        }))
+        const summary = [metrics([
+            [fixedTeam ? '本队击打优化总分' : approximate || data.timedOut ? '方案总分' : '最高总分', data.totalScore],
+            ['总综合力', data.totalStat],
+        ], true)]
+        if (calculationId) summary.push(divider(), metrics([
+            ['计算 ID（24 小时内有效）', calculationId], ['查看本次方案', `击打详情 ${calculationId}`],
+        ]))
+        summary.push(gap(), drawList({ text: timingNotice(data), textSize: 30, maxWidth: width, color: GUIDE_THEME.muted }))
         if (data.timedOut && data.timeoutStage !== 'timing') {
             summary.push(drawList({ text: '组曲计算超时，已返回目前找到的最佳队伍。未确认全局最优。', textSize: 30, color: GUIDE_THEME.primary, maxWidth: width }))
         } else if (data.approximate) {
             summary.push(drawList({ text: '本次未确认全局最优，可能存在更高分的队伍。', textSize: 30, color: GUIDE_THEME.primary, maxWidth: width }))
         }
-        if (data.description) {
-            summary.push(drawList({ key: '备注', text: data.description, maxWidth: width }))
-        }
-        const imageList = [await drawTitle('计算', '结果'), await drawDatablock({ list: summary })]
-        for (let i = 0; i < data.songList.length; i++) {
-            imageList.push(await drawSongResult(data, i))
-        }
-        const BGimage = useEasyBG ? undefined : await new Event(eventId).getEventBGImage()
-        return [await outputFinalBuffer({ imageList, useEasyBG, BGimage, text: 'Event', compress })]
+        if (data.description) summary.push(drawList({ text: `备注：${data.description}`, textSize: 30, maxWidth: width }))
+        return report(data, event, data.hitTiming ? '击打优化' : '分数最大化', `活动 ${eventId}  ·  ${event.getTypeName()}`, summary, useEasyBG, compress)
     })
 }

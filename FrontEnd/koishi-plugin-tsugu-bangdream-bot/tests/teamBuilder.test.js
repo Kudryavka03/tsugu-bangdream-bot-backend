@@ -14,6 +14,11 @@ const picture = [{ type: 'string', string: 'ok' }, { type: 'base64', string: '/9
 const calculationId = 'T0123456789ab'
 const runInfo = { eventId: 287, songCount: 3, calculationId }
 
+function menuCommand(button) {
+    assert.match(button.action.data, / -k [0-9a-f]{16}(?= |$)/)
+    return button.action.data.replace(/ -k [0-9a-f]{16}(?= |$)/, '')
+}
+
 async function setup(t, overrides = {}) {
     const requests = [], cleanup = [], middleware = []
     const state = { reply: picture, status: 200, remote: { status: 'success', data: player } }
@@ -24,7 +29,9 @@ async function setup(t, overrides = {}) {
         const remote = req.url === '/user/getUserData'
         res.writeHead(remote ? 200 : state.status, { 'Content-Type': 'application/json' })
         let reply = remote ? state.remote : state.reply
-        if (reply === picture && req.url.endsWith('/calcResult/context')) {
+        if (state.context && req.url.endsWith('/calcResult/context')) {
+            reply = { status: 'ok', data: state.context }
+        } else if (reply === picture && req.url.endsWith('/calcResult/context')) {
             reply = { status: 'ok', data: { eventId: 287, eventType: 'medley' } }
         }
         if (reply === picture && req.url.endsWith('/calcResult/team')) {
@@ -92,7 +99,7 @@ test('all original commands use the bound account, numeric servers and legacy JS
     assert.equal(requests.at(-1).body.text, 'all')
     await run('开始计算', 'auto')
     assert.equal(requests.at(-1).path, '/calcResult/team')
-    assert.equal(requests.at(-1).body.save, false)
+    assert.ok(!('save' in requests.at(-1).body))
     await run('查组队', '287 2', { mainServer: 0, userPlayerList: [] })
     assert.equal(requests.at(-1).path, '/searchComposition')
     assert.deepEqual(requests.at(-1).body, { eventId: 287, id: 2, mainServer: 0, useEasyBG: true, compress: false })
@@ -123,7 +130,7 @@ test('single-song selection omits the position, preserves numeric IDs and multiw
     assert.equal(requests.length, count)
 })
 
-test('scope, authorities, old calcBackendUrl and new solver options are respected', async t => {
+test('scope, calcBackendUrl and solver options survive the removal of save', async t => {
     const { run, requests } = await setup(t, { calcBackendUrl: true })
     await run('组队计算', '--server 日服')
     assert.equal(requests.at(-1).body.playerId, 222)
@@ -132,22 +139,21 @@ test('scope, authorities, old calcBackendUrl and new solver options are respecte
     assert.equal(requests.at(-1).body.playerId, 111)
     await run('组队计算', '', { ...player, userPlayerIndex: 99 })
     assert.equal(requests.at(-1).body.playerId, 111)
-    await run('开始计算', '-e 287 --timing --solver exact -s 测试 备注', player, 5)
+    await run('开始计算', '-e 287 --timing --solver exact', player, 5)
     assert.equal(requests.at(-1).path, '/compute/calcResult/team')
     assert.deepEqual(requests.at(-1).body, {
         playerId: 333, mainServer: 3, eventId: 287, useEasyBG: true, compress: false,
-        solverPreference: 'strictExact', budgetSeconds: 180, hitTiming: true, text: false, save: true, description: '测试 备注',
+        solverPreference: 'strictExact', budgetSeconds: 180, hitTiming: true, text: false,
     })
-    await run('开始计算', '-s', player, 5)
-    assert.equal(requests.at(-1).body.save, true)
-    assert.ok(!('description' in requests.at(-1).body))
-    await run('开始计算', 'fast -60 -t -s -120 说明', player, 5)
+    await run('开始计算', '-a fast -60 -t -s 1ex,2hd,3sp', player, 5)
     assert.equal(requests.at(-1).body.fps, 60)
-    assert.equal(requests.at(-1).body.description, '-120 说明')
-    const denied = await run('开始计算', '-s 请保存', player, 4)
-    assert.match(denied[0], /仅计算/)
-    assert.equal(requests.at(-1).body.save, false)
-    assert.ok(!('description' in requests.at(-1).body))
+    assert.deepEqual(requests.at(-1).body.songs.map(s => s.songId), [1,2,3])
+    assert.equal(requests.at(-1).body.solverPreference, 'fastApproximate')
+    const count = requests.length
+    assert.match(await run('开始计算', 'auto --save 不上传', player, 5), /取消上传/)
+    assert.match(await run('开始计算', 'auto -s 备注', player, 5), /临时曲目/)
+    assert.equal(requests.length, count)
+    assert.ok(requests.every(({ body }) => !('save' in body) && !('description' in body)))
 })
 
 test('modes are only available under 开始计算 and never become standalone commands', async t => {
@@ -156,11 +162,15 @@ test('modes are only available under 开始计算 and never become standalone co
         assert.equal(app.$commander.resolve(name), undefined)
     }
     const menu = (await run('开始计算')).join('')
-    for (const key of ['auto', 'fast', 'full']) assert.ok(menu.includes('开始计算 ' + key))
-    assert.doesNotMatch(menu, /自动微操|快速微操|完整微操|--timing/)
+    for (const key of ['score', 'pt']) assert.ok(menu.includes('开始计算 ' + key))
+    assert.doesNotMatch(menu, /自动模式|快速模式|完整模式|--timing/)
     assert.doesNotMatch(menu, /击打详情/)
     assert.deepEqual(requests.map(r => r.path), ['/calcResult/context'])
     assert.deepEqual(requests[0].body, { playerId: 333, mainServer: 3 })
+    const choices = (await run('开始计算', '分数最大化 287', player, 1, { stripped: { prefix: '/' } })).join('')
+    for (const key of ['auto', 'fast', 'full']) assert.ok(choices.includes(`/开始计算 ${key} 287 -f cn`))
+    assert.match(choices, /返回上一步「\/开始计算 287 -f cn -k [a-f0-9]{16}」/)
+    assert.deepEqual(requests.map(r => r.path), ['/calcResult/context', '/calcResult/context'])
     for (const [key, preference] of [['auto', 'auto'], ['fast', 'fastApproximate'], ['full', 'strictExact']]) {
         for (const input of [key + ' 287', '287 ' + key]) {
             await run('开始计算', input)
@@ -168,17 +178,9 @@ test('modes are only available under 开始计算 and never become standalone co
             assert.equal(path, '/calcResult/team')
             assert.equal(body.eventId, 287)
             assert.equal(body.solverPreference, preference)
-            assert.equal(body.save, false)
+            assert.ok(!('save' in body))
         }
     }
-    await run('开始计算', 'full -s 备注', player, 4)
-    assert.equal(requests.at(-1).body.save, false)
-    await run('开始计算', 'fast -e 332 -s 自动模式 备注', player, 5)
-    assert.equal(requests.at(-1).body.description, '自动模式 备注')
-    assert.equal(requests.at(-1).body.solverPreference, 'fastApproximate')
-    await run('开始计算', '-s full 方案', player, 5)
-    assert.equal(requests.at(-1).body.description, 'full 方案')
-    assert.equal(requests.at(-1).body.solverPreference, 'auto')
     const count = requests.length
     assert.match(await run('开始计算', 'fast full'), /只选择一种/)
     assert.match(await run('开始计算', 'fast --solver exact'), /只选择一种/)
@@ -195,14 +197,91 @@ function qqSession() {
     }
 }
 
+test('only the original sender and binding can use a copied goal or search button in the same conversation', async t => {
+    const { run, requests, state } = await setup(t, { teamReplyMode: 'both' })
+    const group = (member, channel = 'group') => ({ d: { group_openid: channel, author: { member_openid: member } } })
+    const sender = { ...qqSession(), selfId: 'bot', qq: group('owner') }
+    const press = (button, actor = sender, account = player) =>
+        run('开始计算', button.action.data.slice('开始计算 '.length), account, 1, actor)
+    await run('开始计算', '287', player, 1, sender)
+    const [score, pt] = sender.native[0].keyboard.content.rows[0].buttons
+    await press(score)
+    const [methods, back] = sender.native[1].keyboard.content.rows
+    for (const button of [score, pt, ...methods.buttons, ...back.buttons]) {
+        assert.deepEqual(button.action.permission, { type: 0, specify_user_ids: ['owner'] })
+        assert.doesNotMatch(button.action.data, /owner|group|user/)
+        for (const other of [{ userId: 'stranger' }, { qq: group('stranger') }, { qq: group('owner', 'other') },
+            { selfId: 'another-bot' }, { channelId: 'elsewhere' }]) {
+            assert.match(await press(button, { ...sender, ...other }), /不属于你/)
+        }
+        assert.match(await press(button, sender, { ...player, userPlayerIndex: 0 }), /不属于你/)
+    }
+    assert.deepEqual(requests.map(r => r.path), ['/calcResult/context', '/calcResult/context'])
+    assert.equal(sender.sent.length, 0)
+    assert.equal(sender.native.length, 2)
+    await press(methods.buttons[1])
+    assert.equal(requests.at(-1).body.solverPreference, 'fastApproximate')
+    assert.equal(requests.at(-1).body.guide, undefined)
+    state.context = { eventId: 317, eventType: 'challenge' }
+    await run('开始计算', '317', player, 1, sender)
+    for (const button of sender.native.at(-1).keyboard.content.rows.flatMap(r => r.buttons)) {
+        assert.match(await press(button, { ...sender, qq: group('other') }), /不属于你/)
+    }
+    assert.equal(requests.length, 4)
+})
+
+test('guide text, validation, cancellation and rejected keyboards never ping; completed PT still does', async t => {
+    const { run, requests, state, source, beforeSend } = await setup(t, { teamReplyMode: 'global', at: true, reply: true })
+    const qq = qqSession()
+    qq.bot.internal.sendMessage = async (_, packet) => {
+        qq.native.push(packet)
+        return packet.keyboard ? { code: 400 } : { id: 'ok' }
+    }
+    state.context = { eventId: 317, eventType: 'challenge' }
+    state.reply = { status: 'ok', data: { mode: 'pt-maximize', eventId: 317, songCount: 1, items: picture.slice(1) } }
+    const guide = async (name, args, other = {}) => {
+        const result = await run(name, args, player, 1, { ...qq, ...other })
+        const outgoing = { elements: h.normalize(result) }
+        await beforeSend(outgoing, { session: source() })
+        assert.ok(!outgoing.elements.some(e => e.type === 'at'))
+        assert.ok(qq.native.every(m => m.keyboard && !m.markdown.content.includes('qqbot-at-user')))
+        return Array.isArray(result) ? result.join('') : result
+    }
+    const menu = await guide('开始计算', '')
+    const pt = menu.match(/PT 最大化「开始计算 ([^」]+)」/)[1]
+    assert.match(await guide('开始计算', pt, { userId: 'other' }), /不属于你/)
+    const token = text => text.match(/PT向导 (\w+) 统一/)[1]
+    const first = token(await guide('开始计算', pt))
+    assert.match(await guide('PT向导', first + ' 取消', { userId: 'other' }), /不属于你/)
+    const retry = token(await guide('PT向导', first + ' 统一 bad'))
+    assert.match(await guide('PT向导', retry + ' 取消'), /已取消/)
+    assert.match(await guide('PT向导', retry + ' 取消'), /失效/)
+    await guide('组队PT', '317')
+    const last = token(await guide('开始计算', 'pt 317'))
+    assert.ok(requests.every(r => r.path === '/calcResult/context'))
+    const result = await run('PT向导', last + ' 统一 300000/130/7', player, 1, qq)
+    await beforeSend({ elements: h.normalize(result) }, { session: source() })
+    assert.match(qq.native.at(-1).markdown.content, /qqbot-at-user id="user".*计算完成/)
+    assert.equal(requests.at(-1).path, '/calcResult/team')
+})
+
 test('a command budget survives the menu, account selection, FPS and mirror settings', async t => {
     const { run, requests } = await setup(t, { teamBuilderBudgetSeconds: 75, teamBuilderMaxBudgetSeconds: 120 })
     const qq = qqSession()
     await run('开始计算', '-d 90 --mirror -60 --server jp -i 2', player, 1, qq)
     assert.equal(qq.sent.length, 0)
     assert.match(qq.native[0].markdown.content, /1 分 30 秒/)
-    const buttons = qq.native[0].keyboard.content.rows[0].buttons
-    for (const b of buttons) assert.match(b.action.data, /-60 -d 90 -m --server jp -i 2/)
+    const [score, pt] = qq.native[0].keyboard.content.rows[0].buttons
+    assert.equal(menuCommand(score), '开始计算 score 287 -60 -m -d 90 -f jp -i 2')
+    assert.equal(menuCommand(pt), '开始计算 pt 287 -d 90 -f jp -i 2')
+    await run('开始计算', score.action.data.slice('开始计算 '.length), player, 1, qq)
+    const buttons = qq.native[1].keyboard.content.rows[0].buttons
+    for (const b of buttons) assert.match(b.action.data, /-60 -m -d 90 -f jp -i 2/)
+    const back = qq.native[1].keyboard.content.rows[1].buttons[0]
+    await run('开始计算', back.action.data.slice('开始计算 '.length), player, 1, qq)
+    assert.deepEqual(qq.native[2].keyboard, qq.native[0].keyboard)
+    assert.equal(qq.sent.length, 0)
+    assert.ok(requests.every(r => r.path === '/calcResult/context'))
     await run('开始计算', buttons[0].action.data.slice('开始计算 '.length), player, 1, qq)
     assert.equal(qq.sent[0], '开始计算（最大 1 分 30 秒），请稍等。')
     assert.equal(requests.at(-1).body.budgetSeconds, 90)
@@ -213,15 +292,60 @@ test('a command budget survives the menu, account selection, FPS and mirror sett
     assert.equal(requests.at(-1).body.eventId, 287)
     assert.equal(requests.at(-1).body.budgetSeconds, 75)
     assert.equal(qq.sent[2], '开始计算（最大 1 分 15 秒），请稍等。')
-    await run('开始计算', 'full --duration=120 -t -m -s 说明 90', player, 5)
+    await run('开始计算', 'full --duration=120 -t -m -s 90ex', player, 5)
     assert.equal(requests.at(-1).body.budgetSeconds, 120)
-    assert.equal(requests.at(-1).body.description, '说明 90')
+    assert.equal(requests.at(-1).body.songs[0].songId, 90)
     assert.equal(requests.at(-1).body.hitTiming, true)
-    assert.equal(requests.at(-1).body.save, true)
+    assert.equal(requests.at(-1).body.save, undefined)
     await run('开始计算', 'auto -m 287 --duration 60', player, 1)
     assert.equal(requests.at(-1).body.eventId, 287)
     assert.equal(requests.at(-1).body.budgetSeconds, 60)
     assert.match(await run('开始计算', 'fast -d 121'), /20 至 120/)
+})
+
+test('explicit score goal preserves validated temporary charts and output options until a solver is chosen', async t => {
+    const { run, state, requests } = await setup(t)
+    const qq = { ...qqSession(), stripped: { prefix: '/' } }
+    await run('开始计算', 'score 287 -s 232ex,86sp,669hd -x -t -60', player, 1, qq)
+    const rows = qq.native[0].keyboard.content.rows
+    assert.equal(rows.length, 1) // No back command that could run the bare -s shortcut.
+    assert.equal(qq.sent.length, 0)
+    assert.deepEqual(requests.map(r => r.path), ['/calcResult/context'])
+    const command = rows[0].buttons[2].action.data
+    assert.match(command, /^\/开始计算 full 287 /)
+    await run('开始计算', command.slice('/开始计算 '.length), player, 1, qq)
+    const { body } = requests.at(-1)
+    assert.deepEqual(body.songs.map(s => [s.songId, s.difficulty]), [[232,3], [86,4], [669,2]])
+    assert.deepEqual([body.text, body.hitTiming, body.fps, body.solverPreference], [true, true, 60, 'strictExact'])
+    assert.match(await run('开始计算', 'score -s 1ex'), /组曲需要三首/)
+    assert.match(await run('开始计算', 'score 288'), /活动与所选活动不符/)
+    state.context = { eventId: 332, eventType: 'versus' }
+    assert.match(await run('开始计算', 'score -s 1ex,2hd,3sp'), /单曲活动/)
+    await run('开始计算', '最高分')
+    assert.equal(requests.at(-1).body.eventId, 332)
+    assert.equal(requests.at(-1).body.solverPreference, 'auto')
+    state.context = { eventId: 336, eventType: 'mission_live' }
+    const ptOnly = (await run('开始计算', 'score')).join('')
+    assert.match(ptOnly, /仅支持 PT 最大化/)
+    assert.doesNotMatch(ptOnly, /开始计算 (auto|score)/)
+    assert.equal(requests.filter(r => r.path === '/calcResult/team').length, 2)
+})
+
+test('medley PT goes directly from the first menu to one PT calculation, including the typed label', async t => {
+    const { run, requests, state } = await setup(t)
+    const qq = qqSession()
+    state.context = { eventId: 287, eventType: 'medley' }
+    state.reply = { status: 'ok', data: { mode: 'pt-maximize', eventId: 287, songCount: 3, items: picture } }
+    await run('开始计算', '287', player, 1, qq)
+    const command = qq.native[0].keyboard.content.rows[0].buttons[1].action.data
+    for (const args of [command.slice('开始计算 '.length), 'PT 最大化 287']) {
+        const reply = await run('开始计算', args, player, 1, qq)
+        assert.equal(reply[1].type, 'img')
+        assert.equal(requests.at(-1).body.mode, 'pt-maximize')
+        assert.equal(requests.at(-1).body.request.liveVariant, 'medley')
+    }
+    assert.equal(qq.native.length, 1)
+    assert.equal(requests.filter(r => r.path === '/calcResult/team').length, 2)
 })
 
 test('budgets accept whole seconds only and reject invalid jobs before announcing them', async t => {
@@ -310,19 +434,26 @@ test('QQ offers medley details only after progress and the result image', async 
     assert.deepEqual(requests.slice(count).map(r => r.path), ['/calcResult/context', '/calcResult/context'])
     assert.deepEqual(requests.at(-1).body, { mainServer: 0, playerId: 222, eventId: 287 })
     assert.equal(qq.native.length, 2)
-    assert.deepEqual(qq.native[0].keyboard.content.rows[0].buttons.map(b => b.action.data),
-        ['开始计算 auto 287 --server cn', '开始计算 fast 287 --server cn', '开始计算 full 287 --server cn'])
+    assert.deepEqual(qq.native[0].keyboard.content.rows[0].buttons.map(menuCommand),
+        ['开始计算 score 287 -f cn', '开始计算 pt 287 -f cn'])
     const menu = qq.native[1]
     assert.equal(menu.markdown.content.split('\n').length, 4)
-    const rows = menu.keyboard.content.rows.map(row => row.buttons)
-    assert.deepEqual(rows.map(row => row.map(b => b.render_data.label)), [['自动模式', '快速模式', '完整模式']])
-    assert.doesNotMatch(menu.markdown.content, /击打详情/)
-    assert.match(menu.markdown.content, /^<qqbot-at-user id="user" \/>/)
+    const goals = menu.keyboard.content.rows[0].buttons
+    assert.deepEqual(goals.map(b => b.render_data.label), ['分数最大化', 'PT 最大化'])
+    assert.equal(menuCommand(goals[1]), '开始计算 pt 287 -f jp -i 2')
+    assert.doesNotMatch(menu.markdown.content, /击打详情|qqbot-at-user/)
+    await run('开始计算', goals[0].action.data.slice('开始计算 '.length), player, 1, qq)
+    const submenu = qq.native[2]
+    assert.match(submenu.markdown.content, /分数最大化 · 选择搜索方式[\s\S]*可能漏掉更高分/)
+    assert.doesNotMatch(submenu.markdown.content, /qqbot-at-user/)
+    const rows = submenu.keyboard.content.rows.map(row => row.buttons)
+    assert.deepEqual(rows.map(row => row.map(b => b.render_data.label)), [['自动模式', '快速模式', '完整模式'], ['返回上一步']])
+    assert.equal(requests.at(-1).path, '/calcResult/context')
     assert.equal(qq.sent.length, 0)
     for (const [i, button] of rows[0].entries()) {
         assert.deepEqual(button.action.permission, { type: 0, specify_user_ids: ['user'] })
         const [name, ...args] = button.action.data.split(' ')
-        await run(name, args.join(' '))
+        await run(name, args.join(' '), player, 1, qqSession())
         assert.equal(requests.at(-1).body.solverPreference, ['auto', 'fastApproximate', 'strictExact'][i])
         assert.equal(requests.at(-1).body.hitTiming, false)
         assert.equal(requests.at(-1).body.fps, 60)
@@ -335,17 +466,19 @@ test('QQ offers medley details only after progress and the result image', async 
     assert.equal(qq.sent.length, 2)
     assert.equal(qq.sent[0], '开始计算（最大 3 分钟），请稍等。')
     assert.equal(qq.sent[1][1].type, 'img')
-    assert.equal(qq.native.length, 3)
-    assert.match(qq.native[2].markdown.content, /本次已启用击打优化。/)
-    assert.match(qq.native[2].markdown.content, /^\*\*击打详情/)
-    assert.equal(qq.native[2].msg_seq, 3)
-    const follow = qq.native[2].keyboard.content.rows[0].buttons
+    assert.equal(qq.native.length, 4)
+    const detail = qq.native.at(-1)
+    assert.match(detail.markdown.content, /本次已启用击打优化。/)
+    assert.match(detail.markdown.content, /分数最大化的基础上微调按键时机/)
+    assert.match(detail.markdown.content, /^\*\*击打详情/)
+    assert.equal(detail.msg_seq, 3)
+    const follow = detail.keyboard.content.rows[0].buttons
     assert.deepEqual(follow.map(b => b.action.data), [1, 2, 3].map(slot => `/击打详情 ${calculationId} ${slot}`))
     assert.ok(follow.every(b => b.action.permission.type === 2))
-    assert.doesNotMatch(qq.native[2].markdown.content, /222|主队|绑定|玩家|昵称/)
+    assert.doesNotMatch(detail.markdown.content, /222|主队|绑定|玩家|昵称/)
 })
 
-test('single-song menus for both event types expose regular and timing, then detail after calculation', async t => {
+test('single-song menus put score and PT first; score starts immediately without a solver menu', async t => {
     const { run, requests, state } = await setup(t)
     for (const eventType of ['versus', 'challenge']) {
         const qq = qqSession()
@@ -355,19 +488,300 @@ test('single-song menus for both event types expose regular and timing, then det
         const rows = menu.keyboard.content.rows.map(row => row.buttons)
         assert.equal(menu.markdown.content.split('\n').length, 4)
         assert.doesNotMatch(menu.markdown.content, /自动模式|快速模式|完整模式|击打计算|击打详情/)
-        assert.deepEqual(rows.map(row => row.map(b => b.render_data.label)), [['常规模式', '击打优化']])
-        assert.deepEqual(rows.flat().map(b => b.action.data), [
-            '开始计算 auto 332 --server cn', '开始计算 auto 332 --timing --server cn',
+        const challenge = eventType === 'challenge'
+        assert.deepEqual(rows.map(row => row.map(b => b.render_data.label)), [['分数最大化', 'PT 最大化'],
+            ['击打优化', ...(challenge ? ['PT·挑战CP'] : []), 'PT·自由']])
+        assert.match(menu.markdown.content, /击打优化在分数最大化的基础上微调按键时机/)
+        assert.deepEqual(rows.flat().map(menuCommand), [
+            '开始计算 auto 332 -f cn', '开始计算 pt 332 -f cn',
+            '开始计算 auto 332 -t -f cn', ...(challenge ? ['开始计算 pt 332 -f cn -v CP'] : []),
+            '开始计算 pt 332 -f cn -v 自由',
         ])
         state.reply = { status: 'ok', data: { eventId: 332, songCount: 1, calculationId, items: picture } }
-        await run('开始计算', 'auto 332 --timing --server cn', player, 1, qq)
-        assert.equal(requests.at(-1).body.hitTiming, true)
+        const before = requests.length
+        await run('开始计算', rows[0][0].action.data.slice('开始计算 '.length), player, 1, qq)
+        assert.deepEqual(requests.slice(before).map(r => r.path), ['/calcResult/team'])
+        assert.equal(requests.at(-1).body.hitTiming, false)
+        assert.equal(requests.at(-1).body.solverPreference, 'auto')
         const [follow] = qq.native[1].keyboard.content.rows
         assert.deepEqual(follow.buttons.map(b => b.action.data), [`击打详情 ${calculationId}`])
         assert.deepEqual(follow.buttons[0].action.permission, { type: 2 })
+        await run('开始计算', rows[1][0].action.data.slice('开始计算 '.length), player, 1, qq)
+        assert.equal(requests.at(-1).body.hitTiming, true)
     }
     state.reply = { status: 'ok', data: { eventId: 332, eventType: 'unknown' } }
     assert.match(await run('开始计算'), /活动类型/)
+})
+
+test('PT-only menus preserve the binding, event and budget; PT images have no misleading detail button', async t => {
+    const { run, requests, state } = await setup(t, { calcBackendUrl: true, RemoteDBSwitch: true })
+    for (const eventType of ['live_try', 'mission_live', 'festival']) {
+        const qq = qqSession()
+        state.context = { eventId: 335, eventType }
+        await run('开始计算', '335 -d 45 -i 2', player, 1, qq)
+        const buttons = qq.native[0].keyboard.content.rows.flatMap(row => row.buttons)
+        assert.deepEqual(buttons.map(b => b.render_data.label), ['PT 最大化', 'PT·自由'])
+        assert.deepEqual(buttons[0].action.permission, { type: 0, specify_user_ids: ['user'] })
+        const mission = eventType === 'mission_live'
+        if (mission) {
+            assert.match(qq.native[0].markdown.content, /任务 LIVE.*支援乐队综合力/)
+            assert.ok(buttons.every(b => !b.action.data.includes('300000')))
+        } else assert.ok(buttons.every(b => !b.action.data.includes('--support')))
+        state.reply = { status: 'ok', data: { mode: 'pt-maximize', eventId: 335, songCount: 1, items: picture } }
+        await run('开始计算', buttons[0].action.data.slice('开始计算 '.length), player, 1, qq)
+        assert.equal(qq.sent.length, 0)
+        const choose = async (label, input) => {
+            const button = qq.native.at(-1).keyboard.content.rows.flatMap(r => r.buttons).find(b => b.render_data.label === label)
+            assert.ok(button, label)
+            const command = button.action.data.split(' ').slice(1)
+            if (input) command[command.length - 1] = input
+            return run('PT向导', command.join(' '), player, 1, qq)
+        }
+        if (mission) {
+            const card = qq.native.at(-1)
+            assert.match(card.markdown.content, /290000 改为.*实际的支援乐队综合力.*没有支援请填 0/)
+            assert.doesNotMatch(card.markdown.content, /qqbot-at-user/)
+            assert.match(card.keyboard.content.rows[0].buttons[0].action.data, /^PT向导 [a-f0-9]{10} 支援 290000$/)
+            await choose('填写支援综合力', '282999')
+        }
+        const festival = eventType === 'festival'
+        if (festival) await choose('队伍未获胜')
+        const output = festival ? await choose('第2名') : await choose('四人统一', '310000/140/6.5')
+        assert.equal(requests.at(-1).path, '/compute/calcResult/team')
+        assert.deepEqual(requests.at(-1).body, {
+            playerId: 222, mainServer: 0, binding: { platform: 'qq', userId: 'user' }, eventId: 335,
+            mode: 'pt-maximize', request: festival ? { liveVariant: 'festival', festival: { teamRank: 1, won: false } }
+                : { liveVariant: 'cooperative', cooperative: { teammates: { expectedStat: 310000, leaderScoreUp: 1.4, leaderSkillDuration: 6.5 } },
+                    ...(mission && { missionSupportPtBonus: 94 }) }, ...(mission && { supportBand: 282999 }),
+            budgetSeconds: 45, useEasyBG: true, compress: false, text: false,
+        })
+        assert.equal(output[1].type, 'img')
+        assert.deepEqual(qq.sent, ['开始计算（最大 45 秒），请稍等。'])
+        assert.equal(qq.native.length, mission || festival ? 3 : 2)
+    }
+})
+
+test('all temporary chart flags are equivalent, including short PT, gear, profile and detail options', async t => {
+    const { run, state, requests, app } = await setup(t)
+    state.reply = { status: 'ok', data: [] }
+    for (const [name, args] of [['开始计算', 'auto'], ['开始计算', 'pt -v CP'], ['组队PT', '-v CP'],
+        ['队伍PT', '-a -c 1,2,3,4,5 -g 1/cool/visual'], ['组队控分', '100 500']]) {
+        let first
+        for (const flag of ['-s', '--song', '--songs']) {
+            await run(name, `${args} -e 329 -f jp -i 2 ${flag} 123ex`)
+            const { body } = requests.at(-1)
+            assert.deepEqual(body.songs, [{ songId: 123, difficulty: 3 }])
+            assert.equal(body.mainServer, 0)
+            assert.equal(body.playerId, 222)
+            assert.deepEqual(body, first ??= body)
+            assert.equal(body.save, undefined)
+        }
+    }
+    const before = requests.length
+    assert.match(await run('开始计算', 'pt --song 1ex -s 2hd'), /选曲请只填写一次/)
+    assert.match(await run('组队PT', '-u 1/2/3 --mates 4/5/6'), /队友参数请只填写一次/)
+    assert.match(await run('组队PT', '-b 20000 --support 0'), /支援乐队综合力/)
+    assert.equal(requests.length, before)
+    const parse = (name, input) => app.$commander.resolve(name).parse(input).options
+    assert.deepEqual(parse('添加卡牌', '-s 3 -b 2 -a 1 -t 0 -e 01'),
+        { skill_level: 3, break_rank: 2, illust: '1', training: '0', episodes: '01' })
+    assert.deepEqual(parse('击打详情', '-k 2 -x -m'), { slot: 2, text: true, mirror: true })
+    assert.deepEqual(parse('查组队', '-p 3 -f cn'), { plan: 3, server: 'cn' })
+})
+
+test('cooperative wizard collects four people, keeps the chart, guards steps and submits exactly once', async t => {
+    const { run, state, requests } = await setup(t)
+    const qq = { ...qqSession(), stripped: { prefix: '/' } }
+    state.context = { eventId: 329, eventType: 'challenge' }
+    state.reply = { status: 'ok', data: { mode: 'pt-maximize', eventId: 329, songCount: 1, items: picture } }
+    const buttons = () => qq.native.at(-1).keyboard.content.rows.flatMap(row => row.buttons)
+    function entry(label, value) {
+        const button = buttons().find(b => b.render_data.label === label)
+        assert.ok(button, label)
+        assert.equal(button.action.permission.type, 0)
+        assert.match(button.action.data, /^\/PT向导 [a-f0-9]{10} /)
+        assert.ok(button.action.data.length <= 36)
+        let args = button.action.data.slice('/PT向导 '.length)
+        if (value != null) args = args.replace(/ [^ ]+$/, ' ' + value)
+        return args
+    }
+    const next = (args, extra) => run('PT向导', args, player, 1, { ...qq, ...extra })
+    await run('开始计算', 'pt 329 -d 30 -i 2 -s 1ex', player, 1, qq)
+    assert.match(qq.native[0].markdown.content, /队友参数必填/)
+    assert.deepEqual(buttons().slice(0, 2).map(b => b.render_data.label), ['四人统一', '分别填写'])
+    const first = entry('四人统一', '999999/130/7')
+    assert.match(await next(first, { userId: 'another' }), /失效|不属于/)
+    assert.match(await next(first, { channelId: 'elsewhere' }), /失效|不属于/)
+    await next(entry('改最低综合力', '0'))
+    await next(entry('改队长'))
+    await next(entry('队友 2'))
+    assert.match(await next(first), /失效/)
+    await next(entry('分别填写', '280001/125/6.5'))
+    await next(entry('填写队友 2', 'bad'))
+    assert.match(qq.native.at(-1).markdown.content, /队友 2\/4.*\n队友参数请填/)
+    await next(entry('填写队友 2', '280002/130%/7'))
+    await next(entry('填写队友 3', '280003/135/7'))
+    assert.deepEqual(requests.map(r => r.path), ['/calcResult/context'])
+    assert.equal(qq.sent.length, 0)
+    assert.ok(qq.native.every(m => !m.markdown.content.includes('qqbot-at-user')))
+    const last = entry('填写队友 4', '280004/140/7')
+    const image = await next(last)
+    assert.equal(image[1].type, 'img')
+    assert.match(await next(last), /失效/)
+    assert.deepEqual(requests.map(r => r.path), ['/calcResult/context', '/calcResult/team'])
+    const { request, budgetSeconds, songs, playerId, mainServer } = requests[1].body
+    assert.deepEqual([budgetSeconds, playerId, mainServer], [30, 222, 0])
+    assert.deepEqual(songs, [{ songId: 1, difficulty: 3 }])
+    assert.equal(request.minimumPersonalStat, 0)
+    assert.deepEqual(request.cooperative.leaderSelection, { mode: 'specified', playerIndex: 2 })
+    assert.deepEqual(request.cooperative.teammates.map(m => [m.expectedStat, m.leaderScoreUp, m.leaderSkillDuration]),
+        [[280001, 1.25, 6.5], [280002, 1.3, 7], [280003, 1.35, 7], [280004, 1.4, 7]])
+    assert.equal(qq.sent.length, 1)
+})
+
+test('PT guide has a text fallback, cancellation, expiry and final account check; non-coop modes skip teammates', async t => {
+    const { run, state, requests } = await setup(t, { qqButtons: 'off' })
+    const session = { ...qqSession(), stripped: { prefix: '!' } }
+    state.context = { eventId: 335, eventType: 'live_try' }
+    state.reply = { status: 'ok', data: { items: picture } }
+    const guide = async () => (await run('组队PT', '-s 2hd', player, 1, session)).join('')
+    const token = text => text.match(/!PT向导 (\w+) 统一/)[1]
+    const first = token(await guide())
+    assert.match(await run('PT向导', first + ' 取消', player, 1, session), /已取消/)
+    assert.match(await run('PT向导', first + ' 统一 1/2/3', player, 1, session), /失效/)
+    const second = token(await guide())
+    assert.match(await run('PT向导', second + ' 统一 1/2/3', { ...player, userPlayerIndex: 0 }, 1, session), /绑定账号已变更/)
+    const third = token(await guide())
+    const now = Date.now()
+    const clock = t.mock.method(Date, 'now', () => now + 600001)
+    assert.match(await run('PT向导', third + ' 统一 1/2/3', player, 1, session), /失效/)
+    clock.mock.restore()
+    assert.ok(requests.every(r => r.path.endsWith('/context')))
+    const final = token(await guide())
+    await run('PT向导', final + ' 统一 300000/130/7', player, 1, session)
+    assert.equal(requests.at(-1).path, '/calcResult/pt-maximize')
+    assert.equal(requests.at(-1).body.request.cooperative.teammates.expectedStat, 300000)
+    assert.equal((await run('组队PT', '-v 自由', player, 1, session))[1].type, 'img')
+    assert.equal(requests.at(-1).body.request.cooperative, undefined)
+    state.context = { eventId: 332, eventType: 'versus' }
+    const rank = await guide()
+    assert.match(rank, /对邦.*名次/)
+    assert.doesNotMatch(rank, /队友|胜负/)
+    await run('PT向导', rank.match(/!PT向导 (\w+ 名次 5)/)[1], player, 1, session)
+    assert.equal(requests.at(-1).body.request.versus.teamRank, 4)
+    assert.equal(session.native.length, 0)
+})
+
+test('mission support text fallback keeps the prefill editable and only submits the confirmed power', async t => {
+    const { run, requests, state, beforeSend, source } = await setup(t, { qqButtons: 'off', teamReplyMode: 'both' })
+    const qq = { ...qqSession(), stripped: { prefix: '/' } }
+    state.context = { eventId: 336, eventType: 'mission_live' }
+    state.reply = { status: 'ok', data: { mode: 'pt-maximize', eventId: 336, songCount: 1, items: picture } }
+    const guide = await run('开始计算', 'pt 336 -v 自由', player, 1, qq)
+    const text = guide.join('')
+    assert.match(text, /290000 改为.*实际的支援乐队综合力/)
+    const token = text.match(/\/PT向导 ([a-f0-9]{10}) 支援 290000」/)[1]
+    const outgoing = { elements: h.normalize(guide) }
+    await beforeSend(outgoing, { session: source() })
+    assert.ok(!outgoing.elements.some(e => e.type === 'at'))
+    assert.equal(qq.native.length, 0)
+    assert.match(await run('PT向导', token + ' 支援 290000', player, 1, { ...qq, userId: 'stranger' }), /不属于你/)
+    assert.deepEqual(requests.map(r => r.path), ['/calcResult/context'])
+    assert.equal(qq.sent.length, 0)
+    await run('PT向导', token + ' 支援 0', player, 1, qq)
+    assert.equal(requests.at(-1).body.supportBand, 0)
+    assert.equal(requests.at(-1).body.request.missionSupportPtBonus, 0)
+})
+
+test('direct PT and partial guides only ask for missing data, with no example teammates submitted', async t => {
+    const { run, requests, state } = await setup(t)
+    const qq = { ...qqSession(), isDirect: true }
+    qq.bot.internal.sendPrivateMessage = qq.bot.internal.sendMessage
+    state.reply = { status: 'ok', data: { items: picture } }
+    state.context = { eventId: 336, eventType: 'mission_live' }
+    const buttons = () => qq.native.at(-1).keyboard.content.rows.flatMap(row => row.buttons)
+    await run('组队PT', '336 -b 0 -l 随机', player, 1, qq)
+    assert.ok(buttons().slice(0, 2).every(b => !b.action.enter && b.action.data.endsWith('综合力/加分/秒数')))
+    assert.equal(requests.at(-1).path, '/calcResult/context')
+    await run('组队PT', '336 -u 1/2/3|4/5/6|7/8/9|10/11/12', player, 1, qq)
+    assert.equal(buttons()[0].render_data.label, '填写支援综合力')
+    assert.match(buttons()[0].action.data, / 支援 290000$/)
+    assert.equal(buttons()[0].action.enter, false)
+    const reply = await run('PT向导', buttons()[0].action.data.split(' ').slice(1, -1).join(' ') + ' 282999', player, 1, qq)
+    assert.equal(reply[1].type, 'img')
+    assert.equal(requests.at(-1).body.supportBand, 282999)
+    assert.equal(requests.at(-1).body.request.cooperative.teammates.length, 4)
+    const count = requests.length
+    await run('组队PT', '-b 0 --mate 280000/120/5 -n 0 -l 3', player, 1, qq)
+    assert.equal(requests.length, count + 1)
+    assert.equal(requests.at(-1).body.request.cooperative.leaderSelection.playerIndex, 3)
+    state.context = { eventId: 324, eventType: 'festival' }
+    await run('组队PT', '324 -r 2', player, 1, qq)
+    assert.equal(buttons()[0].render_data.label, '队伍获胜')
+    await run('PT向导', buttons()[0].action.data.split(' ').slice(1).join(' '), player, 1, qq)
+    assert.deepEqual(requests.at(-1).body.request.festival, { teamRank: 1, won: true })
+    assert.throws(() => ptRequest({ mode: '协力' }, 3, false, true), /必须填写队友参数/)
+    assert.throws(() => ptRequest({ mates: '1/2/3|4/5/6' }, 3, false), /四组/)
+})
+
+test('mission support accepts raw power in both PT commands and catches errors before submission', async t => {
+    const { run, requests, state } = await setup(t)
+    state.context = { eventId: 336, eventType: 'mission_live' }
+    state.reply = { status: 'ok', data: { mode: 'pt-maximize', eventId: 336, songCount: 1, items: picture } }
+    for (const [name, prefix] of [['开始计算', 'pt -v 自由 '], ['组队PT', '-v 自由 ']]) {
+        for (const input of ['--support 282999', '支援282999', '支援乐队综合力 282999', '支援：282999']) {
+            const reply = await run(name, `${prefix}336 ${input}`)
+            assert.equal(reply[1].type, 'img')
+            assert.equal(requests.at(-1).body.supportBand, 282999)
+            assert.equal(requests.at(-1).body.request.missionSupportPtBonus, 94)
+        }
+        await run(name, prefix + '336 支援0')
+        assert.equal(requests.at(-1).body.request.missionSupportPtBonus, 0)
+        const count = requests.length
+        for (const invalid of ['支援', '支援-1', '支援1.5', '支援10000001', '支援0 --support 1', '支援1 支援2', '--support 1 --support 2']) {
+            assert.match(await run(name, prefix + '336 ' + invalid), /支援乐队综合力/)
+        }
+        assert.equal(requests.length, count)
+    }
+    assert.match(await run('开始计算', 'auto -s 支援282999', player, 5), /临时曲目/)
+})
+
+test('PT mode sends scenario options, shows the distribution and never accepts score runs as PT', async t => {
+    const { run, requests, state } = await setup(t)
+    for (const input of ['pt full', 'pt --timing', 'pt -s 保存', 'auto --mode 自由', 'pt --mode CP --min-stat 1',
+        'pt --mode 协力 --leader 5', 'pt --mode 5v5 --rank 0', 'pt --mode 5v5 --outcome 平']) {
+        assert.match(await run('开始计算', input), /模式|不支持|仅适用|队长|名次|胜负|临时曲目/)
+    }
+    assert.deepEqual(requests, [])
+    assert.match(await run('开始计算', 'pt'), /PT 最大化结果不完整/)
+    const team = { teamCardIds: [1, 2, 3, 4, 5], captainCardId: 1, totalStat: 255000,
+        items: { band: '1', attribute: 'happy', magazine: 'technique' }, evaluation: {
+            averagePt: { ptSum: 505, sampleCount: 2 }, minPt: 252, maxPt: 253,
+            scoreDistribution: { minScore: 1000, maxScore: 1100, scoreSum: 2100, sampleCount: 2 },
+            recommendedTeamCardIds: [4, 3, 1, 2, 5],
+        } }
+    const songs = [{ songId: 1, difficulty: 3 }]
+    const request = { liveVariant: 'cooperative', minimumPersonalStat: 0, missionSupportPtBonus: 94,
+        cooperative: { teammates: { expectedStat: 300000, leaderScoreUp: 1.3, leaderSkillDuration: 7 },
+            leaderSelection: { mode: 'specified', playerIndex: 2 } } }
+    state.reply = { status: 'ok', data: { mode: 'pt-maximize', eventId: 335, songCount: 1,
+        result: { eventId: 335, liveVariant: 'cooperative', scenario: request, songs, team, rewards: [{ label: '3 火', pt: 3788 }] } } }
+    const text = await run('开始计算', '335 PT最大化 --text --songs 1ex --mode 协力 --min-stat 0 --support 282000 --mates 300000/130/7 --leader 2')
+    assert.deepEqual(requests.at(-1).body.request, request)
+    assert.deepEqual(requests.at(-1).body.songs, songs)
+    assert.equal(requests.at(-1).body.text, true)
+    assert.match(text, /基础 PT 期望 252\.5（252–253）/)
+    assert.match(text, /3 火 3788 PT/)
+    assert.match(text, /协力队长：队友 2/)
+    assert.match(text, /支援乐队综合力 282000（\+94 PT）/)
+    assert.match(text, /平均分 1050/)
+    assert.match(text, /--cards 4,3,1,2,5/)
+    assert.doesNotMatch(text, /击打详情|计算 ID/)
+    await run('开始计算', 'PT --mode 5v5 --rank 3 --outcome 负 --text')
+    assert.deepEqual(requests.at(-1).body.request, { liveVariant: 'festival', festival: { teamRank: 2, won: false } })
+    state.context = { eventId: 335, eventType: 'challenge' }
+    await run('开始计算', 'pt --mode 协力 --leader 随机 -u 300000/130/7 --text')
+    assert.deepEqual(requests.at(-1).body.request.cooperative, { teammates: request.cooperative.teammates, leaderSelection: { mode: 'random' } })
 })
 
 test('micro command defaults to active ranking songs and accepts temporary song names, IDs and difficulties', async t => {
@@ -461,7 +875,7 @@ test('mirror survives song selection, medley slots and public links without dupl
     const qq = qqSession()
     const buttons = () => qq.native.at(-1).keyboard.content.rows.flatMap(r => r.buttons.map(b => b.action.data))
     await run('开始计算', '-m', player, 1, qq)
-    assert.ok(buttons().every(cmd => cmd.includes(' -m')))
+    assert.ok(buttons().every(cmd => cmd.includes(' -m') === !cmd.startsWith('开始计算 pt ')))
     await run('开始计算', 'auto --timing -m', player, 1, qq)
     assert.equal('mirror' in requests.at(-1).body, false)
     assert.equal(buttons()[1], `击打详情 ${calculationId} 2 -m`)
@@ -592,6 +1006,7 @@ test('ranking song confirmation is personal and keeps event, chart, slot, displa
     assert.equal(qq.sent.length, 0)
     assert.equal(qq.native.length, 1)
     assert.match(qq.native[0].markdown.content, /击打优化.*332/)
+    assert.match(qq.native[0].markdown.content, /固定当前阵容.*分数最大化的基础上微调按键时机/)
     assert.doesNotMatch(qq.native[0].markdown.content, /222|主队|绑定|玩家|昵称/)
     const buttons = qq.native[0].keyboard.content.rows.flatMap(row => row.buttons)
     assert.deepEqual(buttons.map(b => b.render_data.label), ['1. Amore EX', '2. FIRE BIRD SP'])
@@ -676,6 +1091,41 @@ test('only account-based requests forward the verified remote binding', async t 
     state.remote = { status: 'fail' }
     assert.match(await run('击打计算', '-i 2', player, 1, session), /读取玩家绑定失败/)
     assert.deepEqual(requests.slice(count).map(r => r.path), Array(3).fill('/user/getUserData'))
+})
+
+test('the hidden live player override uses the specified profile without a player binding', async t => {
+    const { run, requests, state, app } = await setup(t, { RemoteDBSwitch: true })
+    const unbound = { mainServer: 3, defaultMirrorChart: true, userPlayerList: [] }
+    state.remote.data = unbound
+    state.reply = { status: 'ok', data: { items: picture } }
+    const command = app.$commander.resolve('微操计算')
+    assert.doesNotMatch([command.declaration, command._usage, ...command._examples,
+        ...Object.values(command._options).map(option => option.syntax)].join('\n'), /-pid/)
+
+    await run('微操计算', '-pid 3000000000 801 ex -n -60', unbound)
+    assert.equal(requests.at(-1).path, '/calcResult/micro')
+    assert.deepEqual(requests.at(-1).body, { playerId: 3000000000, mainServer: 3, songId: 801,
+        difficulty: 3, normal: true, fps: 60, mirror: true, useEasyBG: true, compress: false })
+
+    state.remote = { status: 'fail' }
+    state.reply = { status: 'ok', data: { eventId: 332, choices: [{ songId: 187, name: 'FIRE BIRD', difficulty: 4, slot: 2 }] } }
+    const choice = await run('微操计算', '--server jp -pid 4242424242 -n', unbound)
+    assert.equal(requests.at(-1).body.mainServer, 0)
+    assert.equal(requests.at(-1).body.playerId, 4242424242)
+    assert.match(choice, /FIRE BIRD SP（歌曲 ID 187，--slot 2）/)
+    assert.doesNotMatch(choice, /-pid|4242424242/)
+
+    state.reply = { status: 'ok', data: { items: picture } }
+    await run('微操计算', '187 sp -e 332 --slot 2 --server jp -pid 4242424242 -n', unbound)
+    assert.deepEqual(requests.at(-1).body, { playerId: 4242424242, mainServer: 0, songId: 187, eventId: 332,
+        slot: 2, difficulty: 4, normal: true, fps: 120, mirror: true, useEasyBG: true, compress: false })
+
+    const count = requests.length
+    for (const input of ['-pid', '-pid 0', '-pid -n 801 ex', '-pid 9007199254740992',
+        '-pid 45678 -pid 4242424242', '-pid 4242424242 -i 1', `-pid 4242424242 ${calculationId}`]) {
+        assert.match(await run('微操计算', input, unbound), /玩家 ID/)
+    }
+    assert.equal(requests.length, count)
 })
 
 test('shared links require neither a local binding nor a remote lookup, even with legacy flags', async t => {
@@ -791,6 +1241,7 @@ test('text and temporary-song calculation links to the run without an editing pr
     } } }
     const output = await run('开始计算', '-t --songs 684sp --text --server jp -i 2')
     assert.match(output, /击打优化/)
+    assert.match(output, /分数最大化的基础上微调按键时机/)
     assert.match(output, /技能位 1>2>3>4>5>3/)
     assert.doesNotMatch(output, /击打方案|编辑|保留|主队|绑定|玩家|222/)
     assert.match(output, /计算 ID T0123456789ab .*击打详情 T0123456789ab」/)
@@ -925,7 +1376,7 @@ test('invalid input fails before writing player data', async t => {
         ['删除卡牌', '', /卡牌 ID/], ['删除卡牌', 'all --server jp -i 3', /序号/],
         ['添加卡牌', '-s 6 100', /技能等级/], ['添加卡牌', '-b 5 100', /突破/],
         ['添加卡牌', '2164 --episodes 21', /剧情/], ['选择歌曲', '10 900 ex', /曲位/],
-        ['组队控分', '100 99', /高于/], ['组队PT', '--mode 对邦', /名次/],
+        ['组队控分', '100 99', /高于/], ['组队PT', '--mode 对邦 -r 6', /名次/],
         ['队伍PT', '--cards 1,2,3,4,1 --items 1/pure/visual', /重复/],
         ['开始计算', '--songs 30x', /临时曲目/], ['开始计算', '--songs 30ex,123ex', /临时选曲/], ['开始计算', '--solver nope', /求解方式/],
     ]) assert.match(await run(name, arg), expected)
@@ -934,12 +1385,14 @@ test('invalid input fails before writing player data', async t => {
 
 test('temporary songs and PT parameters reach JSON routes, including Auto and all four server modes', async t => {
     const { run, state, requests } = await setup(t)
-    state.reply = { status: 'ok', data: [] }
-    await run('开始计算', '--songs 232ex,86sp,669hd --solver fast')
+    state.context = { eventId: 329, eventType: 'challenge' }
+    const score = await run('开始计算', '--songs 232ex,86sp,669hd --solver fast')
+    assert.ok(score.some(item => item.type === 'img'))
     assert.equal(requests.at(-1).path, '/calcResult/team')
-    assert.equal(requests.at(-1).body.text, true)
+    assert.equal(requests.at(-1).body.text, false)
     assert.equal(requests.at(-1).body.solverPreference, 'fastApproximate')
     assert.deepEqual(requests.at(-1).body.songs.map(x => x.difficulty), [3, 4, 2])
+    state.reply = { status: 'ok', data: [] }
     await run('组队PT', '329 --songs 1ex --mode 协力 --mates 300000/130/7 --min-stat 200000')
     assert.equal(requests.at(-1).path, '/calcResult/pt-maximize')
     assert.deepEqual(requests.at(-1).body.request, { liveVariant: 'cooperative', minimumPersonalStat: 200000,
@@ -958,6 +1411,63 @@ test('temporary songs and PT parameters reach JSON routes, including Auto and al
     assert.equal(ptRequest({ mode: 'CP' }, 3, false).liveVariant, 'challenge_cp')
     assert.equal(songMask('123'), 7)
     assert.equal(temporarySongs('1:0,2nm')[0].difficulty, 0)
+})
+
+test('fixed PT evaluations and Auto plans use images by default and still accept text or legacy responses', async t => {
+    const { run, requests, state } = await setup(t)
+    const team = { teamCardIds: [1, 2, 3, 4, 5], totalStat: 252000, items: { band: '1', attribute: 'cool', magazine: 'visual' } }
+    const song = { songId: 684, difficulty: 4 }
+    const evaluation = { eventId: 317, liveVariant: 'solo', songs: [song], scoreMode: { mode: 'auto' },
+        team: { ...team, captainCardId: 3, evaluation: { averagePt: { ptSum: 100, sampleCount: 1 }, minPt: 100, maxPt: 100,
+            scoreDistribution: { minScore: 400, maxScore: 400 } } } }
+    const plans = [{ ...team, targetDeltaPt: 425, playCount: 1, totalFireCost: 1,
+        plays: [{ ...song, fireMultiplier: 5, pt: 425, count: 1 }] }]
+    for (const [name, args, path, raw, pattern] of [
+        ['队伍PT', '-a -c 1,2,3,4,5 -g 1/cool/visual', 'pt-evaluate', evaluation, /指定队伍 · Auto/],
+        ['组队控分', '99575 100000', 'score-range', plans, /每局 1 火、425 PT/],
+    ]) {
+        state.reply = { status: 'ok', data: { items: picture } }
+        assert.equal((await run(name, args))[1].type, 'img')
+        const image = requests.at(-1)
+        assert.equal(image.path, `/calcResult/${path}`)
+        assert.equal(image.body.image, true)
+        assert.equal(image.body.useEasyBG, true)
+        assert.equal(image.body.compress, false)
+        state.reply = { status: 'ok', data: raw }
+        const fallback = await run(name, args)
+        assert.match(fallback, pattern)
+        for (const flag of ['-x', '--text']) {
+            assert.equal(await run(name, `${args} ${flag}`), fallback)
+            assert.equal(requests.at(-1).body.image, undefined)
+        }
+    }
+    assert.equal(requests.length, 8)
+})
+
+test('组队PT and its aliases request a result image even for temporary songs, with opt-in text and old-server fallback', async t => {
+    const { run, requests, state } = await setup(t)
+    state.context = { eventId: 329, eventType: 'challenge' }
+    state.reply = { status: 'ok', data: { items: picture } }
+    for (const name of ['组队pt', 'PT组队']) {
+        const image = await run(name, '329 --songs 1ex --mode CP')
+        assert.equal(image[1].type, 'img')
+        assert.equal(requests.at(-1).path, '/calcResult/pt-maximize')
+        assert.deepEqual(requests.at(-1).body, { mainServer: 3, playerId: 333, eventId: 329, image: true,
+            useEasyBG: true, compress: false, songs: [{ songId: 1, difficulty: 3 }], request: { liveVariant: 'challenge_cp' } })
+    }
+    state.reply = { status: 'ok', data: { mode: 'pt-maximize', eventId: 329, songCount: 1, items: picture } }
+    assert.equal((await run('开始计算', 'pt 329 --songs 1ex --mode CP'))[1].type, 'img')
+    assert.equal(requests.at(-1).body.text, false)
+    state.reply = { status: 'ok', data: { eventId: 329, liveVariant: 'solo', songs: [{ songId: 1, difficulty: 3 }],
+        team: { teamCardIds: [1, 2, 3, 4, 5], captainCardId: 3, totalStat: 295000,
+            items: { band: '1', attribute: 'cool', magazine: 'visual' }, evaluation: {
+                averagePt: { ptSum: 100, sampleCount: 1 }, minPt: 100, maxPt: 100,
+                scoreDistribution: { minScore: 400, maxScore: 400 },
+            } } } }
+    const text = await run('组队PT', '329 -v 自由 --text')
+    assert.match(text, /--cards 1,2,3,4,5 --items 1\/cool\/visual/)
+    assert.equal(requests.at(-1).body.image, undefined)
+    assert.equal(await run('组队PT', '329 -v 自由'), text)
 })
 
 test('noSpace, help, opt-out and backend failures work independently of the original control-score command', async t => {
@@ -1041,7 +1551,7 @@ test('team reply preferences cover native keyboards and ordinary Koishi results 
         const session = qqSession()
         await run('开始计算', '', player, 1, session)
         const menu = session.native[0]
-        assert.equal(menu.markdown.content.includes('<qqbot-at-user id="user" />'), at)
+        assert.doesNotMatch(menu.markdown.content, /qqbot-at-user/)
         assert.equal(menu.message_reference?.message_id, quote ? 'msg' : undefined)
         state.reply = picture.slice(1)
         const message = await run('组队计算', '287', player, 1, {

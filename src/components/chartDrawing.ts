@@ -1,10 +1,18 @@
 import { join } from 'node:path'
 import { type CanvasRenderingContext2D as Context, type Image, loadImage } from 'skia-canvas'
 import { drawCrispImage } from '../image/resample'
+import type { FeverRange } from './previewChart'
 
 const skins = ['Single', 'SingleOff', 'Skill', 'Long', 'Tick', 'Flick', 'FlickTop', 'LeftArrow', 'LeftArrowEnd', 'RightArrow', 'RightArrowEnd'] as const
 type Sprites = Record<typeof skins[number], Image>
 let sprites: Promise<Sprites>
+
+export const chartBackground = {
+    field: '#02060c',
+    lane: '#060d17',
+    centerLane: '#0d1929',
+} as const
+
 export function loadSprites(assetsRootPath: string) {
     return sprites ??= Promise.all(skins.map(async name => [
         name, await loadImage(join(assetsRootPath, 'SongChart', 'note', name + '.png')),
@@ -47,6 +55,20 @@ export function drawNote(ctx: Context, images: Sprites, row: Glyph, x: number, y
         ctx.lineWidth = lane / 16
         ctx.stroke()
     }
+}
+
+export const feverRailColor = '#d3aa65'
+
+// Use the same 4 px outline as the existing left lane edge.
+export function drawFeverRail(ctx: Context, fever: FeverRange | undefined, column: {
+    start: number, end: number, left: number, y: (time: number) => number
+}) {
+    if (!fever) return
+    const start = Math.max(fever.start, column.start)
+    const end = Math.min(fever.end, column.end)
+    if (start >= end) return
+    ctx.fillStyle = feverRailColor
+    ctx.fillRect(column.left - 2, column.y(end), 4, column.y(start) - column.y(end))
 }
 
 // Both renderers use the entire column for time. Do not extend the

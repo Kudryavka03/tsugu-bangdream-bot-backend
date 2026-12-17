@@ -19,6 +19,34 @@ export type PreviewEvent =
     | (Point & { type: 'Single' | 'Directional' })
     | { type: 'Slide' | 'Long'; connections: Point[]; curveControls?: Control[] };
 
+export type FeverRange = { start: number; end: number };
+
+export function getFeverBeats(chart: readonly { type: string; beat?: number; data?: string }[]): FeverRange | undefined {
+    let start: number | undefined;
+    let end: number | undefined;
+    for (const event of chart) {
+        if (event?.type !== 'System') continue;
+        const { beat, data } = event;
+        if (data !== 'cmd_fever_start.wav' && data !== 'cmd_fever_end.wav') continue;
+        if (beat == null || !Number.isFinite(beat) || beat < 0) return;
+        if (data === 'cmd_fever_start.wav') {
+            if (start != null) return;
+            start = beat;
+        } else {
+            if (end != null) return;
+            end = beat;
+        }
+    }
+    if (start != null && end != null && start < end) return { start, end };
+}
+
+export function feverTimes(beats: FeverRange | undefined, timeAt: (beat: number) => number): FeverRange | undefined {
+    if (!beats) return;
+    const start = timeAt(beats.start);
+    const end = timeAt(beats.end);
+    if (start >= 0 && Number.isFinite(end) && start < end) return { start, end };
+}
+
 export function isDrawableChart(chart: PreviewEvent[]): boolean {
     if (!Array.isArray(chart)) return false;
     let hasTempo = false;
@@ -122,7 +150,7 @@ function noteType(point: Point, hold: boolean, middle: boolean): Note['type'] {
     return point.beat % 0.5 === 0 ? 'Single' : 'SingleOff';
 }
 
-export function preparePreview(input: PreviewEvent[] | { data: { chart: PreviewEvent[] } }) {
+export function preparePreview(input: PreviewEvent[] | { data: { chart: PreviewEvent[] } }, feverBeats?: FeverRange) {
     const chart = Array.isArray(input) ? input : input?.data?.chart;
     if (!Array.isArray(chart)) throw new TypeError('Expected a chart array or HHWX data.chart');
     const tempos = chart.flatMap(event => event.type === 'BPM' ? [{ ...event, time: 0 }] : [])
@@ -176,5 +204,6 @@ export function preparePreview(input: PreviewEvent[] | { data: { chart: PreviewE
     const rows = [...byBeat.values()].sort((a, b) => a.beat - b.beat);
     if (!rows.length) throw new Error('Chart contains no visible notes');
     for (const row of rows) row.notes.sort((a, b) => a.lane - b.lane);
-    return { tempos, ribbons, rows };
+    const fever = feverTimes(feverBeats ?? getFeverBeats(chart), timeAt);
+    return { tempos, ribbons, rows, fever };
 }

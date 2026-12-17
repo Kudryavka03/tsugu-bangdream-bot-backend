@@ -43,17 +43,11 @@ async function drawEventDetailInner(eventId: number, displayedServerList: Server
     if (!event.isExist) {
         return ['错误: 活动不存在']
     }
-    const summaryStartAt = event.startAt
     const summaryEndAt = event.endAt
     const nowMs = Date.now()
     const hasAnySchedule = summaryEndAt?.some(t => t != null && Number.isFinite(Number(t)))
     const isAllEnded = Boolean(hasAnySchedule && summaryEndAt.every(t => t == null || Number(t) < nowMs))
     await event.initFull(!isAllEnded)
-    // The cached event detail can lag behind the schedule when a server starts the event.
-    for (const [server, startAt] of summaryStartAt.entries()) {
-        event.startAt[server] ??= startAt
-        event.endAt[server] ??= summaryEndAt[server]
-    }
     const requestedLeaderServer = mainServer ?? displayedServerList[0] ?? globalDefaultServer[0]
     const hasSchedule = (server: Server) => {
         const startAt = event.startAt[server]

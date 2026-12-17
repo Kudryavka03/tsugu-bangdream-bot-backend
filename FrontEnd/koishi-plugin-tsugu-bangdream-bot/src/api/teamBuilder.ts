@@ -65,16 +65,17 @@ export interface MicroChoice {
     slot?: number
 }
 
+const teamEvents = ['challenge', 'versus', 'medley', 'live_try', 'mission_live', 'festival'] as const
 export interface TeamContext {
     eventId: number
-    eventType: 'challenge' | 'versus' | 'medley'
+    eventType: typeof teamEvents[number]
 }
 
 export async function teamContext(config: Config, payload: object): Promise<TeamContext> {
     const reply = await post(config, '/calcResult/context', payload)
     const data = reply?.data
     if (reply?.status !== 'ok' || !Number.isSafeInteger(data?.eventId) || data.eventId < 1 ||
-        !['challenge', 'versus', 'medley'].includes(data.eventType)) {
+        !teamEvents.includes(data.eventType)) {
         throw new TeamError('无法确认组队活动类型，请检查后端版本。')
     }
     return { eventId: data.eventId, eventType: data.eventType }
@@ -107,10 +108,28 @@ function runMetadata(reply: any, requestedTiming?: boolean): TeamRun {
     return { calculationId: data.calculationId, eventId: data.eventId, songCount: data.songCount, hitTiming, timeoutStage }
 }
 
-export async function teamCalculation(config: Config, payload: { text: boolean, budgetSeconds: number, hitTiming?: boolean, [key: string]: unknown }) {
-    const reply = await post(config, '/calcResult/team', {
+type TeamInput = { text: boolean, budgetSeconds: number, hitTiming?: boolean, [key: string]: unknown }
+
+function postTeam(config: Config, payload: TeamInput) {
+    return post(config, '/calcResult/team', {
         useEasyBG: config.useEasyBG, compress: config.compress, ...payload,
     }, payload.budgetSeconds * 1000 + 30_000)
+}
+
+export async function ptTeamCalculation(config: Config, payload: TeamInput) {
+    const reply = await postTeam(config, { ...payload, mode: 'pt-maximize' })
+    const data = reply?.data
+    // Do not present an old server's high-score run as a PT recommendation.
+    if (reply?.status !== 'ok' || data?.mode !== 'pt-maximize' || !Number.isSafeInteger(data.eventId) || data.eventId < 1 ||
+        (payload.eventId !== undefined && data.eventId !== payload.eventId) || ![1, 3].includes(data.songCount) ||
+        (payload.text && (data.result?.eventId !== data.eventId || data.result.songs?.length !== data.songCount))) {
+        throw new TeamError('PT 最大化结果不完整，请检查组队后端版本。')
+    }
+    return payload.text ? { result: data.result as unknown } : { list: decodeItems(data.items) }
+}
+
+export async function teamCalculation(config: Config, payload: TeamInput) {
+    const reply = await postTeam(config, payload)
     const run = runMetadata(reply, payload.hitTiming ?? false)
     if (payload.text) {
         const result = reply.data.result
@@ -168,4 +187,13 @@ export async function teamData(config: Config, mode: TeamMode, payload: object):
         throw new TeamError('组队后端未返回有效的计算结果，请检查 Tsugu 后端版本。')
     }
     return reply.data
+}
+
+export async function ptCalculation(config: Config, mode: Exclude<TeamMode, 'maximize'>, payload: object, text = false) {
+    const data = await teamData(config, mode, text ? payload : {
+        ...payload, image: true, useEasyBG: config.useEasyBG, compress: config.compress,
+    })
+    // Older servers ignore image and return a distribution or an array of plans.
+    if (!text && data && typeof data === 'object' && 'items' in data) return { list: decodeItems(data.items) }
+    return { result: data }
 }

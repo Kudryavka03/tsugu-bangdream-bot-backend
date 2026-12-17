@@ -267,7 +267,7 @@ function summaryHeading(title: Canvas, data: MicroSummary, width: number) {
     return drawListMerge([heading, badge], width, false, 'center', [width - gutter - badge.width, badge.width + gutter])
 }
 
-export async function drawMicroSummary(data: MicroSummary, hasCharge = false): Promise<Canvas> {
+export async function drawMicroSummary(data: MicroSummary, hasCharge = false, hasFever = false): Promise<Canvas> {
     return runWithRenderScope(async () => {
         const i = data.page.song - 1
         const members = data.team.orders[i].recommendedTeamCardIds.map(id => data.team.team[i].find(m => m.card.cardId === id))
@@ -298,6 +298,7 @@ export async function drawMicroSummary(data: MicroSummary, hasCharge = false): P
         }))
         if (data.page.calculationId) notes.push(line(`计算 ID ${data.page.calculationId}`, 28, GUIDE_THEME.muted))
         if (hasCharge) notes.push(line('青色细圈表示 FEVER 积累音符', 26, GUIDE_THEME.muted))
+        if (hasFever) notes.push(line('金色轨道边线表示谱面 FEVER 段', 26, GUIDE_THEME.muted))
         const footer = notes.length
             ? drawListMerge([row(notes, cellGap), legend], contentWidth, false, 'center', [contentWidth - legend.width, legend.width])
             : align(legend, contentWidth, 'right')

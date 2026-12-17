@@ -5,13 +5,15 @@ import { listToBase64Old } from '@/routers/utils'
 import { middleware } from '@/routers/middleware'
 import { newCalculationId, type TeamRunDB } from '@/database/teamRunDB'
 import { calculateTeamRun, matchesSelection, selectedPayload, teamTextResult, timeSelectedTeams, type TeamRun } from '@/teamBuilder/teamRun'
+import { adaptPtResult, calculatePtTeam, missionSupport, ptMaximizeRequest, requireTeammates, type PtDisplay } from '@/teamBuilder/ptMaximize'
+import { adaptScoreRange } from '@/teamBuilder/scoreRange'
 import { PlayerDB } from '@/database/playerDB'
 import { compositionResultDB } from '@/database/compositionResultDB'
-import { CalculationError, CalculationOptions, CalculationMode, calculationModes, requestCalculation, validTeamBudget } from '@/teamBuilder/client'
+import { CalculationError, CalculationOptions, CalculationMode, calculationModes, requestCalculation, teamDeadline, validTeamBudget } from '@/teamBuilder/client'
 import { getPresentEvent } from '@/types/Event'
 import { TeamProfileError } from '@/teamBuilder/profile'
 import { adaptResult, preparePayload } from '@/teamBuilder/dataPrepare'
-import { drawResult } from '@/view/calcResult'
+import { drawPtResult, drawResult, drawScoreRange } from '@/view/calcResult'
 import { drawHitTiming, microOutputWidth } from '@/view/hitTiming'
 import { createTimingPlan, timingPage, type TimingPlan } from '@/teamBuilder/timingPlan'
 import { regularPage } from '@/teamBuilder/regularChart'
@@ -189,6 +191,10 @@ const displayChecks = [
     body('compress').optional().isBoolean().toBoolean(),
 ]
 
+async function ptImage(display: PtDisplay, input: { useEasyBG?: boolean, compress?: boolean }) {
+    return listToBase64Old(await drawPtResult(display, input.useEasyBG ?? true, input.compress ?? true))
+}
+
 function runEndpoint(handler: (body: express.Request['body']) => Promise<unknown>,
     { publicById = false } = {}): express.RequestHandler {
     return async (req, res) => {
@@ -213,6 +219,8 @@ router.post('/context', runChecks, middleware, runEndpoint(({ playerId, mainServ
 
 router.post('/team', [
     ...runChecks, ...displayChecks,
+    body('mode').optional().isIn(['maximize', 'pt-maximize']),
+    body('request').optional().isObject(),
     body('budgetSeconds').optional().custom(validTeamBudget).withMessage('计算时限应为 20 至 300 之间的整数秒。'),
     body('hitTiming').optional().isBoolean().toBoolean(),
     body('solverPreference').optional().isIn(['auto', 'strictExact', 'fastApproximate']),
@@ -223,13 +231,27 @@ router.post('/team', [
     body('songs.*.songId').isInt({ min: 1 }).toInt(),
     body('songs.*.difficulty').isInt({ min: 0, max: 4 }).toInt(),
 ], middleware, runEndpoint(async input => {
-    const { playerId, mainServer, eventId, songs, hitTiming, solverPreference, fps = 120 } = input
+    const { playerId, mainServer, eventId, songs, hitTiming, solverPreference, fps = 120, mode = 'maximize' } = input
+    if (mode === 'pt-maximize' && (hitTiming || input.save || solverPreference)) {
+        throw new CalculationError('PT 最大化不支持最高分求解方式、击打优化或上传方案。')
+    }
+    if (mode !== 'pt-maximize' && input.request !== undefined) throw new CalculationError('演出参数仅适用于 PT 最大化。')
     const player = songs ? await playerDB.getPlayer(playerId) : await playerDB.updCurrentEvent(playerId, mainServer, eventId)
     if (songs) {
         player.currentEvent = eventId || player.currentEvent || getPresentEvent(mainServer)?.eventId
         if (!player.currentEvent) throw new TeamProfileError('请指定活动序号')
     }
-    const payload = await preparePayload(player, mainServer, { hitTiming, solverPreference }, 'maximize', songs)
+    const payload = await preparePayload(player, mainServer, { hitTiming, solverPreference }, mode, songs)
+    if (mode === 'pt-maximize') {
+        // A distribution has no unique skill path. Do not overwrite the latest
+        // score run or advertise a replay ID for a PT recommendation.
+        const { supportBand } = input
+        const request = ptMaximizeRequest(payload.event.eventType, payload.player.eventSongs[payload.eventId], input.request, supportBand)
+        const { result, display } = await calculatePtTeam(payload, request, { deadline: teamDeadline(input.budgetSeconds), supportBand })
+        const meta = { mode, eventId: result.eventId, songCount: result.songs.length }
+        if (input.text) return { ...meta, result: { ...result, rewards: display.rewards } }
+        return { ...meta, items: await ptImage(display, input) }
+    }
     const { result, composition, plan } = await calculateTeamRun(payload, input.budgetSeconds)
     const calculationId = newCalculationId()
     const meta = { calculationId, eventId: payload.eventId, songCount: result.songs.length, fps, hitTiming: !!result.hitTiming,
@@ -309,10 +331,11 @@ router.post('/detail', [
     return { ...meta, slot: position, items: listToBase64Old([output]) }
 }, { publicById: true }))
 
-// Structured results include timing witnesses and PT distributions that don't fit a bot image.
+// Structured callers keep the original kernel response unless they opt into a PT image.
 router.post('/:mode', [
-    ...commonChecks,
+    ...commonChecks, ...displayChecks,
     param('mode').isIn([...calculationModes]),
+    body('image').optional().isBoolean().toBoolean(),
     body('request').optional().isObject(),
     body('songs').optional().isArray({ min: 1, max: 16 }),
     body('songs.*.songId').isInt({ min: 1 }).toInt(),
@@ -322,7 +345,8 @@ router.post('/:mode', [
     const { playerId, mainServer, eventId, songs, hitTiming, solverPreference, request = {} } = req.body
     try {
         const timed = mode === 'maximize' && hitTiming
-        if (timed) await checkBinding(playerId, mainServer, req.body.binding)
+        const ptImageRequested = mode !== 'maximize' && req.body.image
+        if (timed || ptImageRequested) await checkBinding(playerId, mainServer, req.body.binding)
         const selection = songs
             ? await playerDB.getPlayer(playerId)
             : await playerDB.updCurrentEvent(playerId, mainServer, eventId)
@@ -340,11 +364,28 @@ router.post('/:mode', [
         }
 
         const eventType = payload.event.eventType
+        const { supportBand } = req.body
         const params = {
             liveVariant: eventType === 'medley' ? 'medley' : 'solo',
             ...request,
+            ...(mode !== 'maximize' && { missionSupportPtBonus: missionSupport(eventType, supportBand, request.missionSupportPtBonus) }),
             eventType,
             songs: payload.player.eventSongs[player.currentEvent],
+        }
+        if (mode === 'pt-maximize' && params.liveVariant === 'cooperative') requireTeammates(params.cooperative)
+        if (ptImageRequested && mode === 'score-range') {
+            const result = await requestCalculation({ ...payload, request: params }, mode)
+            const display = adaptScoreRange(payload, params, result, supportBand)
+            const items = listToBase64Old(await drawScoreRange(display, req.body.useEasyBG ?? true, req.body.compress ?? true))
+            res.json({ status: 'ok', data: { items } })
+            return
+        }
+        if (ptImageRequested) {
+            const display = mode === 'pt-evaluate'
+                ? adaptPtResult(payload, params.liveVariant, await requestCalculation({ ...payload, request: params }, mode), supportBand, params)
+                : (await calculatePtTeam(payload, params, { supportBand })).display
+            res.json({ status: 'ok', data: { items: await ptImage(display, req.body) } })
+            return
         }
         const data = await requestCalculation({ ...payload, request: params }, mode)
         res.json({ status: 'ok', data })

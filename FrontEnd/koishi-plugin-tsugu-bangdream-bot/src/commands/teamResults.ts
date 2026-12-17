@@ -1,5 +1,5 @@
 import type { TeamMode } from '../api/teamBuilder'
-import { normalHitNotice } from './teamTiming'
+import { deckTimingNotice, normalHitNotice, scoreTimingNotice, timingTimeoutNotice } from './teamTiming'
 
 type Row = Record<string, unknown>
 
@@ -92,7 +92,8 @@ function scoreResult(result: Row, songs: Row[], uncertain: boolean) {
     if (selectionTimedOut) {
         lines.push('组曲计算超时，已返回目前找到的最佳队伍。' + (uncertain ? '' : '未确认全局最优。'))
     }
-    if (!timed) lines.push(timedOut && result.timeoutStage === 'timing' ? '击打优化超时，已返回正常击打的组队结果。' : normalHitNotice)
+    if (timed) lines.push(fixedCards ? deckTimingNotice : scoreTimingNotice)
+    else lines.push(timedOut && result.timeoutStage === 'timing' ? timingTimeoutNotice : normalHitNotice)
     const timing = timed ? row(result.hitTiming) : undefined
     let cumulative = 0
     const teams = songs.map((song, i) => {
@@ -148,7 +149,7 @@ function scoreResult(result: Row, songs: Row[], uncertain: boolean) {
     return lines
 }
 
-function scenarioLabel(result: Row) {
+function scenarioLabel(result: Row, supportBand?: number) {
     const scenario = row(result.scenario ?? {})
     if (scenario.versus != null) return ` · 第 ${integer(row(scenario.versus).teamRank) + 1} 名`
     if (scenario.festival != null) {
@@ -156,11 +157,16 @@ function scenarioLabel(result: Row) {
         requireResult(typeof won === 'boolean')
         return ` · ${won ? '胜' : '负'} · 第 ${integer(teamRank) + 1} 名`
     }
-    if (scenario.missionSupportPtBonus != null) return ` · 支援 +${integer(scenario.missionSupportPtBonus)} PT`
+    if (scenario.missionSupportPtBonus != null) {
+        const bonus = integer(scenario.missionSupportPtBonus)
+        if (supportBand === undefined) return ` · 支援 +${bonus} PT`
+        requireResult(Math.floor(supportBand / 3000) === bonus)
+        return ` · 支援乐队综合力 ${supportBand}（+${bonus} PT）`
+    }
     return ''
 }
 
-function ptResult(result: Row, songs: Row[], evaluate: boolean) {
+function ptResult(result: Row, songs: Row[], evaluate: boolean, supportBand?: number) {
     const medley = result.medley != null
     const teams = medley ? rows(row(result.medley).teams) : [row(result.team)]
     requireResult(teams.length === songs.length)
@@ -168,19 +174,39 @@ function ptResult(result: Row, songs: Row[], evaluate: boolean) {
     const variant = variants.get(String(result.liveVariant)) ?? (medley ? '组曲' : '单曲')
     const auto = result.scoreMode != null && row(result.scoreMode).mode === 'auto'
     const lines = [
-        `活动 ${integer(result.eventId)} · ${variant}${scenarioLabel(result)} · ${evaluate ? '指定队伍' : '推荐队伍'}${auto ? ' · Auto' : ''}`,
+        `活动 ${integer(result.eventId)} · ${variant}${scenarioLabel(result, supportBand)} · ${evaluate ? '指定队伍' : '推荐队伍'}${auto ? ' · Auto' : ''}`,
         `基础 PT 期望 ${average(summary.averagePt)}（${integer(summary.minPt)}–${integer(summary.maxPt)}）`,
     ]
+    if (result.rewards != null) {
+        lines.push(rows(result.rewards).map(({ label, pt }) => {
+            requireResult(typeof label === 'string' && /^(每曲 )?\d+ (火|CP)$/.test(label))
+            return `${label} ${integer(pt)} PT`
+        }).join(' · '))
+    }
+    const scenario = row(result.scenario ?? {})
+    if (scenario.cooperative != null) {
+        const { teammates, leaderSelection } = row(scenario.cooperative)
+        const leader = row(leaderSelection ?? {})
+        const name = leader.mode === 'specified' ? (leader.playerIndex ? `队友 ${integer(leader.playerIndex)}` : '自己')
+            : leader.mode === 'random' ? '随机' : '最高综合力'
+        const mates = (Array.isArray(teammates) ? rows(teammates) : [row(teammates)]).map(mate => {
+            requireResult(typeof mate.leaderScoreUp === 'number' && typeof mate.leaderSkillDuration === 'number')
+            return `${integer(mate.expectedStat)}/${Number((mate.leaderScoreUp * 100).toFixed(2))}%/${mate.leaderSkillDuration}秒`
+        })
+        lines.push(`最低综合力 ${integer(scenario.minimumPersonalStat ?? 0)} · 协力队长：${name} · 队友：${mates.join(' | ')}`)
+    }
     if (summary.averageCpGain != null) lines.push(`平均获得 ${average(summary.averageCpGain)} CP`)
     if (summary.challengeCpCost != null) lines.push(`消耗 ${integer(summary.challengeCpCost)} CP`)
     if (medley && summary.totalStat != null) lines.push(`总综合力 ${integer(summary.totalStat)}`)
+    if (medley && typeof summary.totalScoreSum === 'number') lines.push(`平均总分 ${Math.round(summary.totalScoreSum / integer(summary.sampleCount, 1))}`)
     const positions = teams.map((team, index) => {
         const recommendation = medley ? team.recommendedTeamCardIds : summary.recommendedTeamCardIds
         const ids = placement(team, evaluate ? undefined : recommendation)
         const dist = row(medley ? team.scoreDistribution : summary.scoreDistribution)
         const bonus = team.pointBonusBasisPoints ? ` · 加成 +${integer(team.pointBonusBasisPoints) / 100}%` : ''
+        const mean = dist.scoreSum == null ? '' : ` · 平均分 ${Math.round(integer(dist.scoreSum) / integer(dist.sampleCount, 1))}`
         lines.push(`${songLabel(songs[index])} · 队长 ${ids[2]} · 综合力 ${integer(team.totalStat)}${bonus}`,
-            `分数 ${integer(dist.minScore)}–${integer(dist.maxScore)}`)
+            `分数 ${integer(dist.minScore)}–${integer(dist.maxScore)}${mean}`)
         return ids
     })
     lines.push(parameters(positions, teams[0].items))
@@ -204,7 +230,7 @@ function rangeResult(data: unknown) {
     return lines.join('\n')
 }
 
-export function formatTeamResult(mode: TeamMode, data: unknown): string {
+export function formatTeamResult(mode: TeamMode, data: unknown, supportBand?: number): string {
     try {
         if (mode === 'score-range') return rangeResult(data)
         const result = row(data)
@@ -213,7 +239,7 @@ export function formatTeamResult(mode: TeamMode, data: unknown): string {
         const notices = result.skillQueueNotices
         const queued = Array.isArray(notices) && notices.length > 0
         const uncertain = queued && mode !== 'pt-evaluate' && notices.some(n => row(n).searchMayBeSuboptimal)
-        const lines = mode === 'maximize' ? scoreResult(result, songs, uncertain) : ptResult(result, songs, mode === 'pt-evaluate')
+        const lines = mode === 'maximize' ? scoreResult(result, songs, uncertain) : ptResult(result, songs, mode === 'pt-evaluate', supportBand)
         if (queued) lines.unshift(uncertain ? '技能连锁排队可能影响搜索结果，未确认全局最优。' : '已计入技能排队导致的延后触发。')
         return lines.join('\n')
     } catch {

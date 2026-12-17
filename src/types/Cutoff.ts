@@ -831,7 +831,7 @@ export function loadCutoff(eventId: number, server: Server, tier: number, manual
 
 
 // 优化：如果用户指定了一个当前服务器不存在的活动，则默认寻找日服（甚至是5001的台服）
-// 若目标服务器已到达该活动的预测开始时间，则保留原服务器，不再回退到日服。
+// 允许使用预测排期判定开活时，已到达预测开始时间则保留原服务器。
 export function checkCutoffEventIfNeedFallbackToUpperServer(eventId:number,server:Server,tier?:number,now:number = Date.now()):Server{
     const eIdStr = `${eventId}`
     const rawEvent = mainAPI["events"]?.[eIdStr]

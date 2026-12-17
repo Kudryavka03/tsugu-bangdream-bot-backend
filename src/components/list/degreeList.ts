@@ -43,7 +43,7 @@ export async function drawDegreeListOfEvent(event: Event, displayedServerList: S
     let tempDegreeList = []
     const listPromise: Promise<Canvas>[] = []; 
     var server = getServerByPriority(event.rankingRewards, displayedServerList)
-    let rankingRewards = event.rankingRewards[server]
+    let rankingRewards = event.rankingRewards[server] ?? []
     var DegreePromise = []
     for (let i = 0; i < rankingRewards.length; i++) {
         if (rankingRewards[i].rewardType == "degree") {
@@ -59,12 +59,12 @@ export async function drawDegreeListOfEvent(event: Event, displayedServerList: S
         key: "活动奖励", degreeList: tempDegreeList, server: server, displayedServerList: displayedServerList
     }))
     if (event.eventType == "versus" || event.eventType == "challenge" || event.eventType == "medley") {
-        const rewards = event.musics[server]
+        const rewards = event.musics?.[server] ?? []
         for (let i = 0; i < rewards.length; i++) {
             let tempDegreeList = []
-            for (let n = 0; n < rewards[i].musicRankingRewards.length; n++) {
-                if (rewards[i].musicRankingRewards[n].resourceType == "degree") {
-                    tempDegreeList.push(new Degree(rewards[i].musicRankingRewards[n].resourceId))
+            for (const reward of rewards[i].musicRankingRewards ?? []) {
+                if (reward.resourceType == "degree") {
+                    tempDegreeList.push(new Degree(reward.resourceId))
                     if (tempDegreeList.length >= 6) break
                 }
             }
@@ -79,8 +79,7 @@ export async function drawDegreeListOfEvent(event: Event, displayedServerList: S
     }
     else if (event.eventType == "live_try") {
         let tempDegreeList = []
-        const data = await event.getData()
-        const rewards = data["masterLiveTryLevelRewardDifficultyMap"][0]["entries"]
+        const rewards = event.data?.['masterLiveTryLevelRewardDifficultyMap']?.[0]?.['entries'] ?? []
         for (const i in rewards) {
             if (Object.prototype.hasOwnProperty.call(rewards, i)) {
                 const rewardsList = rewards[i]['entries'];

@@ -126,10 +126,30 @@ function getSearchAliases(settings: FuzzySearchConfig, types: string[], allowSpa
   return { aliases, lengths };
 }
 
-function normalizeSongLevelTokens(tokens: { text: string; quoted: boolean }[]) {
+function normalizeSongFilters(tokens: { text: string; quoted: boolean }[]) {
   const normalized: typeof tokens = [];
   const { aliases, lengths } = songBandAliases;
-  for (const token of tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    // Join explicit filters before interpreting bare numbers as song IDs or band-level shorthand.
+    if (!token.quoted) {
+      const next = tokens[i + 1];
+      const value = next && !next.quoted ? next.text : '';
+      if (/^lv\.?$/i.test(token.text) && /^\d+$/.test(value)) {
+        normalized.push({ text: `lv${value}`, quoted: false });
+        i++;
+        continue;
+      }
+      if (/^lv\.\d+$/i.test(token.text)) {
+        normalized.push({ text: `lv${token.text.slice(3)}`, quoted: false });
+        continue;
+      }
+      if (/^(?:nt|note)s?$/i.test(token.text) && /^\d+(?:\+\d+)*\+?$/.test(value)) {
+        normalized.push({ text: token.text + value, quoted: false });
+        i++;
+        continue;
+      }
+    }
     const level = !token.quoted && /^\d+$/.test(token.text) ? Number(token.text) : 0;
     let bandStart = normalized.length;
     if (level >= 3 && level <= 30) {
@@ -216,7 +236,7 @@ export function fuzzySearch(keyword: string, splitKeywords: boolean | 'event' | 
     quoted: quoted !== undefined
   }));
   const difficultyIds: number[] = [];
-  const searchTokens = songSearch ? normalizeSongLevelTokens(tokens) : tokens;
+  const searchTokens = songSearch ? normalizeSongFilters(tokens) : tokens;
   const keywordList = combineNoteExpressionTokens(searchTokens.flatMap(({ text, quoted }) => {
     if (songSearch && !quoted) {
       const difficulty = Object.entries(config.difficulty ?? {}).find(([, aliases]) =>
@@ -445,10 +465,16 @@ export function matchSongs(matches: FuzzySearchResult, songs: readonly Song[], d
     delete matches.difficulty;
   }
   const eligible = (song: Song) => {
-    if (difficulty === undefined) return true;
-    const chart = song.difficulty[difficulty];
-    return chart != null && (!matches.songLevels || matches.songLevels.includes(chart.playLevel))
-      && (!matches.bandId || matches.bandId.includes(song.bandId));
+    if (difficulty === undefined && !matches.notes) return true;
+    if (matches.bandId && !matches.bandId.includes(song.bandId)) return false;
+    // The generic notes fallback matches any chart. Require the same chart to satisfy all filters.
+    const matchesChart = (id: number) => {
+      const chart = song.difficulty[id];
+      return chart != null && (!matches.songLevels || matches.songLevels.includes(chart.playLevel))
+        && (!matches.notes || matches.notes.includes(song.notes?.[id]));
+    };
+    return difficulty === undefined ? Object.keys(song.notes ?? {}).some(id => matchesChart(Number(id)))
+      : matchesChart(difficulty);
   };
   const keys = Object.keys(matches);
   if (keys.length === 1 && matches.songId) {

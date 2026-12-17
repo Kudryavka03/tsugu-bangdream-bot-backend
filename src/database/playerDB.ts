@@ -4,14 +4,14 @@ import { TeamRunDB } from './teamRunDB'
 import { Server } from '@/types/Server';
 import { Event, getPresentEvent } from '@/types/Event';
 import { Song, defaultSongMetaSkill } from '@/types/Song';
-import { eventTypeList, kernelAreaItemId, localAreaItemId, playerDetail } from '@/teamBuilder/types';
+import { eventTypeList, kernelAreaItemId, localAreaItemId, playerDetail, ptLiveVariants } from '@/teamBuilder/types';
 import { TeamProfileError, type TeamProfileUpdate } from '@/teamBuilder/profile';
 
 function teamEvent(eventId: number) {
   const event = new Event(eventId)
   if (!event.isExist) throw new TeamProfileError('活动不存在')
-  if (!eventTypeList.includes(event.eventType)) {
-    throw new TeamProfileError(`活动 ${eventId} 为 ${event.eventType}，请选择组曲、对邦或挑战活动`)
+  if (!ptLiveVariants.has(event.eventType)) {
+    throw new TeamProfileError(`活动 ${eventId} 不支持该计算模式`)
   }
   return event
 }
@@ -71,6 +71,13 @@ export class PlayerDB {
       const ordered = [...entries].sort((a, b) => (a.seq ?? Infinity) - (b.seq ?? Infinity))
       while (songs.length < count) {
         const id = ordered[songs.length]?.musicId
+        // PT-only events may not have ranking songs. Match the web editor's
+        // fallback without substituting a song for a broken ranking preset.
+        if (!id && !eventTypeList.includes(event.eventType)) {
+          if (!new Song(306).difficulty?.[3]) throw new TeamProfileError('缺少默认谱面 306 EX，请用 --songs 临时选曲。')
+          songs.push({ songId: 306, difficulty: 3 })
+          continue
+        }
         if (!id) throw new TeamProfileError(`活动 ${eventId} 缺少第 ${songs.length + 1} 首预设歌曲`)
         const song = new Song(id)
         if (!song.isExist) throw new TeamProfileError(`未收录活动歌曲 ${id}`)

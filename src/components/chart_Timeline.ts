@@ -548,32 +548,30 @@ export async function drawTierChart(
     scales: {
       xReal: {
         type: 'linear',
-        position: 'top',
+        position: 'bottom',
         min: 0,
         max: xMax,
         display: true,
-        border: { display: false },
-        grid: { display: false },
-        afterFit(scale) {
-          scale.height = realTickBand;
+        border: { color: GUIDE_THEME.border },
+        grid: { display: false, drawTicks: false },
+        title: {
+          display: true,
+          text: '档位',
+          color: GUIDE_THEME.text,
+          font: { family: GUIDE_THEME.fontFamily, size: 16 },
+          padding: { top: realTickBand + 6 },
         },
         ticks: { display: false },
       },
       x: {
         type: 'linear',
+        position: 'top',
         min: 0,
         max: xMax,
         display: true,
         offset: false,
         border: { color: GUIDE_THEME.border },
         grid: { color: GUIDE_THEME.border, drawTicks: false },
-        title: {
-          display: true,
-          text: '档位',
-          color: GUIDE_THEME.muted,
-          font: { family: GUIDE_THEME.fontFamily, size: 16 },
-          padding: { top: 6 },
-        },
         ticks: {
           stepSize: 1,
           autoSkip: false,
@@ -627,20 +625,20 @@ export async function drawTierChart(
       const drawCtx = chart.ctx;
       drawCtx.save();
       drawCtx.font = `13px ${GUIDE_THEME.fontFamily}`;
-      drawCtx.fillStyle = 'rgba(64, 87, 227, 1)';
-      drawCtx.strokeStyle = 'rgba(64, 87, 227, 0.9)';
+      drawCtx.fillStyle = GUIDE_THEME.text;
+      drawCtx.strokeStyle = GUIDE_THEME.text;
       drawCtx.lineWidth = 1;
       drawCtx.textAlign = 'center';
-      drawCtx.textBaseline = 'bottom';
+      drawCtx.textBaseline = 'top';
       for (const tick of realTicks) {
         const x = xScale.getPixelForValue(tick.x);
         const half = drawCtx.measureText(tick.label).width / 2;
         const textX = Math.min(Math.max(x, half + 2), chart.width - half - 2);
         drawCtx.beginPath();
-        drawCtx.moveTo(x, area.top);
-        drawCtx.lineTo(x, area.top - 5);
+        drawCtx.moveTo(x, area.bottom);
+        drawCtx.lineTo(x, area.bottom + 5);
         drawCtx.stroke();
-        drawCtx.fillText(tick.label, textX, area.top - 7);
+        drawCtx.fillText(tick.label, textX, area.bottom + 7);
       }
       drawCtx.restore();
     },

@@ -8,10 +8,9 @@ if (!fs.existsSync(path.join(__dirname, '../image/resample.js'))) {
 }
 const { drawCrispImage } = require('../image/resample');
 const { preparePreview } = require('./previewChart');
-const { drawNote, drawRibbons, loadSprites } = require('./chartDrawing');
+const { chartBackground, drawFeverRail, drawNote, drawRibbons, feverRailColor, loadSprites } = require('./chartDrawing');
 const { difficultyNameList, difficultyColorList, mirrorBadgeColor } = require('../types/songDifficulty');
 const assets = process.env.ASROOT || path.resolve(__dirname, '../../assets');
-const laneBackground = '#060d17';
 const headerHeight = 224;
 FontLibrary.use('ChartText', [path.join(assets, 'Fonts/old.ttf')]);
 FontLibrary.use('ChartNumber', [path.join(assets, 'Fonts/Montserrat-ExtraBoldItalic.ttf')]);
@@ -63,9 +62,10 @@ function header(ctx, layout, meta, cover, images, chart, difficulty, accent) {
         ['TIME', clock(meta.length || chart.rows[chart.rows.length - 1].time)],
     ];
     if (charge) stats.push(['FEVER CHARGE', String(charge)]);
+    if (chart.fever) stats.push(['FEVER', `${clock(chart.fever.start)}–${clock(chart.fever.end)}`]);
     ctx.save();
     ctx.imageSmoothingEnabled = false;
-    ctx.fillStyle = laneBackground;
+    ctx.fillStyle = chartBackground.lane;
     ctx.fillRect(0, 0, width, top);
     ctx.fillRect(0, top + height, width, bottom);
     const gradient = gradients[difficulty];
@@ -115,14 +115,14 @@ function header(ctx, layout, meta, cover, images, chart, difficulty, accent) {
         ctx.fillStyle = '#34445c';
         ctx.fillRect(start, 50, 2, 106);
         const center = start + 153;
-        const fever = label === 'FEVER CHARGE';
-        ctx.fillStyle = fever ? '#55ffe1' : '#b7cae2';
+        const isCharge = label === 'FEVER CHARGE';
+        ctx.fillStyle = isCharge ? '#55ffe1' : label === 'FEVER' ? feverRailColor : '#b7cae2';
         ctx.font = 'bold 28px ChartText, sans-serif';
         ctx.fillText(label, center, 62);
         ctx.font = '56px ChartNumber, sans-serif';
         ctx.fillStyle = '#ffffff';
-        ctx.fillText(value, center + (fever ? 42 : 0), 134, 260);
-        if (fever) drawNote(ctx, images, { type: 'Single', charge: true }, center - 55, 134, 78);
+        ctx.fillText(value, center + (isCharge ? 42 : 0), 134, 260);
+        if (isCharge) drawNote(ctx, images, { type: 'Single', charge: true }, center - 55, 134, 78);
     }
     ctx.restore();
 }
@@ -217,15 +217,16 @@ function drawColumn(ctx, layout, index, rows, chart, images, accent) {
         ctx.fillRect(left, Math.round(y(time) - thickness / 2), right - left, thickness);
     };
 
-    ctx.fillStyle = laneBackground;
+    ctx.fillStyle = chartBackground.lane;
     ctx.fillRect(left, 0, 7 * lane, height);
-    ctx.fillStyle = '#0d1929';
+    ctx.fillStyle = chartBackground.centerLane;
     ctx.fillRect(left + 3 * lane, 0, lane, height);
     for (let i = 0; i <= 7; i++) {
         const edge = i === 0 || i === 7;
         ctx.fillStyle = edge ? '#395778' : '#324861';
         ctx.fillRect(left + i * lane - (edge ? 2 : 1), 0, edge ? 4 : 2, height);
     }
+    drawFeverRail(ctx, chart.fever, { start, end, left, y });
     const size = Math.min(22, lane * 0.47);
     ctx.textAlign = 'left';
     for (const [i, tempo] of chart.tempos.entries()) {
@@ -314,7 +315,7 @@ async function DrawPreview({ meta, chartData }) {
     try {
         const ctx = canvas.getContext('2d');
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = '#02060c';
+        ctx.fillStyle = chartBackground.field;
         ctx.fillRect(0, 0, width, canvas.height);
         const difficulty = difficultyNameList.indexOf(String(meta.diff).toLowerCase());
         const accent = difficultyColorList[difficulty] ?? '#b9c7dc';

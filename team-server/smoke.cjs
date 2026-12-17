@@ -64,6 +64,19 @@ async function main() {
     const request = { eventType: single.event.eventType, liveVariant: 'solo',
         songs: single.player.eventSongs[single.eventId] }
     const pt = await post('pt-maximize', { ...single, request })
+    const timedPt = await post('pt-maximize', { ...single, request, timeLimitMs: 60000 })
+    assert.deepEqual(timedPt.team, pt.team)
+    assert.deepEqual(timedPt.scenario, pt.scenario)
+    if (process.argv.includes('--deadline')) {
+        const expired = await fetch(api('pt-maximize'), {
+            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000),
+            headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+            body: JSON.stringify({ ...single, request, timeLimitMs: 0 }),
+        })
+        assert.equal(expired.status, 504)
+        assert.equal((await expired.json()).status, 'error')
+        assert.equal((await (await fetch(base + '/health')).json()).available, health.available)
+    }
     const evaluation = await post('pt-evaluate', { ...single, request: {
         ...request, items: pt.team.items,
         teams: [{ cardIds: pt.team.evaluation.recommendedTeamCardIds, captainCardId: pt.team.captainCardId }],

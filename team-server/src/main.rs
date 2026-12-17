@@ -115,7 +115,7 @@ async fn calculate(State(app): State<App>, Path(mode): Path<Mode>, request: Requ
         if job.needs_deadline(&mode) {
             let budget = search_worker::budget(job.time_limit_ms);
             drop(job);
-            return search_worker::solve(&body, started, budget);
+            return search_worker::solve(mode, &body, started, budget);
         }
         app.repairs.apply(&mut job.input);
         match job.run(mode) {
@@ -147,10 +147,11 @@ async fn health(State(app): State<App>) -> Json<Value> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--search-worker")) {
-        return search_worker::worker();
+    match env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
+        Some("--search-worker") => search_worker::worker(Mode::Maximize),
+        Some("--pt-search-worker") => search_worker::worker(Mode::PtMaximize),
+        _ => serve(),
     }
-    serve()
 }
 
 #[tokio::main]

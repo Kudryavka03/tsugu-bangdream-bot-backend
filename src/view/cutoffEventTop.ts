@@ -1195,6 +1195,7 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
     
     const strictCount = 305
     const sameRoomRatioConfidence = 0.86  // 同房倍率
+    const sameRoomRule2RatioConfidence = 0.87
     const sameRoomRatioToTotalConfidence = 0.76  // 同房 / 总出现次数 > 0.76
     const minTogetherCount = 10    // 最小同房数量
     for(let t of valueChangeData){
@@ -1296,7 +1297,7 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
                 let rule: 1 | 2
                 if (ratio > sameRoomRatioConfidence) {
                     rule = 1
-                } else if (candidateChanges < currentUidChange.length && together / candidateChanges > sameRoomRatioConfidence) {
+                } else if (candidateChanges < currentUidChange.length && together / candidateChanges > sameRoomRule2RatioConfidence) {
                     rule = 2
                 } else {
                     continue
@@ -1334,7 +1335,7 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
                 if (togetherWithOther < minTogetherCount) continue
                 const largeWithOther = Math.max(candidateChanges, otherChanges)
                 const qualifiesWithOther = (togetherWithOther / largeWithOther) > sameRoomRatioConfidence ||
-                    (candidateChanges !== otherChanges && (togetherWithOther / Math.min(candidateChanges, otherChanges)) > sameRoomRatioConfidence)
+                    (candidateChanges !== otherChanges && (togetherWithOther / Math.min(candidateChanges, otherChanges)) > sameRoomRule2RatioConfidence)
                 const ratioWithOther = togetherWithOther / largeWithOther
                 const missWithOther = largeWithOther - togetherWithOther
                 if (qualifiesWithOther && ratioWithOther > ratioValue && missWithOther < missCount) {
@@ -1399,9 +1400,7 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
                     if (findGreaterResult) continue
                 }
                 else if (candidate?.rule === 2) {
-                    // 如果 当前查询UID的变动 大于等于 待查UID同时变动 且 （待查UID同时变动 / 待查UID总变动） >  sameRoomRatioToTotalConfidence(0.76)(10/13) 且 
-                    // 这个是给刚入局的用的。例如中途加入了某个车。与规则3互相形成互补。
-                    // 因过于宽松26-06-18起调整倍率为与sameRoomRatio一致。原倍率sameRoomRatioToTotalConfidence暂时不用
+                    // 用候选玩家的变动次数作分母，容许中途加入房间等情况。
                     let ratioValue = smallCountInPart /largeCountInTotal    // 记录当前的可能度
                     let findGreaterResult = false // 是否找到更好的结果
                     for (let m = 0; hasOverflow && m < sureAtSameRoomUidListFirst.length; m++) {
@@ -1417,8 +1416,8 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
                             let missCountNew = largeCountInTotalNew - smallCountInPartNew
                             if ((smallCountInPartNew / largeCountInTotalNew) > ratioValue && missCountNew < missCount){
                                 findGreaterResult = true
-                                console.log(`G2: 判定同房 ${uid} 总出现次数：${currentUidChange.length}  ${tempUidList[i]} 总出现次数：${tempUidListAppearCount[i]} 同时变动次数：${tempUidListAppearCountInCurrentUidChange[i]} 待查UID同时变动 / 待查UID总变动：${tempUidListAppearCountInCurrentUidChange[i] / tempUidListAppearCount[i]} > ${sameRoomRatioConfidence} 漏拍：${missCount}`)
-                                console.log(`G2: 更好的结果 - 判定同房 ${uid} 总出现次数：${currentUidChange.length}  ${tempUidList[index]} 总出现次数：${tempUidListAppearCount[index]} 同时变动次数：${tempUidListAppearCountInCurrentUidChange[index]} 待查UID同时变动 / 待查UID总变动：${tempUidListAppearCountInCurrentUidChange[index] / tempUidListAppearCount[index]} > ${sameRoomRatioConfidence} 漏拍：${missCountNew}`)
+                                console.log(`G2: 判定同房 ${uid} 总出现次数：${currentUidChange.length}  ${tempUidList[i]} 总出现次数：${tempUidListAppearCount[i]} 同时变动次数：${tempUidListAppearCountInCurrentUidChange[i]} 待查UID同时变动 / 待查UID总变动：${tempUidListAppearCountInCurrentUidChange[i] / tempUidListAppearCount[i]} > ${sameRoomRule2RatioConfidence} 漏拍：${missCount}`)
+                                console.log(`G2: 更好的结果 - 判定同房 ${uid} 总出现次数：${currentUidChange.length}  ${tempUidList[index]} 总出现次数：${tempUidListAppearCount[index]} 同时变动次数：${smallCountInPartNew} 同时变动 / 最大变动次数：${smallCountInPartNew / largeCountInTotalNew} 漏拍：${missCountNew}`)
                                 break
                             }
                         }
@@ -1434,7 +1433,7 @@ function inferPossibleRoomsByScoreChange(valueChangeData: number[][] = [],uidSor
                             possibleAtSameRoomRatioTemp.push(matchedRatio)
                             matchedInfo.set(sml, { ratio: candidate.ratio, miss: candidate.miss })
                         }
-                        console.log(`G2: 判定同房 ${uid} 总出现次数：${currentUidChange.length}  ${tempUidList[i]} 总出现次数：${tempUidListAppearCount[i]} 同时变动次数：${tempUidListAppearCountInCurrentUidChange[i]} 待查UID同时变动 / 待查UID总变动：${tempUidListAppearCountInCurrentUidChange[i] / tempUidListAppearCount[i]} > ${sameRoomRatioConfidence} / 规则2`)
+                        console.log(`G2: 判定同房 ${uid} 总出现次数：${currentUidChange.length}  ${tempUidList[i]} 总出现次数：${tempUidListAppearCount[i]} 同时变动次数：${tempUidListAppearCountInCurrentUidChange[i]} 待查UID同时变动 / 待查UID总变动：${tempUidListAppearCountInCurrentUidChange[i] / tempUidListAppearCount[i]} > ${sameRoomRule2RatioConfidence} / 规则2`)
                     }
                     if (findGreaterResult) continue
                 }

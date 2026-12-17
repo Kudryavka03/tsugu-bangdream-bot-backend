@@ -41,9 +41,13 @@ stub('@/api/getApi', {
 const { playerDetail } = require('@/teamBuilder/types')
 const { preparePayload, adaptResult, dataPrepare } = require('@/teamBuilder/dataPrepare')
 const { requestCalculation } = require('@/teamBuilder/client')
+const { adaptPtResult, missionSupport, ptMaximizeRequest } = require('@/teamBuilder/ptMaximize')
+const { adaptScoreRange } = require('@/teamBuilder/scoreRange')
+
+const fixturePlayerId = 4242
 
 function example() {
-    const player = new playerDetail(32478)
+    const player = new playerDetail(fixturePlayerId)
     player.init({
         currentEvent: 287,
         eventSongs: { 287: [10, 10, 11].map(songId => ({ songId, difficulty: 3 })), 999: [] },
@@ -113,6 +117,247 @@ test('result preserves rounded total, skill order, positions and warnings and re
     }
 })
 
+const uniform = { expectedStat: 301000, leaderScoreUp: 1.25, leaderSkillDuration: 6.5 }
+
+test('PT event variants and leader defaults match the editor but teammate values must come from the caller', async t => {
+    const domain = '../bangdream-optimize-portTsugu/apps/web/src/domain/player-settings.js'
+    if (!require('node:fs').existsSync(require('node:path').join(__dirname, domain))) return t.skip('需要组队内核子模块')
+    const web = await import(domain)
+    const defaults = web.createDefaultPtMaximizeConfig()
+    const songs = [{ songId: 1, difficulty: 3 }]
+    for (const [eventType, expected] of Object.entries(defaults.liveVariantByEventType)) {
+        const input = expected === 'cooperative' ? { cooperative: { teammates: uniform } } : {}
+        const request = ptMaximizeRequest(eventType, songs, input, 300000)
+        assert.equal(request.liveVariant, expected)
+        assert.equal(request.missionSupportPtBonus, eventType === 'mission_live' ? defaults.missionSupportPtBonus : undefined)
+        assert.deepEqual(require('@/teamBuilder/types').ptLiveVariants.get(eventType), web.allowedLiveVariants(eventType, 'ptMaximize'))
+        if (expected === 'cooperative') {
+            assert.equal(request.minimumPersonalStat, defaults.minimumPersonalStat)
+            assert.deepEqual(request.cooperative.teammates, uniform)
+            assert.throws(() => ptMaximizeRequest(eventType, songs, {}, 300000), /队友参数/)
+            assert.deepEqual(request.cooperative.leaderSelection, { mode: defaults.cooperativeLeaderMode })
+        } else assert.equal(request.minimumPersonalStat, undefined)
+        if (expected === 'versus') assert.deepEqual(request.versus, { teamRank: defaults.versusTeamRank })
+        if (expected === 'festival') assert.deepEqual(request.festival, { teamRank: defaults.festivalTeamRank, won: defaults.festivalWon })
+    }
+    const opts = { missionSupportPtBonus: 0, minimumPersonalStat: 0, eventType: 'versus', songs: [], cooperative: { teammates: uniform } }
+    const coop = ptMaximizeRequest('mission_live', songs, opts)
+    assert.equal(coop.minimumPersonalStat, 0)
+    assert.equal(coop.missionSupportPtBonus, 0)
+    assert.equal(coop.eventType, 'mission_live')
+    assert.deepEqual(coop.songs, songs)
+    assert.deepEqual(ptMaximizeRequest('festival', songs, { festival: { won: false } }).festival, { teamRank: 0, won: false })
+    assert.throws(() => ptMaximizeRequest('medley', songs, { liveVariant: 'solo' }), /组曲/)
+    assert.throws(() => ptMaximizeRequest('versus', songs, { minimumPersonalStat: 0 }), /协力/)
+})
+
+test('cooperative PT requires one complete uniform object or exactly four complete teammates', () => {
+    const request = teammates => ptMaximizeRequest('live_try', [], { cooperative: { teammates } })
+    for (const invalid of [null, undefined, {}, [], [uniform], [uniform, uniform], [uniform, uniform, uniform, {}],
+        { ...uniform, expectedStat: -1 }, { ...uniform, leaderScoreUp: NaN }, { ...uniform, leaderSkillDuration: '7' }]) {
+        assert.throws(() => request(invalid), /队友参数/)
+    }
+    const four = [1,2,3,4].map(i => ({ ...uniform, expectedStat: 290000 + i }))
+    assert.deepEqual(request(four).cooperative.teammates, four)
+    assert.equal(ptMaximizeRequest('challenge', [], { liveVariant: 'challenge_cp' }).cooperative, undefined)
+    assert.equal(ptMaximizeRequest('live_try', [], { liveVariant: 'solo' }).cooperative, undefined)
+})
+
+test('mission support is explicit, floors raw band power once, and preserves a legacy PT bonus', () => {
+    for (const variant of ['solo', 'cooperative']) {
+        const request = (support, bonus) => ptMaximizeRequest('mission_live', [], { liveVariant: variant, missionSupportPtBonus: bonus,
+            ...(variant === 'cooperative' && { cooperative: { teammates: uniform } }) }, support)
+        assert.throws(() => request(), /支援乐队综合力.*--support/)
+        for (const [power, pt] of [[0, 0], [2999, 0], [3000, 1], [282999, 94], [285000, 95]]) {
+            assert.equal(request(power).missionSupportPtBonus, pt)
+            assert.equal(request(power, pt).missionSupportPtBonus, pt)
+            assert.equal(request(undefined, pt).missionSupportPtBonus, pt)
+        }
+        assert.throws(() => request(282999, 95), /不一致/)
+        for (const invalid of [-1, 1.2, null, '100', 10000001]) assert.throws(() => request(invalid), /支援乐队综合力/)
+    }
+    assert.equal(missionSupport('challenge', 300000, 100), undefined)
+})
+
+function ptResult(liveVariant = 'medley') {
+    const medley = liveVariant === 'medley'
+    const { songs, items } = result()
+    const teams = songs.map(s => ({
+        items: { ...items }, teamCardIds: s.teamCardIds, captainCardId: s.captainCardId, totalStat: s.stat,
+        recommendedTeamCardIds: [...s.teamCardIds].reverse(),
+        scoreDistribution: { scoreSum: 2001, sampleCount: 2, minScore: 1000, maxScore: 1001 },
+    }))
+    const summary = { averagePt: { ptSum: 2101, sampleCount: 8 }, minPt: 262, maxPt: 263 }
+    const { recommendedTeamCardIds, scoreDistribution, ...team } = teams[0]
+    return {
+        eventId: medley ? 287 : 317, eventType: medley ? 'medley' : 'challenge', liveVariant,
+        songs: songs.slice(0, medley ? 3 : 1).map(({ songId, difficulty }) => ({ songId, difficulty })),
+        scenario: { includesFever: liveVariant === 'cooperative' },
+        ...(medley ? { medley: { ...summary, teams, totalStat: 301, totalScoreSum: 24012, sampleCount: 8 } }
+            : { team: { ...team, pointBonusBasisPoints: 12500, evaluation: { ...summary, recommendedTeamCardIds, scoreDistribution } } }),
+    }
+}
+
+test('PT display uses joint medley PT, actual placement and gear, and rejects mismatched lineups', async () => {
+    const p = await preparePayload(example(), 3, {}, 'pt-maximize')
+    const display = adaptPtResult(p, 'medley', ptResult())
+    assert.equal(display.averagePt, 262.625)
+    assert.equal(display.averageScore, 3002)
+    assert.deepEqual(display.rewards.map(r => r.pt), [788, 3939, 7879, 11818])
+    assert.deepEqual(display.team.map(cards => cards.map(c => c.card.cardId)), [[5,4,3,2,1],[10,9,8,7,6],[15,14,13,12,11]])
+    assert.equal(display.team[0][4].training, false)
+    for (const invalidate of [
+        r => r.liveVariant = 'solo', r => r.songs.pop(), r => r.medley.averagePt.sampleCount = 0,
+        r => r.medley.teams[1].items.band = '99', r => r.medley.teams[0].teamCardIds[0] = 11,
+        r => r.medley.teams[0].recommendedTeamCardIds[2] = 4,
+    ]) {
+        const invalid = ptResult()
+        invalidate(invalid)
+        assert.throws(() => adaptPtResult(p, 'medley', invalid), /方案与本次配置不符/)
+    }
+})
+
+test('fixed PT reports preserve submitted positions, gear and score mode for all three songs', async () => {
+    const payload = await preparePayload(example(), 3, {}, 'pt-evaluate')
+    const data = ptResult()
+    const request = { teams: data.medley.teams.map(t => ({ cardIds: [...t.teamCardIds], captainCardId: t.captainCardId })),
+        items: { ...data.medley.teams[0].items }, scoreMode: { mode: 'auto', baseMultiplier: 0.5 } }
+    data.scoreMode = { ...request.scoreMode }
+    const render = () => adaptPtResult(payload, 'medley', data, undefined, request)
+    const display = render()
+    assert.deepEqual(display.team.map(team => team.map(c => c.card.cardId)), request.teams.map(t => t.cardIds))
+    assert.deepEqual(display.scoreMode, request.scoreMode)
+    for (const change of [r => r.items.band = '10', r => r.teams[2].cardIds.reverse(), r => r.scoreMode.baseMultiplier = 0.75]) {
+        const invalid = structuredClone(request)
+        change(invalid)
+        assert.throws(() => adaptPtResult(payload, 'medley', data, undefined, invalid), /方案与本次配置不符/)
+    }
+})
+
+function rangePlan() {
+    return { eventType: 'challenge', targetDeltaPt: 425, teamCardIds: [3, 5, 2, 1, 4], items: result().items,
+        totalStat: 250000, pointBonusBasisPoints: 0, playCount: 1, totalFireCost: 1,
+        plays: [{ songId: 10, difficulty: 3, fireMultiplier: 5, pt: 425, score: 1000000, count: 1 }] }
+}
+
+test('Auto plans preserve the exact order, sum repeated plays and reject incorrect songs, points and fire', async () => {
+    const payload = await preparePayload(example(), 3, {}, 'score-range')
+    const request = { currentPt: 100, targetTotalPt: 620 }
+    const plan = { ...rangePlan(), eventType: 'medley', targetDeltaPt: 520, playCount: 3, totalFireCost: 4,
+        plays: [{ songId: 10, difficulty: 3, fireMultiplier: 10, pt: 220, score: 1000000, count: 2 },
+            { songId: 11, difficulty: 3, fireMultiplier: 1, pt: 80, score: 850000, count: 1 }] }
+    const display = adaptScoreRange(payload, request, [plan, plan, plan, plan])
+    assert.equal(display.plans.length, 3)
+    assert.deepEqual(display.plans[0].team.map(c => c.card.cardId), plan.teamCardIds)
+    assert.deepEqual(display.plans[0].plays.map(p => p.cost), [2, 0])
+    assert.deepEqual(adaptScoreRange(payload, request, []).plans, [])
+    for (const change of [p => p.plays[0].songId = 12, p => p.plays[0].pt++, p => p.plays[1].fireMultiplier = 4,
+        p => p.teamCardIds[0] = 2, p => p.totalFireCost++, p => p.playCount++]) {
+        const invalid = structuredClone(plan)
+        change(invalid)
+        assert.throws(() => adaptScoreRange(payload, request, [invalid]), /方案与本次配置不符/)
+    }
+})
+
+test('PT and Auto endpoints solve once per image without writing a score run and keep raw JSON by default', async t => {
+    const express = require('express')
+    api.events[317] = { ...event, eventType: 'challenge' }
+    api.events[336] = { ...event, eventType: 'mission_live' }
+    const client = require('@/teamBuilder/client')
+    const solve = t.mock.method(client, 'requestCalculation', async (p, mode, deadline) => {
+        assert.equal(p.options.hitTiming, false)
+        assert.equal(p.player.playerId, 0)
+        assert.equal(Object.keys(p.player.cardList).length, 70)
+        assert.deepEqual(p.request.songs, [{ songId: 10, difficulty: 3 }])
+        if (mode === 'score-range') return [rangePlan()]
+        const result = ptResult(p.request.liveVariant)
+        if (mode === 'pt-evaluate') {
+            delete result.team.evaluation.recommendedTeamCardIds
+            return { ...result, scoreMode: { mode: 'manual' } }
+        }
+        assert.equal(mode, 'pt-maximize')
+        if (p.eventId === 336) {
+            assert.equal(p.request.missionSupportPtBonus, 94)
+            assert.equal(p.request.supportBand, undefined)
+            assert.equal(p.supportBand, undefined)
+            result.eventId = 336
+            result.eventType = 'mission_live'
+            result.scenario.missionSupportPtBonus = 94
+        }
+        if (p.request.liveVariant === 'cooperative') {
+            assert.ok(deadline > performance.now())
+            assert.equal(p.request.minimumPersonalStat, 0)
+            delete result.team.evaluation.recommendedTeamCardIds
+            result.team.evaluation.averageCpGain = { ptSum: 71, sampleCount: 5 }
+        }
+        return result
+    })
+    const draw = t.mock.fn(async () => [Buffer.from('rendered')])
+    const drawRange = t.mock.fn(async () => [Buffer.from('rendered')])
+    stub('@/view/calcResult', { drawPtResult: draw, drawScoreRange: drawRange })
+    stub('@/view/hitTiming', {})
+    stub('@/database/compositionResultDB', { compositionResultDB: class {} })
+    stub('@/database/playerDB', { PlayerDB: class { async getPlayer() { return example() } } })
+    const { calcResultRouter } = require('@/routers/calcResult')
+    const server = express().use(express.json()).use('/calcResult', calcResultRouter).listen(0, '127.0.0.1')
+    t.after(() => { server.close(); server.closeAllConnections() })
+    await once(server, 'listening')
+    const post = async (path, body) => {
+        const response = await fetch(`http://127.0.0.1:${server.address().port}/calcResult/${path}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.TEAM_BUILDER_TOKEN ?? ''}` },
+            body: JSON.stringify({ playerId: fixturePlayerId, mainServer: 3, eventId: 317, songs: [{ songId: 10, difficulty: 3 }], ...body }),
+        })
+        return response.json()
+    }
+    const body = { mode: 'pt-maximize', request: { minimumPersonalStat: 0, cooperative: { teammates: uniform } }, budgetSeconds: 20 }
+    for (const [path, opts] of [['team', { mode: 'pt-maximize' }], ['pt-maximize', {}], ['pt-maximize', { image: true }]]) {
+        assert.match((await post(path, { ...opts, request: { liveVariant: 'cooperative' } })).message, /队友参数/)
+    }
+    assert.equal(solve.mock.callCount(), 0)
+    const image = await post('team', body)
+    assert.equal(image.data.items[0].type, 'base64')
+    assert.equal(image.data.calculationId, undefined)
+    assert.equal(draw.mock.calls[0].arguments[0].rewards[3].cp, 213)
+    const text = await post('team', { ...body, text: true })
+    assert.equal(text.data.result.liveVariant, 'cooperative')
+    assert.equal(text.data.result.rewards[0].pt, 263)
+    assert.equal(text.data.calculationId, undefined)
+    const legacy = await post('pt-maximize', { image: true, useEasyBG: false, compress: false, request: { liveVariant: 'challenge_cp' } })
+    assert.deepEqual(legacy.data.items, image.data.items)
+    assert.deepEqual(draw.mock.calls[1].arguments[0].rewards.map(r => r.pt), [263, 525, 1051, 2101])
+    assert.deepEqual(draw.mock.calls[1].arguments.slice(1), [false, false])
+    const raw = await post('pt-maximize', {})
+    assert.deepEqual(raw.data, ptResult('solo'))
+    for (const conflict of [{ save: true }, { hitTiming: true }, { solverPreference: 'fastApproximate' }]) {
+        assert.equal((await post('team', { ...body, ...conflict })).status, 'error')
+    }
+    assert.equal(draw.mock.callCount(), 2)
+    assert.equal(solve.mock.callCount(), 4)
+    const evaluation = { teams: [{ cardIds: [1, 2, 3, 4, 5], captainCardId: 3 }], items: result().items }
+    const fixed = await post('pt-evaluate', { image: true, request: evaluation })
+    assert.deepEqual(fixed.data.items, image.data.items)
+    assert.equal(draw.mock.calls.at(-1).arguments[0].scoreMode.mode, 'manual')
+    assert.equal((await post('pt-evaluate', { request: evaluation })).data.team.captainCardId, 3)
+    const range = { currentPt: 99575, targetTotalPt: 100000 }
+    const plans = await post('score-range', { image: true, useEasyBG: false, compress: false, request: range })
+    assert.deepEqual(plans.data.items, image.data.items)
+    assert.equal(drawRange.mock.calls[0].arguments[0].delta, 425)
+    assert.deepEqual(drawRange.mock.calls[0].arguments.slice(1), [false, false])
+    assert.deepEqual((await post('score-range', { request: range })).data, [rangePlan()])
+    assert.equal(solve.mock.callCount(), 8)
+    for (const [path, opts] of [['team', body], ['pt-maximize', { image: true }]]) {
+        const request = { ...opts, eventId: 336 }
+        const before = solve.mock.callCount()
+        assert.match((await post(path, request)).message, /支援乐队综合力/)
+        assert.equal(solve.mock.callCount(), before)
+        const response = await post(path, { ...request, supportBand: 282999 })
+        assert.deepEqual(response.data.items, image.data.items)
+        const display = draw.mock.calls.at(-1).arguments[0]
+        assert.equal(display.supportBand, 282999)
+        assert.equal(display.scenario.missionSupportPtBonus, 94)
+    }
+})
+
 test('network boundary keeps bot replies and handles busy, bad credentials, timeouts and recovery', async t => {
     const service = http.createServer(async (req, res) => {
         let body = ''
@@ -144,6 +389,7 @@ test('network boundary keeps bot replies and handles busy, bad credentials, time
     process.env.TEAM_SERVER_TIMEOUT_MS = '5000'
     await assert.rejects(requestCalculation({ expired: true, event: { eventType: 'medley' } }),
         { status: 504, message: /尚未得到完整方案/ })
+    await assert.rejects(requestCalculation({ expired: true }, 'pt-maximize', performance.now() + 4000), { status: 504 })
     await assert.rejects(requestCalculation({ event: { eventType: 'medley' } }, 'maximize', performance.now() - 1),
         { status: 504 })
     const out = await dataPrepare(example(), 3, { solverPreference: 'strictExact' })

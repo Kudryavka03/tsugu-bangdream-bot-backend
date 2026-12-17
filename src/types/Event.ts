@@ -1,11 +1,11 @@
 import { callAPIAndCacheResponse } from '@/api/getApi';
 import { Canvas, Image, loadImage } from 'skia-canvas'
 import { checkCache, downloadFileCache, downloadFileCacheWithoutError } from '@/api/downloadFileCache'
-import { Server, getServerByPriority } from '@/types/Server'
+import { Server, getServerByPriority, serverList } from '@/types/Server'
 import mainAPI from '@/types/_Main';
 import { Attribute } from '@/types/Attribute';
 import { Character } from '@/types/Character';
-import { globalDefaultServer, Bestdoriurl } from '@/config';
+import { globalDefaultServer, Bestdoriurl, enablePredictedEventActivation } from '@/config';
 import { readJSONFromBuffer, stringToNumberArray } from '@/types/utils'
 import { logger } from '@/logger';
 import { Card } from './Card';
@@ -192,11 +192,11 @@ export class Event {
         this.eventType = eventData['eventType'];
         this.eventName = eventData['eventName'];
         this.bannerAssetBundleName = eventData['bannerAssetBundleName'];
-        this.startAt = stringToNumberArray(eventData['startAt']);
-        this.endAt = stringToNumberArray(eventData['endAt']);
-        this.attributes = eventData['attributes'];
-        this.characters = eventData['characters'];
-        this.rewardCards = eventData['rewardCards'];
+        this.startAt = stringToNumberArray(eventData['startAt'] ?? []);
+        this.endAt = stringToNumberArray(eventData['endAt'] ?? []);
+        this.attributes = eventData['attributes'] ?? [];
+        this.characters = eventData['characters'] ?? [];
+        this.rewardCards = eventData['rewardCards'] ?? [];
         this.teamList = eventData['teamList'] ?? { entries: [] };
         this.nickname = eventData['nickname']?eventData['nickname']:[]
         //用于模糊搜索
@@ -219,10 +219,10 @@ export class Event {
                 break
             }
         }
-        if (isSameBand) {
+        if (isSameBand && this.characters.length > 0) {
             this.bandId.push(new Character(this.characters[0].characterId).bandId)
         }
-        else {
+        else if (!isSameBand) {
             this.bandId.push(0)
         }
     }
@@ -234,35 +234,40 @@ export class Event {
         if (this.isExist == false) {
             return
         }
+        let detail;
         if (eventDataCache.has(this.eventId) && !useCache) {
-            var eventData = eventDataCache.get(this.eventId)
+            detail = eventDataCache.get(this.eventId)
+            this.data = detail
         }
         else {
-            var eventData = await this.getData(useCache)
-            if (ENABLE_CACHE) {
-                eventDataCache.set(this.eventId, eventData)
+            try {
+                detail = await this.getData(useCache)
+                if (ENABLE_CACHE && detail) eventDataCache.set(this.eventId, detail)
+            } catch (error) {
+                logger('Event', `Unable to load detail for event ${this.eventId}: ${error}`)
             }
         }
-        this.isInitFull = true;
-        this.eventType = eventData['eventType'];
-        this.eventName = eventData['eventName'];
-        this.assetBundleName = eventData['assetBundleName'];
-        this.bannerAssetBundleName = eventData['bannerAssetBundleName'];
-        this.startAt = stringToNumberArray(eventData['startAt']);
-        this.endAt = stringToNumberArray(eventData['endAt']);
-        this.attributes = eventData['attributes'];
-        this.characters = eventData['characters'];
-        this.teamList = eventData['teamList'] ?? { entries: [] };
-        this.members = eventData['members'];
+        const summary = mainAPI['events']?.[this.eventId];
+        const eventData = { ...summary, ...detail };
+        this.eventType = eventData['eventType'] ?? this.eventType;
+        this.eventName = serverList.map(server => detail?.eventName?.[server] ?? summary?.eventName?.[server] ?? null);
+        this.assetBundleName = eventData['assetBundleName'] ?? this.assetBundleName;
+        this.bannerAssetBundleName = eventData['bannerAssetBundleName'] ?? this.bannerAssetBundleName;
+        this.startAt = stringToNumberArray(serverList.map(server => detail?.startAt?.[server] ?? summary?.startAt?.[server] ?? null));
+        this.endAt = stringToNumberArray(serverList.map(server => detail?.endAt?.[server] ?? summary?.endAt?.[server] ?? null));
+        this.attributes = eventData['attributes'] ?? this.attributes;
+        this.characters = eventData['characters'] ?? this.characters;
+        this.teamList = eventData['teamList'] ?? this.teamList;
+        this.members = eventData['members'] ?? [];
         this.eventAttributeAndCharacterBonus = eventData['eventAttributeAndCharacterBonus'];
-        this.musics = eventData['musics'];
-        this.rewardCards = eventData['rewardCards'];
+        this.musics = eventData['musics'] ?? [];
+        this.rewardCards = eventData['rewardCards'] ?? this.rewardCards;
         //other
         //this.enableFlag = eventData['enableFlag'];
-        this.publicStartAt = stringToNumberArray(eventData['publicStartAt']);
-        this.publicEndAt = stringToNumberArray(eventData['publicEndAt']);
-        this.pointRewards = eventData['pointRewards'];
-        this.rankingRewards = eventData['rankingRewards'];
+        this.publicStartAt = stringToNumberArray(eventData['publicStartAt'] ?? []);
+        this.publicEndAt = stringToNumberArray(eventData['publicEndAt'] ?? []);
+        this.pointRewards = eventData['pointRewards'] ?? [];
+        this.rankingRewards = eventData['rankingRewards'] ?? [];
         this.themeTitle = eventData['themeTitle']??[];
         /*
         this.distributionStartAt = eventData['distributionStartAt'];
@@ -276,17 +281,18 @@ export class Event {
             this.eventCharacterParameterBonus = eventData['eventCharacterParameterBonus']
         }
         this.limitBreaks = Array.from({ length: 6 }, () => (new Array<number>(5)).fill(0))
-        for (const { rarity, rank, percent } of eventData["limitBreaks"]) {
+        for (const { rarity, rank, percent } of eventData['limitBreaks'] ?? []) {
             this.limitBreaks[rarity][rank] = percent
         }
         
+        this.isInitFull = true
         this.isInitfull = true
     }
     getSongIds(server: Server): number[] {
         const detailSongs = this.musics?.[server];
         const songs = Array.isArray(detailSongs) && detailSongs.length > 0
             ? detailSongs
-            : mainAPI['events'][this.eventId]?.['musics']?.[server];
+            : mainAPI['events']?.[this.eventId]?.['musics']?.[server];
         return getEventSongIds(songs);
     }
 
@@ -294,7 +300,7 @@ export class Event {
         if(this.data!= null) return this.data   // 如果存在了则直接返回this.data,不再访问callAPIAndCacheResponse
         var time = update ? 0 : 1 / 0
         var eventData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/events/${this.eventId}.json`, time,3,!update,0);
-        if (!update && !arraysEqual(eventData['startAt'],mainAPI['events'][this.eventId.toString()]['startAt'])){
+        if (!update && !arraysEqual(eventData?.['startAt'], mainAPI['events']?.[this.eventId]?.['startAt'])) {
             eventData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/events/${this.eventId}.json`, 0,3,false,1)
         }
         this.data = eventData
@@ -308,7 +314,7 @@ export class Event {
         var serverJp = Server.jp
         try {
             var bannerCache = checkCache(`${Bestdoriurl}/assets/${Server[server]}/event/${this.assetBundleName}/images_rip/banner.png`)
-            var LogoCache = checkCache(`${Bestdoriurl}/assets/${Server[serverJp]}/homebanner_rip/${this.bannerAssetBundleName}.png`)
+            var LogoCache = this.bannerAssetBundleName && checkCache(`${Bestdoriurl}/assets/${Server[serverJp]}/homebanner_rip/${this.bannerAssetBundleName}.png`)
             if (bannerCache || (!bannerCache && !LogoCache)){   // 如果BannerCache与LogoCache都不存在或者存在bannerCache
                 const primaryUrl = `${Bestdoriurl}/assets/${Server[server]}/event/${this.assetBundleName}/images_rip/banner.png`
                 return await loadImageScoped(primaryUrl, () => downloadFileCache(primaryUrl, false))
@@ -320,6 +326,9 @@ export class Event {
 
         } catch (e) {
             logger(`Event`, `"${e}"`);
+            if (!this.bannerAssetBundleName) {
+                return loadImageScoped('event-banner-placeholder', async () => assetErrorImageBuffer);
+            }
             var server = Server.jp
             const fallbackUrl = `${Bestdoriurl}/assets/${Server[server]}/homebanner_rip/${this.bannerAssetBundleName}.png`
             return await loadImageScoped(fallbackUrl, () => downloadFileCache(fallbackUrl))
@@ -743,7 +752,7 @@ function getLatestStartedEventId(server: Server, time: number, matches?: (data: 
     let latestStartAt = -Infinity;
     for (const [id, data] of Object.entries<EventSummary>(mainAPI['events'] ?? {})) {
         const rawStartAt = data.startAt?.[server];
-        if (rawStartAt == null) continue;
+        if (rawStartAt == null || (typeof rawStartAt === 'string' && rawStartAt.trim() === '')) continue;
         const startAt = Number(rawStartAt);
         if (!Number.isFinite(startAt) || startAt > time) continue;
         if (startAt > latestStartAt || (startAt === latestStartAt && Number(id) > currentId)) {
@@ -874,7 +883,7 @@ export function getResolvedEventTimeWindow(
         return null;
     }
 
-    if (!canEstimateEventStart(server)) return null;
+    if (!enablePredictedEventActivation || !canEstimateEventStart(server)) return null;
     const anchor = baseEvent !== undefined ? baseEvent : getPredictionBaseEvent(server);
     if (!anchor) return null;
 
@@ -896,9 +905,9 @@ export function getDefaultCutoffEvent(server: Server, time: number = Date.now())
     if (activeId !== undefined) return new Event(activeId);
 
     let bestId = getLatestStartedEventId(server, time);
-    let bestStartAt = bestId !== undefined ? Number(mainAPI['events']?.[bestId]?.startAt?.[server]) : -Infinity;
 
-    if (canEstimateEventStart(server)) {
+    if (enablePredictedEventActivation && canEstimateEventStart(server)) {
+        let bestStartAt = bestId !== undefined ? Number(mainAPI['events']?.[bestId]?.startAt?.[server]) : -Infinity;
         const anchor = getPredictionBaseEvent(server);
         if (anchor) {
             for (const [id, data] of Object.entries<EventSummary>(mainAPI['events'] ?? {})) {
@@ -917,8 +926,7 @@ export function getDefaultCutoffEvent(server: Server, time: number = Date.now())
         }
     }
 
-    if (bestId !== undefined) return new Event(bestId);
-    return getPresentEvent(server, time);
+    return bestId !== undefined ? new Event(bestId) : null;
 }
 
 export function getDefaultCutoffEventId(server: Server, time: number = Date.now()): number | undefined {
@@ -928,13 +936,18 @@ export function getDefaultCutoffEventId(server: Server, time: number = Date.now(
 export function getLatestSongRankingEventId(server: Server, songId?: number, time: number = Date.now()): number | undefined {
     let bestId = getLatestStartedEventId(server, time, event => {
         if (!hasSongRanking(event.eventType)) return false;
-        const songIds = getEventSongIds(event.musics?.[server]);
+        // 国服可能先同步排期，曲目信息可在选中活动后从详情读取。
+        if (server === Server.cn && songId === undefined && Number(event.endAt?.[server] ?? NaN) >= time) return true;
+        const serverSongIds = getEventSongIds(event.musics?.[server]);
+        const songIds = server === Server.cn && serverSongIds.length === 0
+            ? getEventSongIds(event.musics?.[Server.jp])
+            : serverSongIds;
         if (songId === undefined) return songIds.length > 0;
         return event.eventType !== 'medley' && songIds.includes(songId);
     });
-    let bestStartAt = bestId !== undefined ? Number(mainAPI['events']?.[bestId]?.startAt?.[server]) : -Infinity;
 
-    if (canEstimateEventStart(server) && getActiveEventId(server, time) === undefined) {
+    if (enablePredictedEventActivation && canEstimateEventStart(server) && getActiveEventId(server, time) === undefined) {
+        let bestStartAt = bestId !== undefined ? Number(mainAPI['events']?.[bestId]?.startAt?.[server]) : -Infinity;
         const anchor = getPredictionBaseEvent(server);
         if (anchor) {
             for (const [id, data] of Object.entries<EventSummary>(mainAPI['events'] ?? {})) {

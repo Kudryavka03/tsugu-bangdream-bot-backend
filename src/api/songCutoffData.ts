@@ -52,6 +52,6 @@ export function getSongCutoffPoints(
 
 export function formatSongCutoffRatio(current: number | undefined, baseline: number | undefined, t1SourceRank?: number): string {
     if (!Number.isFinite(current) || !Number.isFinite(baseline) || baseline <= 0) return 'N/A';
-    const ratio = `${((current / baseline) * 100).toFixed(2)}%`;
+    const ratio = `${((current / baseline) * 100).toFixed(3)}%`;
     return t1SourceRank === undefined ? ratio : `${ratio}（T1 取原榜 T${t1SourceRank}）`;
 }

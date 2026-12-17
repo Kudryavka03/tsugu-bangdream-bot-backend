@@ -28,14 +28,17 @@ export function songMask(input: string): number {
     return [...input].reduce((mask, digit) => mask | (1 << (Number(digit) - 1)), 0)
 }
 
-export function temporarySongs(text?: string) {
+export function temporarySongs(text?: string, source?: string) {
+    if ((source?.match(/(?:^|\s)(?:-s|--songs?)(?=\s|=|$)/g)?.length ?? 0) > 1) {
+        throw new TeamError('临时选曲请只填写一次，多首歌用逗号分隔，例如 -s 232ex,86sp,669hd。')
+    }
     if (text === undefined) return undefined
     const parts = text.split(/[,，、]/)
     if (parts.length > 16) throw new TeamError('一次最多指定 16 张谱面。')
     return parts.map(part => {
         const match = /^(\d+)(?:[:：/](\d+)|[:：/]?([^\d\s]+))$/.exec(part.trim())
         const difficulty = match ? difficultyId(match[2] ?? match[3]) : -1
-        if (difficulty < 0) throw new TeamError('临时曲目请写成 --songs 232ex 或 --songs 232ex,86sp,669hd。')
+        if (difficulty < 0) throw new TeamError('临时曲目请写成 -s 232ex 或 -s 232ex,86sp,669hd。')
         return { songId: integer(match[1], '歌曲 ID'), difficulty }
     })
 }
@@ -79,32 +82,57 @@ export function solverPreference(value = 'auto') {
     }
 }
 
-interface PtOptions {
+export interface PtOptions {
     mode?: string
     support?: number
     rank?: number
     outcome?: string
     mates?: string
+    leader?: string
     minStat?: number
     cards?: string
     items?: string
     autoPlay?: boolean
 }
 
+// Accept the same 支援282999 shorthand as 控分, without treating a bare event ID as power.
+export function supportArguments(input: string[], option?: number, source?: string) {
+    const args: string[] = []
+    let support = option
+    const duplicate = '请只填写一次支援乐队综合力。'
+    if ((source?.match(/(?:^|\s)(?:-b|--support)(?=\s|=|$)/g)?.length ?? 0) > 1) throw new TeamError(duplicate)
+    if ((source?.match(/(?:^|\s)(?:-u|--mates?)(?=\s|=|$)/g)?.length ?? 0) > 1) {
+        throw new TeamError('队友参数请只填写一次。分别填写时用 | 分隔四组，或省略 -u 使用向导。')
+    }
+    for (let i = 0; i < input.length; i++) {
+        const match = /^支援(?:乐队|队)?(?:综合力)?[=:：]?(.*)$/.exec(input[i])
+        if (!match) {
+            args.push(input[i])
+            continue
+        }
+        if (support !== undefined) throw new TeamError(duplicate)
+        support = integer(match[1] || input[++i], '支援乐队综合力', 0, 10000000)
+    }
+    return { args, support }
+}
+
 export function supportBonus(value?: number) {
-    return value === undefined ? undefined : Math.floor(integer(value, '支援综合力', 0, 10000000) / 3000)
+    return value === undefined ? undefined : Math.floor(integer(value, '支援乐队综合力', 0, 10000000) / 3000)
+}
+
+export function teammate(text: string) {
+    const match = /^(\d+)\/(\d+(?:\.\d+)?)%?\/(\d+(?:\.\d+)?)$/.exec(text)
+    if (!match || !Number.isFinite(Number(match[2])) || !Number.isFinite(Number(match[3]))) {
+        throw new TeamError('队友参数请填「综合力/队长加分百分比/秒数」，例如 290000/130/7。')
+    }
+    return { expectedStat: integer(match[1], '队友综合力', 0), leaderScoreUp: Number(match[2]) / 100, leaderSkillDuration: Number(match[3]) }
 }
 
 function teammates(text?: string) {
     const parts = text?.split(/[|｜]/) ?? []
-    const usage = '协力请填 --mates 300000/130/7，表示队友综合力、队长加分百分比和秒数。可用 | 分隔四位队友。'
-    if (parts.length !== 1 && parts.length !== 4) throw new TeamError(usage)
-    const parsed = parts.map(part => {
-        const match = /^(\d+)\/(\d+(?:\.\d+)?)%?\/(\d+(?:\.\d+)?)$/.exec(part)
-        if (!match || !Number.isFinite(Number(match[2])) || !Number.isFinite(Number(match[3]))) throw new TeamError(usage)
-        return { expectedStat: integer(match[1], '队友综合力', 0), leaderScoreUp: Number(match[2]) / 100, leaderSkillDuration: Number(match[3]) }
-    })
-    return parsed.length === 1 ? parsed[0] : parsed
+    if (parts.length === 1) return teammate(parts[0])
+    if (parts.length === 4) return parts.map(teammate)
+    throw new TeamError('协力必须填写队友参数：四人统一用 -u 290000/130/7，分别填写请用 | 分隔四组。')
 }
 
 function specifiedTeam(cards?: string, items?: string) {
@@ -123,7 +151,7 @@ function specifiedTeam(cards?: string, items?: string) {
     if (fields.length !== 3 || !/^\d+(,\d+)*$/.test(band) ||
         !(attribute === '~all' || attribute.split(',').every(a => ['powerful', 'cool', 'happy', 'pure'].includes(a))) ||
         !['performance', 'technique', 'visual'].includes(magazine)) {
-        throw new TeamError('道具请按 乐队/颜色/杂志 填写，可复制「组队PT」给出的 --items 参数。')
+        throw new TeamError('道具请按 乐队/颜色/杂志 填写，可复制「组队PT --text」给出的 --items 参数。')
     }
     return { teams, items: { band, attribute, magazine } }
 }
@@ -137,26 +165,49 @@ const liveModes = new Map([
     ['5v5', 'festival'], ['festival', 'festival'],
 ])
 
-export function ptRequest(options: PtOptions, server: Server, evaluate: boolean) {
-    const { rank, outcome, mates, support, minStat, autoPlay } = options
-    const mode = options.mode === undefined ? undefined : liveModes.get(options.mode.toLowerCase())
+function cooperativeLeader(value: string) {
+    if (/^(最大综合力|最高综合力|max|max_stat)$/i.test(value)) return { mode: 'max_stat' }
+    if (/^(随机|random)$/i.test(value)) return { mode: 'random' }
+    if (/^(自己|self|[0-4])$/i.test(value)) return { mode: 'specified', playerIndex: Number(value) || 0 }
+    throw new TeamError('协力队长请填 最大综合力、随机、自己 或队友序号 1–4。')
+}
+
+export function ptVariant(options: PtOptions, evaluate = false, teamDefaults = false) {
+    const { rank, outcome, mates, leader, minStat, autoPlay } = options
+    const mode = options.mode === undefined ? (mates != null || leader != null ? 'cooperative' : undefined) : liveModes.get(options.mode.toLowerCase())
     if (options.mode !== undefined && !mode) throw new TeamError('演出模式支持自由、组曲、CP、对邦、协力和 5v5。')
     if (evaluate && (mode === 'festival' || mode === 'cooperative')) throw new TeamError('协力和 5v5 仅支持「组队PT」。')
     if (autoPlay && mode && mode !== 'solo' && mode !== 'medley') throw new TeamError('自动演出仅支持自由和组曲。')
-    if (mates !== undefined && mode !== 'cooperative') throw new TeamError('队友参数需要 --mode 协力。')
-    if (outcome !== undefined && mode !== 'festival') throw new TeamError('胜负参数需要 --mode 5v5。')
-    if (rank !== undefined && mode !== 'festival' && mode !== 'versus') throw new TeamError('名次参数仅适用于对邦和 5v5。')
+    if ((mates !== undefined || leader !== undefined) && mode !== 'cooperative') throw new TeamError('队友或队长参数需要 --mode 协力。')
+    if (teamDefaults && minStat !== undefined && mode && mode !== 'cooperative') throw new TeamError('最低综合力仅适用于协力演出。')
+    if (outcome !== undefined && mode && mode !== 'festival') throw new TeamError('胜负参数需要 -v 5v5。')
+    if (rank !== undefined && (mode || evaluate) && mode !== 'festival' && mode !== 'versus') throw new TeamError('名次参数仅适用于对邦和 5v5。')
+    if (rank != null) integer(rank, '名次', 1, 5)
+    if (outcome != null && !/^(胜|负|赢|输|win|lose)$/i.test(outcome)) throw new TeamError('5v5 请用 -o 胜 或 -o 负 指定胜负。')
+    if (leader != null) cooperativeLeader(leader)
+    if (minStat != null) integer(minStat, '最低综合力', 0)
+    if (mates != null) teammates(mates)
+    supportBonus(options.support)
+    return mode
+}
+
+export function ptRequest(options: PtOptions, server: Server, evaluate: boolean, teamDefaults = false) {
+    const { rank, outcome, mates, leader, support, minStat, autoPlay } = options
+    const mode = ptVariant(options, evaluate, teamDefaults)
     const request: Record<string, unknown> = { missionSupportPtBonus: supportBonus(support) }
     // Omit the variant for automatic selection by the event-aware backend.
     if (mode) request.liveVariant = mode
     if (minStat !== undefined) request.minimumPersonalStat = integer(minStat, '最低综合力', 0)
-    if (mode === 'cooperative') request.cooperative = { teammates: teammates(mates) }
+    if (mode === 'cooperative') request.cooperative = {
+        teammates: teammates(mates),
+        ...(leader !== undefined && { leaderSelection: cooperativeLeader(leader) }),
+    }
     if (mode === 'versus' || mode === 'festival') {
-        const teamRank = integer(rank, '名次 --rank', 1, 5) - 1
+        const teamRank = rank === undefined && teamDefaults ? undefined : integer(rank, '名次 --rank', 1, 5) - 1
         if (mode === 'versus') request.versus = { teamRank }
         else {
-            if (!/^(胜|负|赢|输|win|lose)$/i.test(outcome ?? '')) throw new TeamError('5v5 请用 --outcome 胜 或 --outcome 负 指定胜负。')
-            request.festival = { teamRank, won: /^(胜|赢|win)$/i.test(outcome) }
+            if (!teamDefaults && outcome === undefined) throw new TeamError('5v5 请用 -o 胜 或 -o 负 指定胜负。')
+            request.festival = { teamRank, won: outcome === undefined ? undefined : /^(胜|赢|win)$/i.test(outcome) }
         }
     }
     if (evaluate) {

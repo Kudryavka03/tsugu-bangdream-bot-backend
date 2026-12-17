@@ -10,7 +10,7 @@ const fuzzy = require('../lib/api/fuzzySearch')
 
 const tiers = {
     '/cutoffDetail': [10, 20, 100, 200, 500, 1000, 1500, 2000],
-    '/cutoffSong': [1, 10, 100, 200, 300, 400, 500, 1000, 20000],
+    '/cutoffSong': [1, 10, 100, 200, 300, 400, 500, 1000, 10000, 20000],
     '/monthlyRankingCutoffDetail': [1, 10, 20, 30, 40, 50, 100, 200, 300, 500, 1000, 2000, 3000, 4000],
 }
 async function setup(t, overrides = {}) {
@@ -32,6 +32,8 @@ async function setup(t, overrides = {}) {
     t.mock.method(fuzzy, 'serverNameFuzzySearchResult', async (_, name) =>
         ({ cn: 3, jp: 0, tw: 2, en: 1 })[name] ?? -1)
     const app = new App()
+    const middlewares = []
+    if (overrides.noSpace) app.middleware = fn => middlewares.push(fn)
     t.after(async () => { server.close(); server.closeAllConnections(); await app.stop() })
     apply(app, Config({ backendUrl: 'http://127.0.0.1:' + server.address().port, httpKeepWarm: false,
         plateListenerHost: '127.0.0.1', plateListenerPort: 0, ...overrides }))
@@ -51,7 +53,7 @@ async function setup(t, overrides = {}) {
         const reply = await cmd.execute({ ...argv, session })
         return { reply, keyboards, request: requests.at(-1) }
     }
-    return { run, requests, state }
+    return { run, requests, state, middlewares }
 }
 
 test('nearest valid tier uses numeric distance and chooses the smaller rank on a tie', () => {
@@ -162,6 +164,28 @@ test('gball 317 → gball -e 317 → three vertical song choices keep the event 
             assert.equal(selected.keyboards.length, 0)
         }
     }
+})
+
+test('noSpace keeps song tiers starting with 10 intact without breaking the T10 aliases', async t => {
+    const { run, middlewares } = await setup(t, { noSpace: true })
+    function send(content) {
+        const session = { content, execute: line => run(line) }
+        let index = 0
+        const next = () => index < middlewares.length ? middlewares[index++](session, next) : run(content)
+        return next()
+    }
+    for (const [line, tier] of [['gb1000', 1000], ['gb100', 100], ['cgb10000', 10000], ['歌榜1000', 1000], ['查歌榜100', 100]]) {
+        const { request } = await send(line)
+        assert.equal(request.path, '/cutoffSong', line)
+        assert.equal(request.tier, tier, line)
+        assert.equal(request.eventId, undefined, line)
+    }
+    const { request } = await send('gb1000 767 320 jp')
+    assert.deepEqual([request.tier, request.songId, request.eventId, request.mainServer], [1000, 767, 320, 0])
+    assert.equal((await send('gb10')).request.path, '/songTop10')
+    const top = (await send('cgb10 320 cn')).request
+    assert.equal(top.path, '/songTop10')
+    assert.equal(top.eventId, 320)
 })
 
 test('song aliases fill in numeric tiers, explicit servers, T10, wrong songs and medleys', async t => {

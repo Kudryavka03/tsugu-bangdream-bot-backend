@@ -56,7 +56,7 @@ function normalizeApiUrl(url: string): string {
   return url;
 }
 
-async function callAPIAndCacheResponse(url: string, cacheTime: number = 0, retryCount: number = 3,isForceUseCache = true,rtLevel=1): Promise<object> {
+async function callAPIAndCacheResponse(url: string, cacheTime: number = 0, retryCount: number = 3,isForceUseCache = true,rtLevel=1, timeoutMs?: number): Promise<object> {
   url = normalizeApiUrl(url);
   const rateLimitFn = /^https?:\/\/(?:www\.)?hhwx\.org\/api\/bandori\/player\//i.test(url)
     ? requestHhwxPlayer
@@ -69,7 +69,7 @@ async function callAPIAndCacheResponse(url: string, cacheTime: number = 0, retry
     var jsonstr = fs.readFileSync(path,'utf-8')
     return JSON.parse(jsonstr)
   }
-  return callAPIAndCacheResponseF(url, cacheTime, retryCount, isForceUseCache, rtLevel, rateLimitFn);
+  return callAPIAndCacheResponseF(url, cacheTime, retryCount, isForceUseCache, rtLevel, rateLimitFn, timeoutMs);
 };
 
 async function callAPIAndCacheResponseF(
@@ -79,6 +79,7 @@ async function callAPIAndCacheResponseF(
   isForceUseCache = true,
   rtLevel = 1,
   rateLimitFn?: <T>(fn: () => Promise<T>) => Promise<T>,
+  timeoutMs?: number,
 ): Promise<object> {
   
   const cacheDir = getCacheDirectory(url);
@@ -105,15 +106,15 @@ async function callAPIAndCacheResponseF(
       //const cacheFilePath = path.join(cacheDir || '', `${fileName || ''}`);
       if (isForceUseCache){
         //console.log('isForceUseCache:',isForceUseCache)
-        const data = await getJsonAndSave(url, cacheDir, fileName, cacheTime, isForceUseCache, rateLimitFn);
+        const data = await getJsonAndSave(url, cacheDir, fileName, cacheTime, isForceUseCache, rateLimitFn, timeoutMs);
         return data
       }
       var apiData = null;
       if (rtLevel == 0 || rtLevel){
         if(rtLevel == 0){
           logger('callAPIAndCacheResponse','rtLevel is 0. Return Cache Data First then update data on background to Speed Up')
-          apiData = await getJsonAndSave(url, cacheDir, fileName, 0, true, rateLimitFn);
-          if (isFinite(cacheTime)) getJsonAndSave(url, cacheDir, fileName, 300, false, rateLimitFn)
+          apiData = await getJsonAndSave(url, cacheDir, fileName, 0, true, rateLimitFn, timeoutMs);
+          if (isFinite(cacheTime)) getJsonAndSave(url, cacheDir, fileName, 300, false, rateLimitFn, timeoutMs)
             .catch(err => {
               logger(
                 'callAPIAndCacheResponse',
@@ -123,11 +124,11 @@ async function callAPIAndCacheResponseF(
           return apiData
         }
         if(rtLevel == 1){
-          apiData = await getJsonAndSave(url, cacheDir, fileName, cacheTime, false, rateLimitFn);
+          apiData = await getJsonAndSave(url, cacheDir, fileName, cacheTime, false, rateLimitFn, timeoutMs);
           return apiData
         }
       }
-      const data = await getJsonAndSave(url, cacheDir, fileName, cacheTime, isForceUseCache, rateLimitFn);  // 如果不强制读取缓存但又没有规定实时性。虽然不太可能发生，但是保底。
+      const data = await getJsonAndSave(url, cacheDir, fileName, cacheTime, isForceUseCache, rateLimitFn, timeoutMs);  // 如果不强制读取缓存但又没有规定实时性。虽然不太可能发生，但是保底。
       return data;
     } catch (e) {
       if (e instanceof HhwxPlayerRateLimitError) throw e;

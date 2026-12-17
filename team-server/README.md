@@ -114,9 +114,23 @@ npm run team:smoke -- --timing
 - 普通组曲选队先记录一组可用的初始队伍，每完成一套道具的搜索，若总分提高就更新记录。到期返回已完成的最佳三队，设置 `timedOut: true`、`timeoutStage: "selection"` 和 `metrics.medley.solverQuality: "approximate"`。即使指定完整模式，此时也未确认全局最优。没有完整队伍时返回 HTTP 504。
 - 若仅击打优化超时，`/calcResult/team` 返回普通选队结果并设置 `timedOut: true` 和 `timeoutStage: "timing"`。两类回退均按正常击打保存，详情不再启动优化。直接对 Rust 发起的全池联合击打搜索没有普通选队结果，超时返回 HTTP 504。
 
-新版机器人调用 `POST /calcResult/context` 读取指定活动、已选活动或本服当前活动的类型。打开菜单不会创建或覆盖玩家配置。单曲显示常规和击打优化两种模式。组曲只在组队时区分自动、快速和完整。「击打详情」在计算成功后随结果提供，按钮指向本次计算 ID。
+新版机器人调用 `POST /calcResult/context` 读取指定活动、已选活动或本服当前活动的类型。打开菜单不会创建或覆盖玩家配置。挑战、对邦和组曲可选最高分或 PT 最大化，试炼、任务和 5v5 只提供 PT 组队。
 
-`POST /calcResult/team` 使用玩家配置的卡池、加成、道具与选曲。临时 `songs` 仅用于当次计算。`hitTiming` 开启击打优化，`fps` 选择优化偏移显示单位（60 或 120，默认 120）。`text` 为真时返回文字排版需要的 `result`，否则返回图片列表 `items`。两者均包含 `eventId`、`songCount`、`calculationId` 和 `hitTiming`。
+`POST /calcResult/team` 使用玩家配置的卡池、加成、道具与选曲。临时 `songs` 仅用于当次计算。`text` 为真时返回文字排版需要的 `result`，否则返回图片列表 `items`。两者均包含 `eventId`、`songCount`。
+
+### PT 最大化
+
+`开始计算 pt` 传 `mode: "pt-maximize"`，走 Rust 的 `/v1/pt-maximize/from-data`。`request` 省略的演出设置按内核 Web 端的默认值补齐：组曲用 `medley`，对邦用 `versus` 第 1 名，5v5 用 `festival` 队内第 1 名且获胜，挑战、任务、试炼用 `cooperative`。单曲可改用 `solo`，挑战还可用 `challenge_cp`。无歌榜的活动缺少预设时默认 306 EX。
+
+任务 LIVE 的自由和协力演出必须显式提供活动支援乐队综合力，例如 `开始计算 pt 336 支援282999`。Tsugu 接受顶层 `supportBand`（0–10000000 的整数），换算为 `request.missionSupportPtBonus = floor(supportBand / 3000)` 后发给内核。兼容仅提供已换算加成的请求，两个参数同时传入时必须一致。省略两者会提示填写，不自动假设 +100 PT。
+
+协力默认 `minimumPersonalStat: 290000`（设 `0` 取消门槛）。`request.cooperative.teammates` **必填**，统一填写时传一个对象，例如 `{ "expectedStat": 290000, "leaderScoreUp": 1.3, "leaderSkillDuration": 7 }`；分别填写时传四个对象组成的数组。两个 PT 最大化接口都不再代填队友。`request.cooperative.leaderSelection.mode` 支持 `max_stat`（默认）、`random` 和 `specified`，指定时 `playerIndex` 为 0（自己）或 1–4（队友）。
+
+此模式不接受 `solverPreference`、击打优化或上传方案，不覆盖最近的计算 ID。文字结果在内核输出上补充 `rewards`。图中每档收益按原始 PT 分数比乘倍率后取整，组曲使用三曲联合分布。限时工作进程只返回完整 PT 结果，超时返回 504，不回退到最高分方案。
+
+### 最高分（默认）
+
+`mode` 省略或为 `maximize` 时，`hitTiming` 开启击打优化，`fps` 选择优化偏移显示单位（60 或 120，默认 120）。成功后返回 `calculationId` 和 `hitTiming`，可查看本次击打详情。
 
 - `solverPreference` 只决定如何组队。组曲三队各用五张卡，三队之间不能重复卡牌，共用一套区域道具。
 - 普通方案在结果和详情中标明「本次为正常击打出分，不包含击打优化。」详情直接读取原始分数、最佳站位、队长、技能发动顺序和概率，按原谱显示技能覆盖，不做击打优化，也不读取旧的优化缓存。
@@ -146,14 +160,16 @@ Tsugu 结合原始谱面绘制七轨全谱。默认或加 `-120` 按每秒 120 �
 
 ## 扩展 JSON 接口
 
-下表的路径均在 **Tsugu 端口** 接收 POST。通用字段为 `playerId`、`mainServer`、可选的 `eventId` 和临时 `songs`。临时选曲不改玩家档案。省略时沿用原组队选曲逻辑。返回 `{ "status": "ok", "data": ... }`，不绘图或上传公开方案。失败返回 HTTP 4xx/5xx。调用者无需上传游戏主表或谱面。
+下表的路径均在 **Tsugu 端口** 接收 POST。通用字段为 `playerId`、`mainServer`、可选的 `eventId` 和临时 `songs`。临时选曲不改玩家档案。省略时沿用原组队选曲逻辑。返回 `{ "status": "ok", "data": ... }`，默认不绘图，不上传公开方案。失败返回 HTTP 4xx/5xx。调用者无需上传游戏主表或谱面。
 
 | 路径 | 用途 | 参数 |
 | --- | --- | --- |
 | `/calcResult/maximize` | 最高分与完整站位、技能顺序、命中时机和耗时 | 顶层可传 `solverPreference`、`hitTiming` |
-| `/calcResult/pt-maximize` | 平均活动 PT 最大化 | `request.liveVariant` 默认组曲用 `medley`，其余用 `solo`。可传 `minimumPersonalStat` |
+| `/calcResult/pt-maximize` | 平均活动 PT 最大化 | API 直接调用时 `request.liveVariant` 默认组曲用 `medley`，其余用 `solo`。插件会按活动指定演出模式。可传 `minimumPersonalStat` |
 | `/calcResult/pt-evaluate` | 指定队伍的 PT 和分数分布 | `request.teams`、`request.items`，可传 `scoreMode`。每队第三张必须是队长 |
 | `/calcResult/score-range` | 在所选谱面中寻找达成目标 PT 的 Auto 方案 | `request.currentPt`、`targetTotalPt`，可传 `maxResults`、`autoBaseMultiplier`。最多提交 16 张谱面 |
+
+`pt-maximize`、`pt-evaluate` 和 `score-range` 支持顶层 `image: true`，此时返回 `data.items` 图文列表，支持 `useEasyBG`、`compress`。评估图保留指定站位，控分图最多展示前三个方案，无解时返回文字提示。最高分结果图使用 `/calcResult/team`。
 
 例如在国服挑战活动中，用歌曲 1 的 Expert 谱面计算平均 PT。请换成已导入卡池的玩家编号。
 
@@ -167,7 +183,7 @@ Tsugu 结合原始谱面绘制七轨全谱。默认或加 `-120` 按每秒 120 �
 }
 ```
 
-- PT 和控分也支持 `live_try`、`mission_live`、`festival` 活动，这三类需显式传入曲目。任务活动需提供 `request.missionSupportPtBonus`，等于支援队综合力除以 3000 后向下取整。
+- PT 和控分也支持 `live_try`、`mission_live`、`festival` 活动。任务活动同样需要 `supportBand` 或 `request.missionSupportPtBonus`。
 - 挑战消耗 CP 用 `challenge_cp`。对邦模式用 `versus` 并传 `request.versus.teamRank`（0–4）。PT 最大化还可用 `festival` 搭配 `request.festival` 中的 `teamRank` 和 `won`，或 `cooperative` 搭配 `request.cooperative.teammates` 中的 `expectedStat`、`leaderScoreUp`、`leaderSkillDuration`。这些对局假设由调用者指定。
 - 指定队伍时，`request.teams` 每项包含 `cardIds` 和 `captainCardId`，`request.items` 沿用上次结果的 `band`、`attribute`、`magazine`。控分在传入的已实装谱面里生成内核专用模板，过滤时序风险。无符合条件的方案时返回空数组，原 `/controlScore` 保持独立。
 

@@ -119,6 +119,24 @@ test('presets respect seq, regional fallback, saved songs and single vs medley c
     assert.deepEqual(player.eventSongs[14], [{ songId: 2, difficulty: 3 }])
 })
 
+test('PT-only events work in the read-only menu, use the editor fallback and retain a saved song', async t => {
+    main.songs[306] = { difficulty: { 3: {} } }
+    t.mock.method(Event.prototype, 'initFull', async function () { this.musics = [] })
+    const { db, writes } = mockDatabase({ eventSongs: { 42: [{ songId: 4, difficulty: 2 }] } })
+    for (const [eventId, eventType] of [[41, 'mission_live'], [42, 'live_try'], [43, 'festival']]) {
+        main.events[eventId] = { eventType }
+        const count = writes.length
+        assert.deepEqual(await db.calculationContext(1, 3, eventId), { eventId, eventType })
+        assert.equal(writes.length, count)
+        const player = await db.updCurrentEvent(1, 3, eventId)
+        assert.deepEqual(player.eventSongs[eventId], [eventId === 42 ? { songId: 4, difficulty: 2 } : { songId: 306, difficulty: 3 }])
+        await db.updateSong(1, undefined, 6, 3)
+        assert.deepEqual(writes.at(-1).$set[`eventSongs.${eventId}.0`], { songId: 6, difficulty: 3 })
+    }
+    main.events[44] = { eventType: 'story' }
+    await assert.rejects(db.calculationContext(1, 3, 44), /不支持/)
+})
+
 test('profile updates write only supplied fields and convert incoming native area IDs to Tsugu IDs', async () => {
     const { db, writes } = mockDatabase({})
     await db.updateProfile(1, {

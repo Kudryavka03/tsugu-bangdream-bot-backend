@@ -37,6 +37,7 @@ export const Bestdoriurl: string = prod?'https://bestdori.com':'https://bestdori
 export const BandoriStationurl: string = 'https://api.bandoristation.com/'; //BandoriStation网站的url
 export const HHWX_Url: string = 'https://hhwx.org'; //HHWX网站的url
 export const StarFx_Url: string = 'https://grp-speed-backend.starfreedomx.top'; //StarFx网站的url
+export const enablePredictedEventActivation: boolean = false; // 是否允许用预测时间判定活动已开始
 export const cutoffDataSourcePriority = ['HHWX','Bestdori','StarFX' ]
 export var preferredCutoffDataSourceName = 'StarFX'
 export var USE_HHWX_SOURCE_PREFER = preferredCutoffDataSourceName == 'HHWX'

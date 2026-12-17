@@ -1,6 +1,8 @@
 import { Canvas } from 'skia-canvas'
+import { chartBackground } from '@/components/chartDrawing'
 import { drawDatablockContent } from '@/components/dataBlock'
 import { drawMicroChart } from '@/components/microChart'
+import { getFeverBeats } from '@/components/previewChart'
 import { skillScoreLabel } from '@/components/skill'
 import { CreateBG } from '@/image/BG'
 import { runWithRenderScope } from '@/image/renderScope'
@@ -16,18 +18,22 @@ import { drawMicroSummary, microDesignWidth } from './microSummary'
 
 // Match eventCalendar's 1.25× render scale, including the chart itself.
 export const microOutputWidth = Math.round(microDesignWidth * 1.25)
+const framePadding = 30
 
-function frameChart(chart: Canvas, framePadding: number) {
+function frameChart(chart: Canvas, scale: number) {
     return drawDatablockContent({
-        width: chart.width,
-        height: chart.height,
-        contentPadding: { horizontal: framePadding, vertical: framePadding },
+        width: chart.width / scale,
+        height: chart.height / scale,
+        contentPadding: { horizontal: framePadding, vertical: Math.round(framePadding * scale) / scale },
         opacity: 1,
+        scale,
         drawContent(ctx) {
+            // The chart is already drawn at output resolution.
+            ctx.scale(1 / scale, 1 / scale)
             // Paint the rounded bezel outside the chart. Never clip the
             // endpoint notes, frame offsets or combo numbers at its edges.
             titleMatchedRoundedRectPath(ctx, -8, -8, chart.width + 16, chart.height + 16, 12)
-            ctx.fillStyle = '#000'
+            ctx.fillStyle = chartBackground.field
             ctx.fill()
             ctx.strokeStyle = GUIDE_THEME.primary
             ctx.lineWidth = 5
@@ -50,19 +56,21 @@ export async function drawHitTiming(data: MicroSummary, chartData: ChartEvent[],
             const score = skills[index].score
             return skillScoreLabel(new Skill(card.skillId), score.high ?? score.percent)
         })
-        const gutter = Math.round(50 * width / microDesignWidth)
-        const framePadding = Math.round(30 * width / microDesignWidth)
-        const chartWidth = width - 2 * (gutter + framePadding)
+        const scale = width / microDesignWidth
+        const gutter = 50
+        const chartWidth = Math.round((microDesignWidth - 2 * (gutter + framePadding)) * scale)
         const display = page.calculationId && page.difficulty === 'SPECIAL'
             ? await savedDisplayChart(page.songId, chartData) : chartData
         const hasCharge = display.some(e => e.charge || e.connections?.some(p => p.charge && !p.hidden))
+        // A compatible replacement can enrich notes without changing the saved FEVER boundaries.
+        const feverBeats = getFeverBeats(chartData) ?? (display !== chartData ? getFeverBeats(display) : undefined)
         const [summary, chart, image] = await Promise.all([
-            drawMicroSummary(data, hasCharge),
-            drawMicroChart(page, labels, chartWidth, display, data.mirror),
+            drawMicroSummary(data, hasCharge, !!feverBeats),
+            drawMicroChart(page, labels, chartWidth, display, data.mirror, feverBeats),
             data.useEasyBG ? undefined : new Event(page.eventId).getEventBGImage(),
         ])
-        const framed = await frameChart(chart, framePadding)
-        const canvas = await CreateBG({ width, height: summary.height + framed.height + gutter, image })
+        const framed = await frameChart(chart, scale)
+        const canvas = await CreateBG({ width, height: summary.height + framed.height + Math.round(gutter * scale), image })
         canvas.gpu = false
         try {
             const ctx = canvas.getContext('2d')

@@ -5,6 +5,15 @@ import mainAPI from '@/types/_Main'
 // Only the profile preview is limited. The solver accepts card pools beyond 32/64 cards.
 export const previewLimit = 60
 export const eventTypeList = ['medley', 'versus', 'challenge']
+// As in the optimizer's player-settings.js, the first live variant is the default.
+export const ptLiveVariants = new Map([
+    ['medley', ['medley']],
+    ['versus', ['versus', 'solo']],
+    ['challenge', ['cooperative', 'challenge_cp', 'solo']],
+    ['mission_live', ['cooperative', 'solo']],
+    ['live_try', ['cooperative', 'solo']],
+    ['festival', ['festival', 'solo']],
+])
 
 export interface PlayerCard {
     level?: number

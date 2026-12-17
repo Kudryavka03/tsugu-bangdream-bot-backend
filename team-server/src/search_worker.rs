@@ -39,11 +39,11 @@ fn send(frame: Frame) -> io::Result<()> {
     out.flush()
 }
 
-pub fn worker() -> Result<(), Box<dyn std::error::Error>> {
+pub fn worker(mode: Mode) -> Result<(), Box<dyn std::error::Error>> {
     let mut job: Calculation = serde_json::from_reader(io::stdin().lock())?;
     Repairs::load().apply(&mut job.input);
     let result = job.run_with_progress(
-        Mode::Maximize,
+        mode,
         Some(&mut |build| {
             if send(Frame::Best(json!(build))).is_err() {
                 // The supervising service has gone away.
@@ -76,18 +76,30 @@ fn timeout(best: Option<Value>, elapsed: Duration) -> Response {
     success(result)
 }
 
-pub fn solve(body: &[u8], started: Instant, budget: Duration) -> Response {
+pub fn solve(mode: Mode, body: &[u8], started: Instant, budget: Duration) -> Response {
     let deadline = started + budget;
     if Instant::now() >= deadline {
         return timeout(None, started.elapsed());
     }
-    supervise(body, started, deadline)
+    // PT only returns the joint distribution at completion. No score-only
+    // Best frame is emitted, so an expired PT job correctly returns 504.
+    let worker = match mode {
+        Mode::Maximize => "--search-worker",
+        Mode::PtMaximize => "--pt-search-worker",
+        _ => unreachable!(),
+    };
+    supervise(worker, body, started, deadline)
         .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "组队计算进程异常退出"))
 }
 
-fn supervise(body: &[u8], started: Instant, deadline: Instant) -> io::Result<Response> {
+fn supervise(
+    worker: &str,
+    body: &[u8],
+    started: Instant,
+    deadline: Instant,
+) -> io::Result<Response> {
     let mut child = Command::new(std::env::current_exe()?)
-        .arg("--search-worker")
+        .arg(worker)
         .env_remove("TEAM_SERVER_TOKEN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

@@ -1,5 +1,6 @@
-import { BestdoriapiPath, Bestdoriurl, configPath } from '@/config'
+import { BestdoriapiPath, Bestdoriurl, StarFx_Url, configPath } from '@/config'
 import { callAPIAndCacheResponse } from '@/api/getApi'
+import { EventCatalog, mergeEventCatalog } from '@/api/eventCatalog'
 import { readExcelFileForOther, readJSON } from '@/types/utils'
 import { readExcelFile } from '@/types/utils'
 import { logger } from '@/logger'
@@ -24,7 +25,9 @@ if (!isMainThread && parentPort) {
       });
     };
   }
-let mainAPI: object = {}//main对象,用于存放所有api数据,数据来源于Bestdori网站
+let mainAPI: object = {}//main对象,用于存放Bestdori和补充源的API数据
+let bestdoriEvents: EventCatalog = {}
+let starFxEvents: EventCatalog = {}
 let mainAPIRevision = 0
 export function getMainAPIRevision(): number {
     return mainAPIRevision
@@ -215,6 +218,30 @@ export async function reloadLocalConfigFiles(syncWorkers: boolean = true): Promi
     }
 }
 
+async function loadEventCatalog(url: string, useCache: boolean, timeoutMs?: number): Promise<EventCatalog | undefined> {
+    try {
+        const data = await callAPIAndCacheResponse(url, useCache ? Infinity : 0, 3, false, 1, timeoutMs);
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            throw new Error('Invalid event catalog');
+        }
+        return data as EventCatalog;
+    } catch (error) {
+        logger('mainAPI', `load event catalog ${url} failed: ${error}`);
+        return undefined;
+    }
+}
+
+async function refreshEventCatalog(useCache: boolean): Promise<void> {
+    const [bestdori, starFx] = await Promise.all([
+        loadEventCatalog(Bestdoriurl + BestdoriapiPath.events, useCache),
+        loadEventCatalog(StarFx_Url + '/api/events', useCache, 8_000),
+    ]);
+    if (!bestdori && !starFx) return;
+    bestdoriEvents = bestdori ?? bestdoriEvents;
+    starFxEvents = starFx ?? starFxEvents;
+    mainAPI['events'] = mergeEventCatalog(bestdoriEvents, starFxEvents);
+}
+
 async function loadMainAPI(useCache: boolean = false) {
     if (!isMainThread){
         if(eventCharacterParameterBonusFix) eventCharacterParameterBonusFix = await readJSON(path.join(configPath, 'eventCharacterParameterBonusFix.json'))
@@ -223,7 +250,7 @@ async function loadMainAPI(useCache: boolean = false) {
     } 
     logger('mainAPI', 'loading mainAPI...')
     const promiseAll = Object.keys(BestdoriapiPath).map(async (key) => {
-        const maxRetry = 3
+        if (key === 'events') return refreshEventCatalog(useCache);
         if (useCache) {
             return mainAPI[key] = await callAPIAndCacheResponse(Bestdoriurl + BestdoriapiPath[key], 1 / 0,3,false);
         } else {

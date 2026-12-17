@@ -16,6 +16,7 @@ interface Node {
 export interface ChartEvent extends Partial<Node> {
     type: string
     bpm?: number
+    data?: string
     connections?: Node[]
     curveControls?: { beat: number, lane: number, position?: 'Front' | 'Back' }[]
 }

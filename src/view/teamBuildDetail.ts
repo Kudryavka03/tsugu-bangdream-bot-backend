@@ -15,7 +15,7 @@ import { drawSongInListBig } from '@/components/list/song';
 import { resizeImage, stackImage } from '@/components/utils';
 import { drawCardIcon } from '@/components/card'
 import { runWithRenderScope } from '@/image/renderScope'
-import { eventTypeList, playerDetail, previewLimit } from '@/teamBuilder/types';
+import { eventTypeList, playerDetail, previewLimit, ptLiveVariants } from '@/teamBuilder/types';
 import { drawText } from '@/image/text';
 import { AreaItemType, AreaItemTypeList } from '@/types/AreaItem';
 import { Band } from '@/types/Band';
@@ -30,7 +30,7 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
     if (!event.isExist) {
         return ['错误: 活动不存在']
     }
-    if (!eventTypeList.includes(event.eventType)) {
+    if (!ptLiveVariants.has(event.eventType)) {
         return ['错误：活动序号' + player.currentEvent + `类型为${event.eventType}，请使用 组队计算+活动序号 设置正确的活动`]
     }
     let defaultServer: Server = server
@@ -80,6 +80,11 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
     })
 
     list.push(drawListMerge([typeImage, IdImage], widthMax))
+    if (event.eventType === 'mission_live') {
+        list.push(drawList({ text: '任务 LIVE 请填写活动支援乐队综合力，例如「开始计算 pt 支援282999」。', textSize: 32, maxWidth: widthMax }))
+    } else if (!eventTypeList.includes(event.eventType)) {
+        list.push(drawList({ text: '本活动仅支持 PT 最大化，请发送「开始计算 pt」。', maxWidth: widthMax }))
+    }
     list.push(line)
 
     //活动属性加成

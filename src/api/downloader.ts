@@ -196,6 +196,7 @@ export async function getJsonAndSave(
   cacheTime = 0,
   isForceUseCache = true,
   rateLimitFn?: <T>(fn: () => Promise<T>) => Promise<T>,
+  timeoutMs?: number,
 ): Promise<any> { // 在调用档线，基础等API数据的时候检查缓存是否过期才使用缓存
   // if (url.includes('312')) throw new Error("模拟错误返回")
   var invaildCacheData = false
@@ -288,7 +289,7 @@ export async function getJsonAndSave(
     let response;
     var tempJsonObj = undefined;
     logger('getJsonAndSave', `Start download: ${url}`)
-    const doFetch = () => axios.get(url, { headers, responseType: 'arraybuffer' });
+    const doFetch = () => axios.get(url, { headers, responseType: 'arraybuffer', timeout: timeoutMs });
     response = await (rateLimitFn ? rateLimitFn(doFetch) : doFetch()).catch(async (error) => {
       if (error.response && error.response.status === 304) {
         logger('getJsonAndSave', 'API: ' + url + ' Bestdori is require client to using Cached data.')
