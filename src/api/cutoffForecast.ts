@@ -1,7 +1,6 @@
 import axios from 'axios';
 import type { CutoffPoint } from './cutoffDataSource';
 
-export const forecastTiers = new Set([20, 50, 100, 500, 1000, 1500, 2000]);
 export const forecastDelay = 24 * 60 * 60_000;
 export const forecastMaxAge = 75 * 60_000;
 const timeout = 1200;

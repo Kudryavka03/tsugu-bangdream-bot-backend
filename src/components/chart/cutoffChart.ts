@@ -40,9 +40,12 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
         const observed = cutoff.getChartData(setStartToZero);
         const future = cutoff.getPredictChartData(setStartToZero);
         const hasForecast = future.length > 1;
+        const useRegression = !hasForecast && prediction && cutoff.canPredict && cutoff.predictEP > 0;
         const scaled = drawComparison && cutoff.comparisonScale > 0 && cutoff.comparisonScale !== 1;
-        const legend = legendNote(hasForecast ? '虚线为模型预测' : '', scaled ? '点线为补偿分' : '');
         const isMonthly = cutoff.eventType === 'monthly';
+        const forecastNote = hasForecast ? '虚线为模型预测'
+            : useRegression && !isMonthly && cutoff.server === Server.cn ? '虚线为回归预测' : '';
+        const legend = legendNote(forecastNote, scaled ? '点线为补偿分' : '');
         const tempEvent = isMonthly ? null : new Event(cutoff.eventId);
         const eventTitle = isMonthly
             ? getMonthlyRankingDisplayName(cutoff.server ?? server, cutoff.eventId)
@@ -134,14 +137,16 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                         fill: false,
                     });
                 }
-            } else if (!hasForecast && prediction && cutoff.predictEP != null && cutoff.predictEP != 0) {
+            }
+            // 实测可能已超过模型终值。保留此前的模型历史，但之后的预测改用本档回归值。
+            if (useRegression) {
                 const timeOffset = setStartToZero ? cutoff.startAt : 0;
-                const history = prediction === 'current' ? [cutoff.latestCutoff] : cutoff.getPredictionHistory();
+                const history = prediction === 'current' || modelHistory.length
+                    ? [cutoff.latestCutoff] : cutoff.getPredictionHistory();
                 const data = history.length > 0
                     ? history.map(point => ({ x: point.time - timeOffset, y: point.ep }))
                     : [{ x: cutoff.predictionStartAt - timeOffset, y: cutoff.predictEP }];
-                const finalPrediction = prediction === 'current' ? cutoff.predictEP : history.at(-1)?.ep ?? cutoff.predictEP;
-                data.push({ x: cutoff.endAt - timeOffset, y: finalPrediction });
+                data.push({ x: cutoff.endAt - timeOffset, y: cutoff.predictEP });
                 datasets.push({
                     label: `T${cutoff.tier} 预测线`,
                     borderColor: [tempColor.getRGBA(1)],

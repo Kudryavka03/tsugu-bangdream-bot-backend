@@ -50,6 +50,7 @@ stub('@/components/chart_Timeline', {
 
 const { parseForecast, forecastMaxAge } = require('@/api/cutoffForecast');
 const { Cutoff } = require('@/types/Cutoff');
+const { tierListOfServer } = require('@/config');
 const { drawCutoffChart } = require('@/components/chart/cutoffChart');
 const { formatCutoffPredictions } = require('@/view/cutoffDetail');
 const originalBase = process.env.TSUGU_PREDICT_URL;
@@ -153,6 +154,15 @@ test('service uses CN server, event id and tier; model joins only the unobserved
     assert.equal(chart.filter(ds=>ds.label.includes('预测终值变化')).length,1);
     assert.equal(reference(),undefined);
     assert.ok(!chart.some(ds=>ds.borderDash));
+
+    // An overtaken forecast still has history, but must not hide a usable regression.
+    c.predictEP = 1100;
+    await drawCutoffChart([c],false,cn);
+    assert.deepEqual(chart.filter(ds=>ds.borderDash).map(ds=>ds.data),[
+        [{x:c.latestCutoff.time,y:1000},{x:end,y:1100}],
+    ]);
+    assert.equal(reference(),undefined);
+    assert.equal(formatCutoffPredictions(c),'当前预测线: 1100\n');
 });
 
 test('the final PT guide spans the longest comparison without extending the projection', async t => {
@@ -252,17 +262,19 @@ test('discard invalid or future history without losing a usable projection; lega
     assert.equal(chart.filter(ds=>ds.borderDash).length,1);
 });
 
-test('only the current CN event and the seven requested tiers call the service', async t => {
+test('every configured tier of the current CN event can use the service', async t => {
     const get = t.mock.method(axios,'get',async (_url,{params}) => ({data:response(params.tier)}));
-    const tiers = [20,50,100,500,1000,1500,2000];
-    for (const tier of tiers) {
+    const tiers = tierListOfServer.cn;
+    await Promise.all(tiers.map(async tier => {
         const c = new Cutoff(active,cn,tier);
         await c.initFull();
         assert.equal(c.predictEP2,990);
-    }
+        assert.equal(c.getPredictChartData().at(-1).y,990);
+        assert.equal(c.getForecastHistory().at(-1).ep,990);
+    }));
     for (const [id,server,tier,requested=server] of [
         [330,cn,500],[331,cn,500],[333,cn,500],[active,0,500],
-        [active,cn,5000],[active,cn,500,0],
+        [active,cn,10],[active,cn,999],[active,cn,500,0],
     ]) {
         const c = new Cutoff(id,server,tier);
         await c.initFull(undefined,requested);
@@ -278,6 +290,38 @@ test('only the current CN event and the seven requested tiers call the service',
     await drawCutoffChart([ended],true,cn,true);
     assert.equal(chart.filter(ds=>ds.borderDash).length,0);
     assert.equal(chart.length,1);
+});
+
+test('ycxall chooses one prediction per tier, falling back independently for unavailable or stale tiers', async t => {
+    const points = Array.from({length:36},(_,i)=>({time:start+(i+1)*60*minute,ep:10*(i+1)}));
+    t.mock.method(require('@/types/CutoffPoints'),'readCutoffData',async ()=>({sourceName:'Test',data:{result:true,cutoffs:points}}));
+    t.mock.method(axios,'get',async (_url,{params:{tier}}) => {
+        if (tier===40000) return {data:{result:false}};
+        if (tier===50000) throw new Error('no observations');
+        if (tier===5000) return {data:{...response(tier),asOf:now-forecastMaxAge-1,observedUntil:now-forecastMaxAge-2}};
+        return {data:response(tier)};
+    });
+    const cutoffs = [30,5000,40000,50000].map(tier=>new Cutoff(active,cn,tier));
+    await Promise.all(cutoffs.map(c=>c.initFull()));
+    const [model,...fallback] = cutoffs;
+    assert.ok(model.predictEP>0);
+    assert.equal(formatCutoffPredictions(model),'模型预测: 990\n');
+    const drawLegend = t.mock.method(require('@/components/list'),'drawList');
+    await drawCutoffChart(cutoffs,false,cn,false,'current');
+    assert.deepEqual(drawLegend.mock.calls.map(call=>call.arguments[0].content[1]),[
+        'T30（虚线为模型预测）',...fallback.map(c=>`T${c.tier}（虚线为回归预测）`),
+    ]);
+    assert.equal(chart.filter(ds=>ds.borderDash).length,cutoffs.length);
+    assert.deepEqual(chart.find(ds=>ds.label==='T30 模型预测').data,model.getPredictChartData());
+    for (const c of fallback) {
+        assert.equal(c.predictEP2,0);
+        assert.ok(c.predictEP>0);
+        assert.equal(formatCutoffPredictions(c),`当前预测线: ${c.predictEP}\n`);
+        assert.deepEqual(chart.find(ds=>ds.label===`T${c.tier} 预测线`).data,[
+            {x:c.latestCutoff.time,y:c.latestCutoff.ep},{x:end,y:c.predictEP},
+        ]);
+    }
+    assert.ok(!chart.some(ds=>ds.label.includes('预测终值')));
 });
 
 test('unavailable model leaves real data and original prediction intact; cached model expires', async t => {

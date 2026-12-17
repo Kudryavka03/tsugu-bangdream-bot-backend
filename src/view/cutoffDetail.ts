@@ -48,27 +48,29 @@ function drawSpeedTip(short: ReturnType<typeof getCutoffShortSpeed>) {
     return null;
 }
 
+function predictionField(cutoff: Cutoff) {
+    const model = cutoff.predictEP2;
+    return model ? { key: '模型预测', text: String(model) }
+        : { key: '当前预测线', text: String(cutoff.predictEP || '数据不足') };
+}
+
 export function formatCutoffPredictions(cutoff: Cutoff): string {
     if (!cutoff.canPredict) return '';
-    const prediction = cutoff.predictEP2;
-    if (!prediction) return `当前预测线: ${cutoff.predictEP || '数据不足'}\n`;
-    return `模型预测: ${prediction}\n` + (cutoff.predictEP ? `预测线1: ${cutoff.predictEP}\n` : '');
+    const { key, text } = predictionField(cutoff);
+    return `${key}: ${text}\n`;
 }
 
 function drawPredictionRow(cutoff: Cutoff, speed: number): Canvas {
     const latest = cutoff.cutoffs.at(-1);
-    const prediction = cutoff.predictEP2;
     return drawListMerge([
-        drawList({ key: '预测线1', text: String(cutoff.predictEP || '?') }),
+        drawList(predictionField(cutoff)),
         drawList({
             key: '线性外推',
             text: latest && Number.isFinite(speed)
                 ? String(Math.round(speed * (cutoff.endAt - latest.time) / 3600000 + latest.ep))
                 : '无数据',
         }),
-        prediction
-            ? drawList({ key: '模型预测', text: String(prediction) })
-            : drawList({ key: '与上一点变化', text: latest ? `+${getPrevDifference(cutoff)}` : '无数据' }),
+        drawList({ key: '与上一点变化', text: latest ? `+${getPrevDifference(cutoff)}` : '无数据' }),
     ]);
 }
 
@@ -490,8 +492,8 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
             key: cutoffGroupResult[i].status === 'ended' ? '最终分数线' : '最新分数线',
             text: (cutoffGroupResult[i].latestCutoff.ep).toString()
         }))
-        if (cutoffGroupResult[i].predictEP2) {
-            Line2List.push(drawList({ key: '模型预测', text: String(cutoffGroupResult[i].predictEP2) }))
+        if (cutoffGroupResult[i].canPredict) {
+            Line2List.push(drawList(predictionField(cutoffGroupResult[i])))
         }
         if (mainAPI['events'][eventIdStr]['totalPlayerDataCN']) Line2List.push(await drawList({
             key: '国服探底',

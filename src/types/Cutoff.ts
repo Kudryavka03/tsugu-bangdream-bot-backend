@@ -4,7 +4,7 @@ import { USE_HHWX_SOURCE_PREFER, tierListOfServer } from '@/config';
 import { Server } from '@/types/Server';
 import { Event, getDefaultCutoffEvent, getResolvedEventTimeWindow } from '@/types/Event';
 import { predict } from '@/api/cutoff.cjs'
-import { CutoffForecast, fetchCutoffForecast, forecastDelay, forecastMaxAge, forecastTiers } from '@/api/cutoffForecast';
+import { CutoffForecast, fetchCutoffForecast, forecastDelay, forecastMaxAge } from '@/api/cutoffForecast';
 import { getDateByServerTimezone, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
 import { hasSubscriptCache, readSubscriptCache } from './CutoffCacheSystem';
 import { computeCutoffSpeedByTime, HourlySpeedPoint, sampleCutoffHourlySpeed } from './cutoffCompareHelper';
@@ -133,8 +133,8 @@ export class Cutoff {
         // A warmed snapshot may carry an earlier forecast, including after a server fallback.
         this.forecast = undefined;
         const now = Date.now();
-        if (!this.event || this.server !== requestedServer || this.server !== Server.cn ||
-            !forecastTiers.has(this.tier) || !this.canPredict) return;
+        // 构造时已按服务器校验档位。模型能否覆盖该档位由本期的预测结果决定。
+        if (!this.event || this.server !== requestedServer || this.server !== Server.cn || !this.canPredict) return;
         const current = getDefaultCutoffEvent(this.server, now);
         if (current?.eventId !== Number(this.eventId)) return;
         const window = getResolvedEventTimeWindow(current, this.server);

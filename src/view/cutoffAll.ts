@@ -92,7 +92,9 @@ export async function drawCutoffAll(eventId: number, mainServer: Server, compres
     list.push(new Canvas(800, 50))
 
     //折线图
-    list.push(await drawCutoffChart(cutoffList,undefined,undefined,undefined,false))
+    // 总览只画各档的未来段；模型缺档时从实测尾点连到该档原预测，不铺开所有历史。
+    const prediction = mainServer === Server.cn && requestedServer === mainServer ? 'current' : false;
+    list.push(await drawCutoffChart(cutoffList, false, mainServer, false, prediction))
 
     //创建最终输出数组
     var listImage = await drawDatablock({ list })
