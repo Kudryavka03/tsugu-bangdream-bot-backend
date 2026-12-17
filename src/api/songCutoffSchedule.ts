@@ -12,6 +12,7 @@ const delay = 30_000;
 const closingFollowUp = 15 * minute;
 const closingGrace = 15 * minute;
 const closingConfirmation = 5 * minute;
+const probeAttemptsPerSong = 2;
 
 export interface SongRankingWindow {
     server: Server;
@@ -47,6 +48,7 @@ function reachedSlot(data: SongCutoffData | undefined, slot: number): boolean {
 type Round = {
     slot: number;
     ready: boolean;
+    probeAttempts: number;
     nextAt: number;
     tiers: Set<number>;
     songs: Set<number | undefined>;
@@ -83,7 +85,7 @@ export class SongCutoffSchedule {
             if (round?.slot !== slot) {
                 const final = slot === closingMinute(event.endAt) + closingFollowUp;
                 round = {
-                    slot, ready: false, nextAt: now,
+                    slot, ready: false, probeAttempts: 0, nextAt: now,
                     tiers: new Set(this.tiers),
                     songs: new Set<number | undefined>(event.flatTop ? [undefined] : event.songIds),
                     songIds: event.songIds,
@@ -148,12 +150,13 @@ export class SongCutoffSchedule {
                 logger('songCutoffCache', '刷新 ' + server + ':' + eventId + ' T' + tier + ' 失败 (' + error + ')');
             }
         };
-        const updateTop = async (songId: number | undefined, force = false) => {
+        const updateTop = async (songId: number | undefined, mode: 'refresh' | 'cache-only' | 'confirm' = 'refresh') => {
             try {
                 const cached = await this.top.peekSongTopData(server, eventId, songId);
-                const data = !force && hasCompleteSongTopSample(cached, slot) ? cached
+                const useCache = mode === 'cache-only' || (mode === 'refresh' && hasCompleteSongTopSample(cached, slot));
+                const data = useCache ? cached
                     : (await this.top.refreshSongTopData(server, eventId, songId))?.data;
-                if (force) return changedSongTopSample(cached, data, slot);
+                if (mode === 'confirm') return changedSongTopSample(cached, data, slot);
                 if (!hasCompleteSongTopSample(data, slot)) return false;
                 round.songs.delete(songId);
                 round.confirmSongs?.add(songId);
@@ -170,22 +173,36 @@ export class SongCutoffSchedule {
             }
         };
 
-        const topResults = await Promise.all([...round.songs].map(songId => updateTop(songId)));
         if (!round.ready) {
-            if (!topResults.some(Boolean)) return;
+            const songs = [...round.songs];
+            const cached = await Promise.all(songs.map(songId => updateTop(songId, 'cache-only')));
+            if (!cached.some(Boolean)) {
+                // A missing song must not stall the event, but each minute gets just one upstream probe.
+                const probeIndex = Math.floor(round.probeAttempts / probeAttemptsPerSong) % songs.length;
+                if (!await updateTop(songs[probeIndex])) {
+                    round.probeAttempts++;
+                    return;
+                }
+            }
             round.ready = true;
             logger('songCutoffCache', `${server}:${eventId} 已见 ${new Date(slot).toISOString()} 批次，继续刷新 ${round.tiers.size} 个档位`);
         }
+        const topUpdates = Promise.all([...round.songs].map(songId => updateTop(songId)));
         let confirmations: number[] = [];
         if (confirm) {
-            const recheck = await Promise.all([...(round.confirmSongs ?? [])].map(songId => updateTop(songId, true)));
+            await topUpdates;
+            const recheck = await Promise.all([...(round.confirmSongs ?? [])].map(songId => updateTop(songId, 'confirm')));
             if (recheck.some(Boolean)) confirmations = [...(round.confirmTiers ?? [])].filter(tier => !round.tiers.has(tier));
             round.confirmTiers = undefined;
             round.confirmSongs = undefined;
         }
+        const startedTiers = new Set(round.tiers);
+        const tierUpdates = [...startedTiers].map(tier => updateTier(tier));
+        await topUpdates;
         await Promise.all([
+            ...tierUpdates,
             ...confirmations.map(tier => updateTier(tier, true)),
-            ...[...round.tiers].map(tier => updateTier(tier)),
+            ...[...round.tiers].filter(tier => !startedTiers.has(tier)).map(tier => updateTier(tier)),
         ]);
     }
 }

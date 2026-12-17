@@ -237,6 +237,40 @@ test('a fresh T20 upstream cannot start or open the tier batch while topdata is 
     assert.deepEqual(calls(), ['T20', 'T200']);
 });
 
+test('a multi-song event requests one probe before starting the other songs and tiers', async () => {
+    const slot = at('12:15:00');
+    const { tick, calls, topIncoming } = createSchedule({ ...event, songIds: [98, 99, 100] }, [20, 200]);
+    let publishProbe;
+    let publishSecond;
+    topIncoming.set(98, new Promise(resolve => { publishProbe = resolve; }));
+    topIncoming.set(99, new Promise(resolve => { publishSecond = resolve; }));
+    topIncoming.set(100, topSample(slot));
+    const round = tick(slot + 30000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls(), ['song98']);
+    publishProbe(topSample(slot));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls(), ['song99', 'song100', 'T20', 'T200']);
+    publishSecond(topSample(slot));
+    await round;
+});
+
+test('a stale probe retries alone and rotates after two missed attempts', async () => {
+    const slot = at('15:15:00');
+    const { tick, calls, topIncoming } = createSchedule({ ...event, songIds: [98, 99, 100] }, [20]);
+    topIncoming.set(98, topSample(slot - 15 * minute));
+    topIncoming.set(99, topSample(slot));
+    topIncoming.set(100, topSample(slot));
+    await tick(slot + 30000);
+    assert.deepEqual(calls(), ['song98']);
+    await tick(slot + 31000);
+    assert.deepEqual(calls(), []);
+    await tick(slot + 90000);
+    assert.deepEqual(calls(), ['song98']);
+    await tick(slot + 150000);
+    assert.deepEqual(calls(), ['song99', 'song98', 'song100', 'T20']);
+});
+
 test('closing rechecks topdata first and only rechecks tiers when rankings actually change', async () => {
     const final = at('15:15:00');
     for (const changed of [false, true]) {
@@ -308,4 +342,12 @@ test('a foreground topdata snapshot can unlock scheduled tiers without a duplica
     topCached.set(98, topSample(slot));
     await tick(slot + 30000);
     assert.deepEqual(calls(), ['T20']);
+});
+
+test('a current cache entry for a later song opens the round without spending a probe', async () => {
+    const slot = at('12:15:00');
+    const { tick, calls, topCached } = createSchedule({ ...event, songIds: [98, 99, 100] }, [20]);
+    topCached.set(99, topSample(slot));
+    await tick(slot + 30000);
+    assert.deepEqual(calls(), ['song98', 'song100', 'T20']);
 });
