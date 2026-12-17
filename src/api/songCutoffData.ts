@@ -46,6 +46,10 @@ export function setScheduledSongCutoffEvents(events: ReadonlySet<string>): void 
     scheduledEvents = events;
 }
 
+export function isScheduledSongEvent(server: Server, eventId: number): boolean {
+    return scheduledEvents.has(`${server}:${eventId}`);
+}
+
 export async function peekSongCutoffData(server: Server, eventId: number, tier: number): Promise<SongCutoffData | undefined> {
     return cacheEnabled ? cutoffCache.peek(songCutoffUrl(server, eventId, tier)) : undefined;
 }
@@ -56,7 +60,7 @@ export function refreshSongCutoffData(server: Server, eventId: number, tier: num
 
 export async function getSongCutoffData(server: Server, eventId: number, tier: number): Promise<SongCutoffData> {
     const url = songCutoffUrl(server, eventId, tier);
-    if (cacheEnabled) return cutoffCache.get(url, scheduledEvents.has(`${server}:${eventId}`));
+    if (cacheEnabled) return cutoffCache.get(url, isScheduledSongEvent(server, eventId));
     return await getSongTrackerResponse(url, 1, 2) as SongCutoffData;
 }
 

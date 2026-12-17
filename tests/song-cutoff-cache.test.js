@@ -12,6 +12,7 @@ require.cache[main] = { id: main, filename: main, loaded: true, exports: { __esM
 
 const { SongCutoffCache } = require('@/api/songCutoffCache');
 const { SongCutoffSchedule, expectedSongCutoffSlot } = require('@/api/songCutoffSchedule');
+const { createSongTopCache } = require('@/api/trackerTopData');
 const { getSongCutoffPoints } = require('@/api/songCutoffData');
 const minute = 60_000;
 const at = time => Date.parse(`2026-12-17T${time}Z`);
@@ -144,88 +145,111 @@ test('a phase starts at the half-minute and includes both closing snapshots', ()
     assert.equal(expectedSongCutoffSlot(event, at('15:30:30')), undefined);
 });
 
-test('only T1 is polled until a new sample, then only lagging tiers retry', async () => {
-    const previous = at('11:45:00');
-    const slot = at('12:15:00');
-    const responses = new Map([[1, flat(point(previous, 5000))], [200, flat(point(previous, 3000))]]);
-    const upstream = new Map(responses);
-    upstream.set(500, flat(point(slot, 2000)));
-    upstream.set(20000, flat());
-    const calls = [];
-    const schedule = new SongCutoffSchedule(
-        async (_server, _event, tier) => responses.get(tier),
-        async (_server, _event, tier) => {
-            calls.push(tier);
-            const data = upstream.get(tier);
-            const empty = !data?.cutoffs?.length;
-            if (!empty) responses.set(tier, data);
-            return { data: responses.get(tier), empty };
-        },
-        [1, 200, 500, 20000],
-    );
-    await schedule.tick([event], slot + 30_000);
-    await schedule.tick([event], slot + 31_000);
-    assert.deepEqual(calls.splice(0), [1]);
-    upstream.set(1, flat(point(slot, 5000)));
-    await schedule.tick([event], slot + 90_000);
-    assert.deepEqual(calls.splice(0), [1, 200, 500, 20000]);
-    upstream.set(200, flat(point(slot, 3000)));
-    await schedule.tick([event], slot + 150_000);
-    await schedule.tick([event], slot + 210_000);
-    assert.deepEqual(calls.splice(0), [200]);
-    const nextSlot = slot + 30 * minute;
-    upstream.set(1, flat(point(nextSlot, 5000)));
-    upstream.set(200, flat(point(nextSlot, 3000)));
-    upstream.set(500, flat(point(nextSlot, 2000)));
-    await schedule.tick([event], nextSlot + 30_000);
-    assert.deepEqual(calls.splice(0), [1, 200, 500, 20000]);
-
-    const closing = at('15:00:00');
-    upstream.set(1, flat(point(closing, 4900)));
-    upstream.set(200, flat(point(closing, 3000)));
-    upstream.set(500, flat(point(closing, 2000)));
-    await schedule.tick([event], closing + 30_000);
-    assert.deepEqual(calls.splice(0), [1, 200, 500, 20000]);
-    const final = at('15:15:00');
-    upstream.set(1, flat(point(final, 4900)));
-    upstream.set(200, flat(point(final, 3000)));
-    upstream.set(500, flat(point(final, 2000)));
-    await schedule.tick([event], final + 30_000);
-    assert.deepEqual(calls.splice(0), [1, 200, 500, 20000]);
-    upstream.set(1, flat(point(final, 4800)));
-    await schedule.tick([event], final + 5 * minute + 30_000);
-    assert.deepEqual(calls.splice(0), [1, 200, 500]);
-    assert.equal(responses.get(1).cutoffs[0].ep, 4800);
-    await schedule.tick([event], final + 6 * minute + 30_000);
-    assert.deepEqual(calls, []);
+const topSample = (time, firstUid = 1, count = 10) => ({
+    points: Array.from({ length: count }, (_, i) => ({ time, uid: firstUid + i, value: 1000 - i })),
+    users: [],
 });
 
-test('partial keyed T1 releases the batch but retries until each known song is current', async () => {
-    const last = at('11:45:00');
-    const slot = at('12:15:00');
-    const knownEvent = { ...event, songIds: [98, 99] };
-    const firstSong = [point(slot, 5000)];
-    const bothSongs = keyed({ 98: firstSong, 99: [point(slot, 4000)] });
-    const responses = new Map([[1, keyed({ 98: [point(last, 5000)] })]]);
-    const upstream = new Map([[1, keyed({ 98: firstSong })], [200, keyed({ 98: firstSong })], [500, bothSongs]]);
+test('topdata cache shares downloads and replaces a revised complete snapshot as a unit', async t => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'song-topdata-'));
+    t.after(async () => rm(directory, { recursive: true, force: true }));
+    const file = path.join(directory, 'topdata.json');
+    const when = at('12:15:00');
+    let upstream = topSample(when);
+    let calls = 0;
+    const cache = createSongTopCache(async () => { calls++; return upstream; }, () => when + 30000, () => file);
+    await Promise.all([cache.get('song', true), cache.refresh('song')]);
+    assert.equal(calls, 1);
+    upstream = topSample(when, 2, 9);
+    await cache.refresh('song');
+    assert.equal((await cache.get('song', true)).points[0].uid, 1);
+    upstream = topSample(when, 2);
+    await cache.refresh('song');
+    assert.deepEqual((await cache.get('song', true)).points, upstream.points);
+    assert.equal(calls, 3);
+    const restored = createSongTopCache(async () => assert.fail('unexpected network request'), () => when + 30000, () => file);
+    assert.deepEqual((await restored.get('song', true)).points, upstream.points);
+});
+
+function createSchedule(songs, tiers = [20, 200, 500, 20000]) {
     const calls = [];
+    const topCached = new Map();
+    const tierCached = new Map();
+    const topIncoming = new Map();
+    const tierIncoming = new Map();
     const schedule = new SongCutoffSchedule(
-        async (_server, _event, tier) => responses.get(tier),
+        async (_server, _event, tier) => tierCached.get(tier),
         async (_server, _event, tier) => {
-            calls.push(tier);
-            const data = upstream.get(tier);
-            responses.set(tier, data);
-            return { data, empty: false };
+            calls.push('T' + tier);
+            const data = tierIncoming.get(tier);
+            if (data?.cutoffs?.length || (data?.cutoffs && !Array.isArray(data.cutoffs))) tierCached.set(tier, data);
+            return { data: tierCached.get(tier), empty: !data || data?.cutoffs?.length === 0 };
         },
-        [1, 200, 500],
+        tiers,
+        {
+            peekSongTopData: async (_server, _event, song) => topCached.get(song),
+            refreshSongTopData: async (_server, _event, song) => {
+                calls.push(song === undefined ? 'medley' : 'song' + song);
+                const data = topIncoming.get(song);
+                if (data) topCached.set(song, data);
+                return { data: topCached.get(song), empty: !data };
+            },
+        },
     );
-    await schedule.tick([knownEvent], slot + 30_000);
-    assert.deepEqual(calls.splice(0), [1, 200, 500]);
-    await schedule.tick([knownEvent], slot + 90_000);
-    assert.deepEqual(calls.splice(0).sort((a, b) => a - b), [1, 200]);
-    upstream.set(1, bothSongs);
-    await schedule.tick([knownEvent], slot + 150_000);
-    assert.deepEqual(calls.splice(0), [1]);
-    await schedule.tick([knownEvent], slot + 210_000);
-    assert.deepEqual(calls, []);
+    return { tick: now => schedule.tick([songs], now), calls: () => calls.splice(0).sort(), topIncoming, tierIncoming };
+}
+
+test('the schedule uses topdata and T20 as probes and rechecks closing snapshots once', async () => {
+    const slot = at('12:15:00');
+    const { tick, calls, topIncoming, tierIncoming } = createSchedule({ ...event, flatTop: true });
+    await tick(slot + 30000);
+    await tick(slot + 31000);
+    assert.deepEqual(calls(), ['T20', 'medley']);
+    tierIncoming.set(20, flat(point(slot, 4500)));
+    tierIncoming.set(500, flat(point(slot, 2000)));
+    await tick(slot + 90000);
+    assert.deepEqual(calls(), ['T20', 'T200', 'T20000', 'T500', 'medley']);
+    topIncoming.set(undefined, topSample(slot));
+    await tick(slot + 150000);
+    assert.deepEqual(calls(), ['medley']);
+    await tick(slot + 210000);
+    assert.deepEqual(calls(), []);
+
+    const final = at('15:15:00');
+    topIncoming.set(undefined, topSample(final));
+    for (const tier of [20, 200, 500]) tierIncoming.set(tier, flat(point(final, 4000)));
+    await tick(final + 30000);
+    assert.deepEqual(calls(), ['T20', 'T200', 'T20000', 'T500', 'medley']);
+    await tick(final + 5 * minute + 30000);
+    assert.deepEqual(calls(), ['T20', 'T200', 'T500', 'medley']);
+    await tick(final + 6 * minute + 30000);
+    assert.deepEqual(calls(), []);
+});
+
+test('a late or incomplete song snapshot does not block other songs and completed tiers', async () => {
+    const slot = at('12:15:00');
+    const { tick, calls, topIncoming, tierIncoming } = createSchedule({ ...event, songIds: [98, 99] }, [20, 200]);
+    const both = keyed({ 98: [point(slot, 5000)], 99: [point(slot, 4000)] });
+    tierIncoming.set(20, both);
+    tierIncoming.set(200, both);
+    topIncoming.set(98, topSample(slot));
+    topIncoming.set(99, topSample(slot, 1, 9));
+    await tick(slot + 30000);
+    assert.deepEqual(calls(), ['T20', 'T200', 'song98', 'song99']);
+    topIncoming.set(99, topSample(slot));
+    await tick(slot + 90000);
+    assert.deepEqual(calls(), ['song99']);
+    await tick(slot + 150000);
+    assert.deepEqual(calls(), []);
+});
+
+test('when song metadata is absent, the schedule learns keyed IDs from T20', async () => {
+    const slot = at('12:15:00');
+    const { tick, calls, topIncoming, tierIncoming } = createSchedule(event, [20, 200]);
+    tierIncoming.set(20, keyed({ 98: [point(slot, 5000)] }));
+    topIncoming.set(98, topSample(slot));
+    await tick(slot + 30000);
+    assert.deepEqual(calls(), ['T20', 'T200', 'song98']);
+    await tick(slot + 90000);
+    assert.deepEqual(calls(), []);
 });

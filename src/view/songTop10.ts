@@ -5,8 +5,7 @@ import { Server } from '@/types/Server';
 import { Event, getResolvedEventTimeWindow } from '@/types/Event';
 import { Song } from '@/types/Song';
 import { TrackerTop10 } from '@/types/TrackerTop';
-import type { SongCutoffPoint } from '@/api/songCutoffData';
-import { getSongTopSnapshotData, SongTopSnapshotData } from '@/api/songTopScoreData';
+import { buildSongTopHistory, SongTopSnapshotData } from '@/api/songTopScoreData';
 import { drawDatablock } from '@/components/dataBlock';
 import { drawEventDatablock } from '@/components/dataBlock/event';
 import { drawPlayerRankingInList } from '@/components/list/playerRanking';
@@ -86,7 +85,7 @@ async function drawSongTopBlock(
     });
     list.push(...await drawT10CutoffSummary(songCutoff, false));
     list.push(line);
-    list.push(drawSongCutoffComparison({ current: t10, t1, previousTier: 1 }));
+    list.push(drawSongCutoffComparison({ current: t10, t1: ranking[0].point, previousTier: 1 }));
     if (correction) {
         list.push(drawList({
             key: '⚠原始T1分数异常',
@@ -123,7 +122,6 @@ export async function drawSongTop10(
     mainServer: Server,
     compress: boolean,
     songId?: number,
-    tierPointsFromLookup?: SongCutoffPoint[],
 ): Promise<Array<Buffer | string>> {
     const eventId = event.eventId;
     const eventTime = getEventTime(event, mainServer);
@@ -135,8 +133,8 @@ export async function drawSongTop10(
         startAt: eventTime.startAt,
         endAt: eventTime.endAt,
     });
-    const trackerData = trackerTop.initFull().then(() => trackerTop.isExist ? trackerTop : undefined);
-    const snapshot = await getSongTopSnapshotData(event, mainServer, songId, trackerData, undefined, tierPointsFromLookup);
+    await trackerTop.initFull();
+    const snapshot = buildSongTopHistory(event, mainServer, trackerTop.isExist ? trackerTop : undefined);
     if (snapshot.ranking.length === 0) {
         return [`错误: ${ serverNameFullList[mainServer] } 歌榜不存在或数据不足`];
     }

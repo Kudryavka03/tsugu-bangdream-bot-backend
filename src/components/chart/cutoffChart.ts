@@ -274,12 +274,11 @@ export async function drawCutoffEventTopChart(
     return await drawTimeLineChart({ data, start: CutoffEventTop.startAt, end: CutoffEventTop.endAt, setStartToZero, leftYAxis }, true,w,h)
 }
 // 歌榜仅展示各档位实测分数相对 T1 的占比。
-export async function drawCutoffChartSongAll(cutoffList: Cutoff[]) {
-    const t1 = cutoffList.find(cutoff => cutoff.tier === 1)?.latestCutoff.ep;
+export async function drawCutoffChartSongAll(cutoffList: Cutoff[], t1: number | undefined) {
     if (!Number.isFinite(t1) || t1 <= 0) return new Canvas(1, 1);
     const points = cutoffList
         .filter(cutoff => Number.isFinite(cutoff.latestCutoff?.ep))
-        .map(cutoff => ({ x: cutoff.tier, y: (cutoff.latestCutoff.ep / t1) * 100 }));
+        .map(cutoff => ({ x: cutoff.tier, y: cutoff.tier === 1 ? 100 : (cutoff.latestCutoff.ep / t1) * 100 }));
     const dataset = { label: '占比T1', data: points, borderColor: [getPresetColor(1).getRGBA(1)] };
     return drawTierChart({ data: { datasets: [dataset] } });
 }

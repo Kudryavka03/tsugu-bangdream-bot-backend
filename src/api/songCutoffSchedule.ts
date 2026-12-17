@@ -2,8 +2,9 @@ import {
     peekSongCutoffData, refreshSongCutoffData, setScheduledSongCutoffEvents, songCutoffTiers, type SongCutoffData,
 } from '@/api/songCutoffData';
 import { songCutoffSampleTimes } from '@/api/songCutoffCache';
+import { hasCompleteSongTopSample, latestSongTopTime, peekSongTopData, refreshSongTopData } from '@/api/trackerTopData';
 import { Event, getCurrentOrLatestEndedEventId, getLatestEndedEventId, getResolvedEventTimeWindow, hasSongRanking } from '@/types/Event';
-import { serverList, type Server } from '@/types/Server';
+import { serverList, Server } from '@/types/Server';
 import { logger } from '@/logger';
 
 const minute = 60_000;
@@ -11,6 +12,7 @@ const delay = 30_000;
 const closingFollowUp = 15 * minute;
 const closingGrace = 15 * minute;
 const closingConfirmation = 5 * minute;
+const probeTier = 20;
 
 export interface SongRankingWindow {
     server: Server;
@@ -18,6 +20,7 @@ export interface SongRankingWindow {
     startAt: number;
     endAt: number;
     songIds?: readonly number[];
+    flatTop?: boolean;
 }
 
 function closingMinute(endAt: number): number {
@@ -49,8 +52,10 @@ type Round = {
     ready: boolean;
     nextAt: number;
     tiers: Set<number>;
-    verifyPartial: Set<number>;
-    confirmClosing?: Set<number>;
+    songs: Set<number | undefined>;
+    verifiedPartialTiers: Set<number>;
+    confirmTiers?: Set<number>;
+    confirmSongs?: Set<number | undefined>;
 };
 
 export class SongCutoffSchedule {
@@ -60,86 +65,117 @@ export class SongCutoffSchedule {
     constructor(
         private readonly peek: typeof peekSongCutoffData,
         private readonly refresh: typeof refreshSongCutoffData,
-        private readonly tiers: readonly number[] = songCutoffTiers,
+        private readonly tiers: readonly number[] = songCutoffTiers.filter(tier => tier >= probeTier),
+        private readonly top: Pick<typeof import('@/api/trackerTopData'), 'peekSongTopData' | 'refreshSongTopData'> = {
+            peekSongTopData, refreshSongTopData,
+        },
     ) {}
 
     async tick(events: readonly SongRankingWindow[], now: number): Promise<void> {
-        const activeKeys = new Set(events.map(event => `${event.server}:${event.eventId}`));
+        const activeKeys = new Set(events.map(event => event.server + ':' + event.eventId));
         for (const key of this.rounds.keys()) {
-            if (!activeKeys.has(key) && !this.running.has(key)) {
-                this.rounds.delete(key);
-            }
+            if (!activeKeys.has(key) && !this.running.has(key)) this.rounds.delete(key);
         }
         await Promise.all(events.map(async event => {
-            const key = `${event.server}:${event.eventId}`;
+            const key = event.server + ':' + event.eventId;
             const slot = expectedSongCutoffSlot(event, now);
             if (slot === undefined || this.running.has(key)) return;
             let round = this.rounds.get(key);
             if (round?.slot !== slot) {
+                const final = slot === closingMinute(event.endAt) + closingFollowUp;
                 round = {
                     slot, ready: false, nextAt: now,
-                    tiers: new Set(this.tiers.filter(tier => tier !== 1)),
-                    verifyPartial: new Set(),
-                    confirmClosing: slot === closingMinute(event.endAt) + closingFollowUp ? new Set() : undefined,
+                    tiers: new Set(this.tiers),
+                    songs: new Set<number | undefined>(event.flatTop ? [undefined] : event.songIds),
+                    verifiedPartialTiers: new Set(),
+                    confirmTiers: final ? new Set() : undefined,
+                    confirmSongs: final ? new Set() : undefined,
                 };
                 this.rounds.set(key, round);
             }
-            const confirm = round.confirmClosing?.size > 0 && now >= slot + closingConfirmation + delay;
-            if (round.nextAt > now || (round.ready && !round.tiers.size && !confirm)) return;
+            const confirm = (round.confirmTiers?.size || round.confirmSongs?.size) && now >= slot + closingConfirmation + delay;
+            if (round.nextAt > now || (round.ready && !round.tiers.size && !round.songs.size && !confirm)) return;
             round.nextAt = Math.floor((now - delay) / minute + 1) * minute + delay;
             this.running.add(key);
             try {
-                await this.refreshRound(event, round, key, confirm);
+                await this.refreshRound(event, round, Boolean(confirm));
             } finally {
                 this.running.delete(key);
             }
         }));
     }
 
-    private async refreshRound(event: SongRankingWindow, round: Round, key: string, confirm: boolean): Promise<void> {
-        const { server, eventId, songIds } = event;
+    private async refreshRound(event: SongRankingWindow, round: Round, confirm: boolean): Promise<void> {
+        const { server, eventId, songIds, flatTop } = event;
         const { slot } = round;
-        const update = async (tier: number) => {
+        const updateTier = async (tier: number, force = false) => {
             try {
-                return await this.refresh(server, eventId, tier);
+                const cached = await this.peek(server, eventId, tier);
+                const verifyPartial = round.verifiedPartialTiers.delete(tier);
+                const refreshed = !force && !verifyPartial && reachedSlot(cached, slot, true)
+                    ? { data: cached, empty: false } : await this.refresh(server, eventId, tier);
+                const data = refreshed?.data;
+                if (!force && reachedSlot(data, slot, true)) {
+                    if (!cached?.cutoffs && songIds?.length > 1 && !reachedSlot(data, slot, true, songIds)) {
+                        round.verifiedPartialTiers.add(tier);
+                    } else {
+                        round.tiers.delete(tier);
+                        round.confirmTiers?.add(tier);
+                    }
+                } else if (refreshed?.empty && !data && (tier !== probeTier || round.ready)) {
+                    round.tiers.delete(tier);
+                }
+                return data;
             } catch (error) {
-                logger('songCutoffCache', `刷新 ${key} T${tier} 失败 (${error})`);
+                logger('songCutoffCache', '刷新 ' + server + ':' + eventId + ' T' + tier + ' 失败 (' + error + ')');
                 return undefined;
             }
         };
-        const needsProbe = !round.ready;
-        if (needsProbe) {
-            const cached = await this.peek(server, eventId, 1);
-            const probe = reachedSlot(cached, slot, false) ? cached : (await update(1))?.data;
-            if (!reachedSlot(probe, slot, false)) return;
-            round.ready = true;
-            logger('songCutoffCache', `${key} T1 已见 ${new Date(slot).toISOString()} 批次，刷新 ${round.tiers.size} 个档位`);
-            if (reachedSlot(probe, slot, true, songIds)) round.confirmClosing?.add(1);
-            else round.tiers.add(1);
-        }
-        // The last sample can still be revised at the same timestamp after settlement.
-        const confirmation = confirm ? [...round.confirmClosing] : [];
-        if (confirm) round.confirmClosing = undefined;
-        await Promise.all([
-            ...confirmation.map(update),
-            ...[...round.tiers].filter(tier => tier !== 1 || !needsProbe).map(async tier => {
-                const cached = await this.peek(server, eventId, tier);
-                const required = tier === 1 ? songIds : undefined;
-                const verifyPartial = round.verifyPartial.delete(tier);
-                const refreshed = !verifyPartial && reachedSlot(cached, slot, true, required)
-                    ? { data: cached, empty: false } : await update(tier);
-                if (reachedSlot(refreshed?.data, slot, true, required)) {
-                    // An uncached higher tier may legitimately lack a song. Confirm once without polling it every minute.
-                    if (tier !== 1 && !cached?.cutoffs && !reachedSlot(refreshed.data, slot, true, songIds)) {
-                        round.verifyPartial.add(tier);
-                        return;
-                    }
-                    round.tiers.delete(tier);
-                    round.confirmClosing?.add(tier);
-                } else if (refreshed?.empty && !refreshed.data && tier !== 1) {
-                    round.tiers.delete(tier);
+        const updateTop = async (songId: number | undefined, force = false) => {
+            try {
+                const cached = await this.top.peekSongTopData(server, eventId, songId);
+                const data = !force && hasCompleteSongTopSample(cached, slot) ? cached
+                    : (await this.top.refreshSongTopData(server, eventId, songId))?.data;
+                if (!force && hasCompleteSongTopSample(data, slot)) {
+                    round.songs.delete(songId);
+                    round.confirmSongs?.add(songId);
                 }
-            }),
+                return latestSongTopTime(data) >= slot;
+            } catch (error) {
+                logger('songCutoffCache', '刷新 ' + server + ':' + eventId + ' topdata ' + (songId ?? '组曲') + ' 失败 (' + error + ')');
+                return false;
+            }
+        };
+
+        // T20 can publish even if a song's player snapshots are missing or late.
+        const needsProbe = !round.ready && round.tiers.has(probeTier);
+        const confirmations = confirm ? [
+            ...[...(round.confirmTiers ?? [])].map(tier => updateTier(tier, true)),
+            ...[...(round.confirmSongs ?? [])].map(songId => updateTop(songId, true)),
+        ] : [];
+        if (confirm) {
+            round.confirmTiers = undefined;
+            round.confirmSongs = undefined;
+        }
+        const scheduledSongs = [...round.songs];
+        const requests = scheduledSongs.map(songId => updateTop(songId));
+        const probe = needsProbe ? await updateTier(probeTier) : undefined;
+        if (needsProbe && !flatTop && !songIds?.length && probe?.cutoffs && !Array.isArray(probe.cutoffs)) {
+            for (const id of Object.keys(probe.cutoffs).map(Number)) {
+                if (!scheduledSongs.includes(id)) {
+                    round.songs.add(id);
+                    requests.push(updateTop(id));
+                }
+            }
+        }
+        if (!round.ready) {
+            if (!reachedSlot(probe, slot, false) && !(await Promise.all(requests)).some(Boolean)) return;
+            round.ready = true;
+            logger('songCutoffCache', `${server}:${eventId} 已见 ${new Date(slot).toISOString()} 批次，继续刷新 ${round.tiers.size} 个档位`);
+        }
+        await Promise.all([
+            ...confirmations, ...requests,
+            ...[...round.tiers].filter(tier => tier !== probeTier || !needsProbe).map(tier => updateTier(tier)),
         ]);
     }
 }
@@ -154,9 +190,10 @@ function activeSongWindows(now: number): SongRankingWindow[] {
             const window = getResolvedEventTimeWindow(event, server);
             if (!window || window.isPredicted || window.startAt > now ||
                 now >= closingMinute(window.endAt) + closingFollowUp + closingGrace + delay) return [];
-            const songIds = event.eventType === 'challenge' ? event.getSongIds(server) : [];
-            return [{ server, eventId, startAt: window.startAt, endAt: window.endAt,
-                songIds: songIds.length > 1 ? songIds : undefined }];
+            const flatTop = event.eventType === 'medley';
+            const localSongs = event.getSongIds(server);
+            const songIds = flatTop ? [] : localSongs.length ? localSongs : event.getSongIds(Server.jp);
+            return [{ server, eventId, startAt: window.startAt, endAt: window.endAt, flatTop, songIds }];
         });
     });
 }

@@ -94,9 +94,10 @@ export async function commandCutoffSong(
     const serverSongIds = event.getSongIds(mainServer);
     let songIds = serverSongIds.length > 0 ? serverSongIds : event.getSongIds(Server.jp);
     let trackerData: SongCutoffData | undefined;
+    const discoveryTier = normalizedTier === 'all' || normalizedTier <= 10 ? 20 : normalizedTier;
     if (!unsupported && !isMedley && songIds.length === 0 && mainServer === Server.cn &&
         event.startAt[mainServer] != null && event.startAt[mainServer] <= Date.now()) {
-        trackerData = await getSongCutoffData(mainServer, selectedEventId, normalizedTier === 'all' ? 1 : normalizedTier)
+        trackerData = await getSongCutoffData(mainServer, selectedEventId, discoveryTier)
             .catch(() => undefined);
         if (trackerData?.cutoffs && !Array.isArray(trackerData.cutoffs)) {
             songIds = Object.keys(trackerData.cutoffs).map(Number).filter(id =>
@@ -127,11 +128,12 @@ export async function commandCutoffSong(
 
     const selectedSongId = isMedley ? undefined : normalizedSongId ?? songIds[0];
     const result = normalizedTier === 'all'
-        ? await drawCutoffSongAll(event, mainServer, compress ?? false, selectedSongId, trackerData)
+        ? await drawCutoffSongAll(event, mainServer, compress ?? false, selectedSongId,
+            trackerData && { tier: discoveryTier, data: trackerData })
         : normalizedTier === 10
-            ? await drawSongTop10(event, mainServer, compress ?? false, selectedSongId,
-                trackerData && getSongCutoffPoints(trackerData, isMedley, selectedSongId))
-            : await drawCutoffSongsDetail(selectedEventId, normalizedTier, mainServer, compress ?? false, selectedSongId, event, trackerData);
+            ? await drawSongTop10(event, mainServer, compress ?? false, selectedSongId)
+            : await drawCutoffSongsDetail(selectedEventId, normalizedTier, mainServer, compress ?? false, selectedSongId, event,
+                discoveryTier === normalizedTier ? trackerData : undefined);
     if (result.length === 1 && typeof result[0] === 'string') suggestEvent();
     return result;
 }

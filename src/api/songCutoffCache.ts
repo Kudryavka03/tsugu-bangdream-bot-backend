@@ -9,7 +9,8 @@ const minute = 60_000;
 const negativeTtl = 5 * minute;
 const historicalTtl = 12 * 60 * minute;
 type Snapshot = SongCutoffData & { cutoffs: NonNullable<SongCutoffData['cutoffs']> };
-type CacheEntry = { data?: Snapshot; checkedAt: number; retryAt?: number; persistedAt?: number };
+type CacheEntry<T> = { data?: T; checkedAt: number; retryAt?: number; persistedAt?: number };
+type ReadResult<T> = { data?: T; empty: boolean };
 
 function normalizePoints(raw: unknown, latestAllowed: number): SongCutoffPoint[] {
     if (!Array.isArray(raw)) return [];
@@ -101,19 +102,22 @@ function mergeSnapshot(previous: Snapshot | undefined, incoming: Snapshot): Snap
     return incoming;
 }
 
-export class SongCutoffCache {
+export class SongTrackerCache<T, Empty = undefined> {
     private readonly memory = new LRUCacheAny(256);
-    private readonly loading = new Map<string, Promise<CacheEntry>>();
-    private readonly refreshing = new Map<string, Promise<{ data?: Snapshot; empty: boolean }>>();
+    private readonly loading = new Map<string, Promise<CacheEntry<T>>>();
+    private readonly refreshing = new Map<string, Promise<ReadResult<T>>>();
 
     constructor(
         private readonly fetch: (url: string) => Promise<unknown>,
+        private readonly parse: (raw: unknown, now: number) => ReadResult<T>,
+        private readonly merge: (previous: T | undefined, incoming: T) => T,
+        private readonly emptyValue: Empty,
         private readonly now: () => number = Date.now,
         private readonly filePath: (url: string) => string = url => resolveCachePath(url).fullPath,
     ) {}
 
-    private load(url: string): Promise<CacheEntry> {
-        const entry = this.memory.get(url) as CacheEntry | null;
+    private load(url: string): Promise<CacheEntry<T>> {
+        const entry = this.memory.get(url) as CacheEntry<T> | null;
         if (entry) return Promise.resolve(entry);
         const pending = this.loading.get(url);
         if (pending) return pending;
@@ -125,7 +129,7 @@ export class SongCutoffCache {
         return task;
     }
 
-    private async loadDisk(url: string): Promise<CacheEntry> {
+    private async loadDisk(url: string): Promise<CacheEntry<T>> {
         const read = async (file: string): Promise<{ value: any; mtime: number } | undefined> => {
             try {
                 const handle = await fs.open(file, 'r');
@@ -142,26 +146,26 @@ export class SongCutoffCache {
         const file = this.filePath(url);
         const saved = await read(file + '.song-good');
         const now = this.now();
-        const snapshot = parseResponse(saved?.value?.data, now).data;
+        const snapshot = this.parse(saved?.value?.data, now).data;
         const checkedAt = Number(saved?.value?.checkedAt) || 0;
         const raw = await read(file);
         if (raw && (!snapshot || raw.mtime > saved.mtime)) {
             // Recover a response downloaded just before the process exited.
-            const incoming = parseResponse(raw.value, now).data;
+            const incoming = this.parse(raw.value, now).data;
             if (incoming) {
-                const data = mergeSnapshot(snapshot, incoming);
+                const data = this.merge(snapshot, incoming);
                 if (data !== snapshot) return { data, checkedAt };
             }
         }
         return { data: snapshot, checkedAt, persistedAt: snapshot ? checkedAt : undefined };
     }
 
-    async peek(url: string): Promise<SongCutoffData | undefined> {
+    async peek(url: string): Promise<T | Empty | undefined> {
         const { data, retryAt } = await this.load(url);
-        return data ?? (this.now() < (retryAt ?? 0) ? { result: false } : undefined);
+        return data ?? (this.now() < (retryAt ?? 0) ? this.emptyValue : undefined);
     }
 
-    async get(url: string, scheduled: boolean): Promise<SongCutoffData> {
+    async get(url: string, scheduled: boolean): Promise<T | Empty> {
         const { data, checkedAt, retryAt } = await this.load(url);
         const now = this.now();
         if (data) {
@@ -170,11 +174,11 @@ export class SongCutoffCache {
             }
             return data;
         }
-        if (now < (retryAt ?? 0)) return { result: false };
-        return (await this.refresh(url)).data ?? { result: false };
+        if (now < (retryAt ?? 0)) return this.emptyValue;
+        return (await this.refresh(url)).data ?? this.emptyValue;
     }
 
-    refresh(url: string): Promise<{ data?: Snapshot; empty: boolean }> {
+    refresh(url: string): Promise<ReadResult<T>> {
         const pending = this.refreshing.get(url);
         if (pending) return pending;
         const task = this.refreshOnce(url).finally(() => this.refreshing.delete(url));
@@ -182,12 +186,12 @@ export class SongCutoffCache {
         return task;
     }
 
-    private async refreshOnce(url: string): Promise<{ data?: Snapshot; empty: boolean }> {
+    private async refreshOnce(url: string): Promise<ReadResult<T>> {
         const previous = await this.load(url);
-        let incoming: ReturnType<typeof parseResponse>;
+        let incoming: ReadResult<T>;
         try {
             const raw = await this.fetch(url);
-            incoming = parseResponse(raw, this.now());
+            incoming = this.parse(raw, this.now());
         } catch (error) {
             const status = error?.response?.status;
             const empty = status === 404 || status === 422;
@@ -196,8 +200,8 @@ export class SongCutoffCache {
             throw error;
         }
         const now = this.now();
-        const data = incoming.data ? mergeSnapshot(previous.data, incoming.data) : previous.data;
-        const entry: CacheEntry = {
+        const data = incoming.data ? this.merge(previous.data, incoming.data) : previous.data;
+        const entry: CacheEntry<T> = {
             data,
             checkedAt: incoming.data ? now : previous.checkedAt,
             retryAt: incoming.data ? undefined : now + (incoming.empty ? negativeTtl : minute),
@@ -218,5 +222,11 @@ export class SongCutoffCache {
             }
         }
         return { data, empty: incoming.empty };
+    }
+}
+
+export class SongCutoffCache extends SongTrackerCache<Snapshot, SongCutoffData> {
+    constructor(fetch: (url: string) => Promise<unknown>, now?: () => number, filePath?: (url: string) => string) {
+        super(fetch, parseResponse, mergeSnapshot, { result: false }, now, filePath);
     }
 }

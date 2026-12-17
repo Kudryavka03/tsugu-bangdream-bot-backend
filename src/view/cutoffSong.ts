@@ -1,5 +1,5 @@
 import { canUseFlatSongCutoffs, getSongCutoffData, getSongCutoffPoints, peekSongCutoffData, previousSongCutoffTier, type SongCutoffData } from '@/api/songCutoffData';
-import { getSongT1History, SongTopCorrection } from '@/api/songTopScoreData';
+import { getSongTopHistory, SongTopCorrection } from '@/api/songTopScoreData';
 import { Event, getResolvedEventTimeWindow, hasSongRanking } from '@/types/Event';
 import { Server } from '@/types/Server';
 import { Song } from '@/types/Song';
@@ -43,25 +43,27 @@ export async function drawCutoffSongsDetail(
     const selectedSongs = songIdFilter !== undefined ? [songIdFilter] : isMedley ? songIds.slice(0, 1) : songIds;
     const pointsFor = (data: SongCutoffData | undefined, songId: number) => getSongCutoffPoints(data, isMedley, songId, allowFlatCutoffs);
     const hasSelectedSong = (data: SongCutoffData) => selectedSongs.some(songId => pointsFor(data, songId).length > 0);
-    const tierLookup = tierDataFromLookup ?? await peekSongCutoffData(mainServer, eventId, tier);
-    const requestedData = tierDataFromLookup ? Promise.resolve(tierDataFromLookup) : getSongCutoffData(mainServer, eventId, tier);
+    const fromTopData = tier === 1 || tier === 10;
+    const tierLookup = fromTopData ? undefined : tierDataFromLookup ?? await peekSongCutoffData(mainServer, eventId, tier);
+    const requestedData = fromTopData ? undefined : tierDataFromLookup
+        ? Promise.resolve(tierDataFromLookup) : getSongCutoffData(mainServer, eventId, tier);
     if (tierLookup && !hasSelectedSong(tierLookup) && !hasSelectedSong(await requestedData)) {
         return ['错误: 歌曲信息加载失败'];
     }
 
-    const t1Data = tier === 1 ? requestedData : getSongCutoffData(mainServer, eventId, 1).catch(error => {
-        logger('drawCutoffSongsDetail', `读取活动 ${eventId} 歌榜 T1 失败 (${error})`);
-        return undefined;
-    });
+    const topHistories = Promise.all(selectedSongs.map(songId => getSongTopHistory(event, mainServer, isMedley ? undefined : songId)));
     const previousTier = previousSongCutoffTier(tier);
-    const previousData = previousTier !== undefined && previousTier !== 1
+    const previousData = previousTier > 10
         ? getSongCutoffData(mainServer, eventId, previousTier).catch(error => {
             logger('drawCutoffSongsDetail', `读取活动 ${eventId} 歌榜 T${previousTier} 失败 (${error})`);
             return undefined;
         })
         : undefined;
-    const tierData = await requestedData;
-    const entries = selectedSongs.map(songId => ({ song: new Song(songId), tierPoints: pointsFor(tierData, songId) }))
+    const [tierData, histories, previous] = await Promise.all([requestedData, topHistories, previousData]);
+    const entries = selectedSongs.map((songId, index) => ({
+        song: new Song(songId), history: histories[index],
+        tierPoints: tier === 1 ? histories[index].t1 : tier === 10 ? histories[index].cutoffs : pointsFor(tierData, songId),
+    }))
         .filter(entry => entry.tierPoints.length > 0);
     if (entries.length === 0) return ['错误: 歌曲信息加载失败'];
 
@@ -69,15 +71,6 @@ export async function drawCutoffSongsDetail(
         logger('drawEventDatablock error:', err);
         return null;
     });
-
-    const t10Data = tier === 10 ? requestedData : previousTier === 10 ? previousData : undefined;
-    const [histories, previous] = await Promise.all([
-        Promise.all(entries.map(async ({ song }) => getSongT1History(
-            event, mainServer, isMedley ? undefined : song.songId,
-            pointsFor(await t1Data, song.songId), undefined, t10Data?.then(data => pointsFor(data, song.songId)),
-        ))),
-        previousData,
-    ]);
 
     const t1Score = new Map<number, number>();
     const t1Corrections = new Map<number, SongTopCorrection>();
@@ -87,17 +80,14 @@ export async function drawCutoffSongsDetail(
     const tierFirstSameScore = new Map<number, number>();
     const chartEntries: CutoffSongChartEntry[] = [];
 
-    for (const [index, { song, tierPoints }] of entries.entries()) {
+    for (const { song, tierPoints: tierList, history } of entries) {
         const songId = song.songId;
-        const { points: t1List, latestCorrection } = histories[index];
-        const tierList = tier === 1 ? t1List : tierPoints;
-        if (!tierList.length) continue;
-        const lastT1 = t1List.at(-1);
+        const { t1: t1List, rawT1Score, latestT1Correction } = history;
         const lastTier = tierList[tierList.length - 1];
         const prevTier = [...tierList].reverse().find(point => point.ep < lastTier.ep)?.ep;
         const firstSamePointTier = tierList.find(point => point.ep === lastTier.ep)?.time;
-        if (lastT1) t1Score.set(songId, lastT1.ep);
-        if (latestCorrection) t1Corrections.set(songId, latestCorrection);
+        if (rawT1Score !== undefined) t1Score.set(songId, rawT1Score);
+        if (latestT1Correction) t1Corrections.set(songId, latestT1Correction);
         tierScore.set(songId, lastTier.ep);
         tierPrevScore.set(songId, prevTier);
         latestUpdateTime.set(songId, lastTier.time);
@@ -106,7 +96,7 @@ export async function drawCutoffSongsDetail(
             song,
             t1List,
             tierList,
-            previousScore: pointsFor(previous, songId).at(-1)?.ep,
+            previousScore: (previousTier === 10 ? history.cutoffs : pointsFor(previous, songId)).at(-1)?.ep,
         });
     }
     const summaryList: Array<Image | Canvas> = [];

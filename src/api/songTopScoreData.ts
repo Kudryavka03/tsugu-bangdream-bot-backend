@@ -1,4 +1,4 @@
-import { canUseFlatSongCutoffs, getSongCutoffData, getSongCutoffPoints, SongCutoffPoint } from '@/api/songCutoffData';
+import type { SongCutoffPoint } from '@/api/songCutoffData';
 import { getTrackerTopData, TrackerTopDataPoint, TrackerTopDataUser } from '@/api/trackerTopData';
 import { normalizeTimestamp } from '@/components/list/time';
 import { logger } from '@/logger';
@@ -29,9 +29,10 @@ export interface SongTopSnapshotData {
     correction?: SongTopCorrection;
 }
 
-interface SongT1History {
-    points: SongCutoffPoint[];
-    latestCorrection?: SongTopCorrection;
+export interface SongTopHistory extends SongTopSnapshotData {
+    t1: SongCutoffPoint[];
+    rawT1Score?: number;
+    latestT1Correction?: SongTopCorrection;
 }
 
 function collectSongSnapshots(points: readonly TrackerTopDataPoint[], startAt: number, now: number) {
@@ -84,112 +85,53 @@ function evaluateSongSnapshot(
     };
 }
 
-function getEligibleSongReviewStart(event: Event, server: Server, now: number): number | undefined {
+export function buildSongTopHistory(
+    event: Event,
+    server: Server,
+    data: SongRankingData | undefined,
+    now: number = Date.now(),
+): SongTopHistory {
+    const t1: SongCutoffPoint[] = [];
+    const cutoffs: SongCutoffPoint[] = [];
+    let ranking: SongRanking = [];
+    if (!data) return { t1, cutoffs, ranking };
     const window = getResolvedEventTimeWindow(event, server);
     const startAt = window?.startAt ?? event.startAt[server];
     const endAt = window?.endAt ?? event.endAt[server];
-    const reviewStart = getSongTopReviewStart(startAt, endAt);
-    if (reviewStart === undefined || now < reviewStart ||
-        getDefaultCutoffEventId(server, now) !== event.eventId) return;
-    return reviewStart;
-}
-
-async function getActiveSongReviewStart(
-    event: Event,
-    server: Server,
-    songId: number | undefined,
-    reviewStart: number | undefined,
-    t10Points?: SongCutoffPoint[] | Promise<SongCutoffPoint[]>,
-): Promise<number | undefined> {
-    if (reviewStart === undefined) return;
-    const endAt = getResolvedEventTimeWindow(event, server)?.endAt ?? event.endAt[server];
-
-    try {
-        const isMedley = event.eventType === 'medley';
-        const serverSongIds = event.getSongIds(server);
-        const songIds = serverSongIds.length > 0 ? serverSongIds : event.getSongIds(Server.jp);
-        const allowFlatCutoffs = canUseFlatSongCutoffs(event.eventType, songIds.length);
-        const points = t10Points ? await t10Points : getSongCutoffPoints(
-            await getSongCutoffData(server, event.eventId, 10), isMedley, songId, allowFlatCutoffs,
-        );
-        const latestAt = normalizeTimestamp(points.at(-1)?.time);
-        // Bestdori 以 22:59:59 表示最后一秒，HHWX 的正常收官快照可记为 23:00:00。
-        const nextMinute = Math.ceil(endAt / 60_000) * 60_000;
-        const closingBoundary = nextMinute - endAt <= 1000 ? nextMinute : endAt;
-        if (Number.isFinite(latestAt) && latestAt <= closingBoundary) return reviewStart;
-    } catch (error) {
-        logger('getActiveSongReviewStart', `读取歌榜 T10 档线失败 (${error})`);
+    const snapshots = [...collectSongSnapshots(data.points, startAt ?? 0, now)].sort(([a], [b]) => a - b);
+    let latestComplete: number | undefined;
+    for (const [time, players] of snapshots) {
+        if (players.size >= 10) latestComplete = time;
     }
-}
-
-export async function getSongTopSnapshotData(
-    event: Event,
-    server: Server,
-    songId: number | undefined,
-    trackerData: Promise<SongRankingData | undefined>,
-    now?: number,
-    t10Points?: SongCutoffPoint[],
-): Promise<SongTopSnapshotData> {
-    const resolvedWindow = getResolvedEventTimeWindow(event, server);
-    const startAt = resolvedWindow?.startAt ?? event.startAt[server];
-    const endAt = resolvedWindow?.endAt ?? event.endAt[server];
-    const eligibleStart = getEligibleSongReviewStart(event, server, now ?? Date.now());
-    const data = await trackerData;
-    if (!data) return { ranking: [], cutoffs: [] };
-    const snapshots = collectSongSnapshots(data.points, startAt ?? 0, now ?? Date.now());
-    const cutoffs: SongCutoffPoint[] = [];
-    let ranking: SongRanking = [];
-    let latestTime = -Infinity;
+    const nextMinute = Math.ceil(endAt / 60_000) * 60_000;
+    const closingBoundary = nextMinute - endAt <= 1000 ? nextMinute : endAt;
+    const reviewStart = latestComplete !== undefined && latestComplete <= closingBoundary + 1000 &&
+        getDefaultCutoffEventId(server, now) === event.eventId ? getSongTopReviewStart(startAt, endAt) : undefined;
+    const levels = reviewStart === undefined ? undefined : getPlayerLevels(data.users);
+    let correction: SongTopCorrection | undefined;
+    let latestT1Correction: SongTopCorrection | undefined;
+    let rawT1Score: number | undefined;
     for (const [time, snapshot] of snapshots) {
-        if (snapshot.size < 10) continue;
         const ranked = rankSongSnapshot(snapshot);
-        cutoffs.push({ time, ep: ranked[9].point });
-        if (time > latestTime) {
+        const complete = ranked.length === 10;
+        const reviewed = complete && reviewStart !== undefined && time >= reviewStart
+            ? evaluateSongSnapshot(time, ranked, levels!, startAt, endAt) : undefined;
+        rawT1Score = ranked[0].point;
+        latestT1Correction = reviewed;
+        t1.push({ time, ep: reviewed?.effectiveT1Score ?? rawT1Score });
+        if (complete) {
+            cutoffs.push({ time, ep: ranked[9].point });
             ranking = ranked;
-            latestTime = time;
+            correction = reviewed;
         }
     }
-    const reviewStart = eligibleStart !== undefined && latestTime >= eligibleStart
-        ? await getActiveSongReviewStart(event, server, songId, eligibleStart, t10Points) : undefined;
-    const correction = reviewStart !== undefined
-        ? evaluateSongSnapshot(latestTime, ranking, getPlayerLevels(data.users), startAt, endAt)
-        : undefined;
-    return { ranking, cutoffs: cutoffs.sort((a, b) => a.time - b.time), correction };
+    return { t1, rawT1Score, latestT1Correction, cutoffs, ranking, correction };
 }
 
-export async function getSongT1History(
-    event: Event,
-    server: Server,
-    songId: number | undefined,
-    points: SongCutoffPoint[],
-    now?: number,
-    t10Points?: Promise<SongCutoffPoint[]>,
-): Promise<SongT1History> {
-    const eligibleStart = getEligibleSongReviewStart(event, server, now ?? Date.now());
-    if (eligibleStart === undefined || !points.some(point => normalizeTimestamp(point.time) >= eligibleStart)) return { points };
-    const reviewStart = await getActiveSongReviewStart(event, server, songId, eligibleStart, t10Points);
-    if (reviewStart === undefined) return { points };
+export async function getSongTopHistory(event: Event, server: Server, songId?: number): Promise<SongTopHistory> {
     const data = await getTrackerTopData({ server, eventId: event.eventId, type: 'song', songId }).catch(error => {
-        logger('getSongT1History', `读取歌榜前十失败 (${error})`);
+        logger('getSongTopHistory', '读取歌榜前十失败 (' + error + ')');
         return null;
     });
-    if (!data) return { points };
-
-    const resolvedWindow = getResolvedEventTimeWindow(event, server);
-    const startAt = resolvedWindow?.startAt ?? event.startAt[server];
-    const endAt = resolvedWindow?.endAt ?? event.endAt[server];
-    const snapshots = collectSongSnapshots(data.points ?? [], reviewStart, now ?? Date.now());
-    const levels = getPlayerLevels(data.users ?? []);
-    let latestCorrection: SongTopCorrection | undefined;
-    const corrected = points.map((point, index) => {
-        const time = normalizeTimestamp(point.time);
-        const snapshot = snapshots.get(time);
-        if (!snapshot || snapshot.size < 10) return point;
-        const correction = evaluateSongSnapshot(time, rankSongSnapshot(snapshot), levels, startAt, endAt);
-        // 仅替换与档线同一时刻且榜首分数一致的快照，避免覆盖已更新的档线。
-        if (!correction || correction.originalT1Score !== point.ep) return point;
-        if (index === points.length - 1) latestCorrection = correction;
-        return { ...point, ep: correction.effectiveT1Score };
-    });
-    return { points: corrected, latestCorrection };
+    return buildSongTopHistory(event, server, data ? { points: data.points ?? [], users: data.users ?? [] } : undefined);
 }

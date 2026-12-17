@@ -1,6 +1,6 @@
 import type { Canvas, Image } from 'skia-canvas';
 import { canUseFlatSongCutoffs, getSongCutoffData, getSongCutoffPoints, previousSongCutoffTier, songCutoffTiers, type SongCutoffData } from '@/api/songCutoffData';
-import { getSongT1History } from '@/api/songTopScoreData';
+import { getSongTopHistory } from '@/api/songTopScoreData';
 import { drawCutoffChartSongAll } from '@/components/chart/cutoffChart';
 import { drawDatablock } from '@/components/dataBlock';
 import { drawEventDatablock } from '@/components/dataBlock/event';
@@ -24,7 +24,7 @@ export async function drawCutoffSongAll(
     mainServer: Server,
     compress: boolean,
     songId?: number,
-    t1DataFromLookup?: SongCutoffData,
+    lookup?: { tier: number; data: SongCutoffData },
 ): Promise<Array<Buffer | string>> {
     const resolvedWindow = getResolvedEventTimeWindow(event, mainServer);
     const startAt = resolvedWindow?.startAt ?? event.startAt[mainServer];
@@ -38,20 +38,17 @@ export async function drawCutoffSongAll(
     const songIds = serverSongIds.length > 0 ? serverSongIds : event.getSongIds(Server.jp);
     const allowFlatCutoffs = canUseFlatSongCutoffs(event.eventType, songIds.length);
     const pointsFor = (data: SongCutoffData) => getSongCutoffPoints(data, isMedley, songId, allowFlatCutoffs);
-    const t10Points = getSongCutoffData(mainServer, event.eventId, 10).then(pointsFor);
+    const topHistory = getSongTopHistory(event, mainServer, songId);
     const results = await Promise.allSettled(songOverviewTiers.map(async tier => {
-        const lookup = tier === 1 ? t1DataFromLookup : undefined;
-        const rawPoints = tier === 10 ? await t10Points
-            : pointsFor(lookup ?? await getSongCutoffData(mainServer, event.eventId, tier));
-        if (rawPoints.length === 0) return undefined;
-        const history = tier === 1 ? await getSongT1History(event, mainServer, songId, rawPoints, undefined, t10Points) : undefined;
-        const points = history?.points ?? rawPoints;
+        const points = tier === 1 ? (await topHistory).t1 : tier === 10 ? (await topHistory).cutoffs
+            : pointsFor(lookup?.tier === tier ? lookup.data : await getSongCutoffData(mainServer, event.eventId, tier));
+        if (points.length === 0) return undefined;
 
         const cutoff = new Cutoff(event.eventId, mainServer, tier, {
             startAt, endAt, eventType: 'song', dataSourceName: 'HHWX',
         });
         await cutoff.initFull({ cutoffs: points, dailyIncrementDivisor: 1 });
-        return { cutoff, correction: history?.latestCorrection };
+        return cutoff;
     }));
     const cutoffs = new Map<number, Cutoff>();
     results.forEach((result, index) => {
@@ -59,14 +56,12 @@ export async function drawCutoffSongAll(
         if (result.status === 'rejected') {
             logger('drawCutoffSongAll', `读取活动 ${event.eventId} 歌榜 T${tier} 失败 (${result.reason})`);
         } else if (result.value) {
-            cutoffs.set(tier, result.value.cutoff);
+            cutoffs.set(tier, result.value);
         }
     });
     if (cutoffs.size === 0) return [`${serverName}没有该活动的歌榜档线数据`];
 
-    const t1 = cutoffs.get(1)?.latestCutoff.ep;
-    const firstTier = results[0];
-    const t1Correction = firstTier.status === 'fulfilled' ? firstTier.value?.correction : undefined;
+    const { rawT1Score: t1, latestT1Correction: t1Correction } = await topHistory;
     const status = cutoffs.values().next().value.status;
     const song = songId === undefined ? undefined : new Song(songId);
     const songRow = song === undefined
@@ -107,7 +102,7 @@ export async function drawCutoffSongAll(
         logger('drawCutoffSongAll', `活动信息加载失败 (${error})`);
         return drawDatablock({ list: [drawList({ key: '活动ID', text: String(event.eventId) })] });
     });
-    const chart = await drawCutoffChartSongAll([...cutoffs.values()]);
+    const chart = await drawCutoffChartSongAll([...cutoffs.values()], t1);
     list.push(line, chart);
     return [await outputFinalBuffer({
         imageList: [

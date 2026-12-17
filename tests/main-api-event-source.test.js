@@ -114,6 +114,16 @@ test('refresh uses the supplemental CN schedule for 查活动, ycx 1000 and gb 1
             }
             if (target.searchParams.get('type') === 'song') {
                 const trackedEventId = Number(target.searchParams.get('event'));
+                if (target.pathname.endsWith('/topdata')) {
+                    const trackedSong = Number(target.searchParams.get('song'));
+                    songTrackerRequests.push({
+                        eventId: trackedEventId, server: Number(target.searchParams.get('server')), song: trackedSong,
+                    });
+                    return {
+                        users: [{ uid: 10000 + trackedEventId, rank: 250 }],
+                        points: trackerPoints.map(({ time, ep }) => ({ time, uid: 10000 + trackedEventId, value: ep })),
+                    };
+                }
                 songTrackerRequests.push({
                     eventId: trackedEventId,
                     server: Number(target.searchParams.get('server')),
@@ -217,8 +227,8 @@ test('refresh uses the supplemental CN schedule for 查活动, ycx 1000 and gb 1
     assertImage(await post('/cutoffDetail', { tier: 1000, suggestTier: true }));
     assertImage(await post('/cutoffSong', { tier: 1000, suggestTier: true }));
     assert.deepEqual(eventTrackerRequests, [{ eventId, server: cn, tier: 1000 }]);
-    assert.deepEqual(songTrackerRequests.sort((a, b) => a.tier - b.tier), [
-        { eventId, server: cn, tier: 1 },
+    assert.deepEqual(songTrackerRequests.sort((a, b) => (a.tier ?? 0) - (b.tier ?? 0)), [
+        { eventId, server: cn, song: songId },
         { eventId, server: cn, tier: 500 },
         { eventId, server: cn, tier: 1000 },
     ]);
@@ -245,8 +255,8 @@ test('refresh uses the supplemental CN schedule for 查活动, ycx 1000 and gb 1
     sourceOnlyTrackerAvailable = true;
     songTrackerRequests.length = 0;
     assertImage(await post('/cutoffSong', { tier: 1000, suggestTier: true }));
-    assert.deepEqual(songTrackerRequests.sort((a, b) => a.tier - b.tier), [
-        { eventId: sourceOnlyId, server: cn, tier: 1 },
+    assert.deepEqual(songTrackerRequests.sort((a, b) => (a.tier ?? 0) - (b.tier ?? 0)), [
+        { eventId: sourceOnlyId, server: cn, song: sourceOnlySongId },
         { eventId: sourceOnlyId, server: cn, tier: 500 },
         { eventId: sourceOnlyId, server: cn, tier: 1000 },
     ]);
