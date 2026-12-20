@@ -512,6 +512,7 @@ export async function getJsonAndSaveIncremental<T = any>(
     const sep = url.includes('?') ? '&' : '?';
     const incUrl = `${url}${sep}since=${Math.floor(sinceTs)}`;
     const isLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(incUrl);
+    logger('getJsonAndSave', `Start download: ${incUrl}`);
     const doFetch = () => axiosGetWithKeepAliveRetry(incUrl, {
       responseType: 'arraybuffer',
       timeout: opts.timeoutMs,
@@ -525,6 +526,7 @@ export async function getJsonAndSaveIncremental<T = any>(
     const delta = JSON.parse(fileBuffer.toString('utf-8'));
     const mergeRes = hooks.mergeDelta(cached as T, delta);
     if (!mergeRes) {
+      logger('getJsonAndSave', `API: ${incUrl} incremental merge fallback to full download.`);
       fallbackToFull = true;
       return cached as T;
     }
@@ -533,6 +535,9 @@ export async function getJsonAndSaveIncremental<T = any>(
     if (mergeRes.changed) {
       await createDirIfNonExist(directory);
       enqueueCachePersist(cacheFilePath, JSON.stringify(mergeRes.merged));
+      logger('getJsonAndSave', `API: ${incUrl} is Downloaded and merged (${fileBuffer.length}B).`);
+    } else {
+      logger('getJsonAndSave', `API: ${incUrl} has no new data (${fileBuffer.length}B, using cached data).`);
     }
     return mergeRes.merged;
   })().finally(() => {

@@ -1,4 +1,5 @@
 import { getCutoffSongTrackerData } from '@/api/cutoffDataSource';
+import type { IncrementalMergeHooks } from '@/api/downloader';
 import { callAPIAndCacheResponse } from '@/api/getApi';
 import { HHWX_Url, isCutoffManagerServer } from '@/config';
 import { Server } from '@/types/Server';
@@ -73,13 +74,14 @@ async function fetchSongCutoffFromSources(
         retryCount,
         rtLevel: realtimeLevel,
         timeoutMs,
-        customRequest: (url, source, isForceUseCache, cacheTime, effectiveRetryCount) => getSongTrackerResponse(
+        customRequest: (url, source, isForceUseCache, cacheTime, effectiveRetryCount, incrementalHooks) => getSongTrackerResponse(
             url,
             source.name === 'CutoffManager' ? 1 : effectiveRetryCount,
             realtimeLevel,
             source.name === 'CutoffManager' ? Math.min(timeoutMs ?? 6000, 6000) : timeoutMs,
             isForceUseCache,
             cacheTime,
+            incrementalHooks,
         ) as Promise<SongCutoffData>,
     });
     return res ? { ...res.data, sourceName: res.sourceName } : { result: false };
@@ -110,6 +112,7 @@ export function getSongTrackerResponse(
     timeoutMs?: number,
     isForceUseCache = false,
     cacheTime = 0,
+    incrementalHooks?: IncrementalMergeHooks<any>,
 ): Promise<object> {
     if (isForceUseCache) {
         return callAPIAndCacheResponse(url, cacheTime, retryCount, true, 1, timeoutMs);
@@ -117,7 +120,7 @@ export function getSongTrackerResponse(
     const pending = pendingSongTrackerRequests.get(url);
     if (pending) return pending;
     const request = limitSongTrackerRequests(
-        () => callAPIAndCacheResponse(url, cacheTime, retryCount, false, realtimeLevel, timeoutMs),
+        () => callAPIAndCacheResponse(url, cacheTime, retryCount, false, realtimeLevel, timeoutMs, incrementalHooks),
     ).finally(() => pendingSongTrackerRequests.delete(url));
     pendingSongTrackerRequests.set(url, request);
     return request;

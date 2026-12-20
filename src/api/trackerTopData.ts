@@ -174,7 +174,7 @@ async function fetchSongTopFromSources(params: TrackerTopDataParams): Promise<Tr
         validateFreshness: true,
         maxStaleMs: 45 * 60 * 1000,
         endAt,
-        customRequest: async (targetUrl, source, isForceUseCache, cacheTime, effectiveRetryCount) => {
+        customRequest: async (targetUrl, source, isForceUseCache, cacheTime, effectiveRetryCount, incrementalHooks) => {
             try {
                 return await getSongTrackerResponse(
                     targetUrl,
@@ -183,6 +183,7 @@ async function fetchSongTopFromSources(params: TrackerTopDataParams): Promise<Tr
                     source.name === 'CutoffManager' ? 6000 : 10_000,
                     isForceUseCache,
                     cacheTime,
+                    incrementalHooks,
                 ) as TrackerTopDataResponse;
             } catch (error) {
                 if (error?.response?.status === 400) return { result: false };

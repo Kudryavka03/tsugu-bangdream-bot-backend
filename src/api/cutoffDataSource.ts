@@ -78,6 +78,7 @@ interface FetchFromCutoffDataSourcesOptions<T> {
         isForceUseCache: boolean,
         cacheTime: number,
         retryCount: number,
+        incrementalHooks?: IncrementalMergeHooks<T>,
     ) => Promise<T>;
     validate?: (data: T, source: CutoffDataSourceDefinition) => boolean;
     shouldReportProblem?: (data: T, source: CutoffDataSourceDefinition) => boolean;
@@ -403,10 +404,6 @@ async function requestData<T>(source: CutoffDataSourceDefinition, options: Fetch
     const isCm = source.name === 'CutoffManager';
     const url = options.buildUrl(source);
     const effectiveRetryCount = isCm ? Math.min(retryCount, 1) : retryCount;
-    if (options.customRequest) {
-        return await options.customRequest(url, source, isForceUseCache, cacheTime, effectiveRetryCount);
-    }
-    const timeoutMs = isCm ? Math.min(options.timeoutMs ?? 6000, 6000) : options.timeoutMs;
     const useIncremental = Boolean(
         isCm
         && !isForceUseCache
@@ -414,6 +411,11 @@ async function requestData<T>(source: CutoffDataSourceDefinition, options: Fetch
         && options.incrementalHooks
         && ((options.rtLevel ?? 1) !== 2 || options.kind === 'monthlyTracker'),
     );
+    const activeIncrementalHooks = useIncremental ? options.incrementalHooks : undefined;
+    if (options.customRequest) {
+        return await options.customRequest(url, source, isForceUseCache, cacheTime, effectiveRetryCount, activeIncrementalHooks);
+    }
+    const timeoutMs = isCm ? Math.min(options.timeoutMs ?? 6000, 6000) : options.timeoutMs;
     const effectiveRtLevel = useIncremental ? 1 : (options.rtLevel ?? 1);
     return await callAPIAndCacheResponse(
         url,
@@ -422,7 +424,7 @@ async function requestData<T>(source: CutoffDataSourceDefinition, options: Fetch
         isForceUseCache,
         effectiveRtLevel,
         timeoutMs,
-        useIncremental ? options.incrementalHooks : undefined,
+        activeIncrementalHooks,
     ) as T;
 }
 
@@ -656,6 +658,8 @@ export async function getCutoffEventTopData(params: {
     maxEndLagMs?: number;
 }): Promise<CutoffDataSourceResult<CutoffEventTopResponse> | null> {
     const forceReadCache = params.forceReadCache ?? false;
+    const now = Date.now();
+    const isEnded = typeof params.endAt === 'number' && Number.isFinite(params.endAt) && params.endAt > 0 && now > params.endAt;
 
     return fetchFromCutoffDataSources<CutoffEventTopResponse>({
         kind: 'eventTop',
@@ -665,6 +669,9 @@ export async function getCutoffEventTopData(params: {
         retryCount: forceReadCache ? 1 : 3,
         isForceUseCache: forceReadCache,
         rtLevel: 1,
+        incrementalHooks: !isEnded && params.interval <= 0
+            ? buildTrackerTopIncrementalHooks() as IncrementalMergeHooks<CutoffEventTopResponse>
+            : undefined,
         validate: data => data != null && data.result !== false && Array.isArray(data.points) && data.points.length > 0 && Array.isArray(data.users) && data.users.length > 0,
         selectBetter: (current, next) => getLatestTime(next.data.points) > getLatestTime(current.data.points) ? next : current,
         retryFreshWhenProblem: forceReadCache,
