@@ -354,6 +354,7 @@ export class TrackerTop10 {
     status: 'not_start' | 'in_progress' | 'ended';
     isInitfull = false;
     isExist = true;
+    dataSourceName = 'HHWX';
     points: TrackerTopPoint[] = [];
     users: TrackerTopUser[] = [];
     private pointsIndex?: TopPointsIndex;
@@ -386,11 +387,13 @@ export class TrackerTop10 {
             eventId: this.eventId,
             type: this.type,
             songId: this.songId,
+            endAt: this.endAt || undefined,
         });
         if (!result) {
             this.isExist = false;
             return;
         }
+        this.dataSourceName = result.sourceName ?? 'HHWX';
 
         const rawPoints = result.points ?? [];
         const pts: TrackerTopPoint[] = [];
@@ -481,6 +484,20 @@ export class TrackerTop10 {
 
     getTopTierCutoffs(tier = 10): { time: number, ep: number }[] {
         return this.getTopTierHistory(tier).cutoffs;
+    }
+
+    getTrackedUids(): number[] {
+        const idx = this.ensurePointsIndex();
+        return idx ? Array.from(idx.pointsByUid.keys()) : [];
+    }
+
+    getPlayerPoints(uid: number): readonly PlayerTimePoint[] {
+        return this.ensurePointsIndex()?.pointsByUid.get(uid) ?? [];
+    }
+
+    getPlayerSnapshotTimeline(uid: number, order: 'asc' | 'desc' = 'asc', normalizeTime = true): PlayerTimePoint[] {
+        const idx = this.ensurePointsIndex();
+        return idx ? buildPlayerSnapshotTimeline(idx, uid, order, normalizeTime) : [];
     }
 
     getChartData(setStartToZero = false, playerId?: number, excludedPlayerIds?: ReadonlySet<number>): { [key: number]: { x: number, y: number }[] } {

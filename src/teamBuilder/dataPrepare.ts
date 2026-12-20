@@ -1,14 +1,16 @@
 import pLimit from 'p-limit'
 import { Card } from '@/types/Card'
 import { Event } from '@/types/Event'
-import { Server } from '@/types/Server'
+import { getServerByName, Server } from '@/types/Server'
 import { Song } from '@/types/Song'
 import { getPreviewChart } from '@/api/songChart'
 import { supportsTiming } from './microChartData'
 import { AreaItemType } from '@/types/AreaItem'
-import mainAPI, { eventCharacterParameterBonusFix } from '@/types/_Main'
-import { buildResult, eventTypeList, kernelAreaItemId, playerDetail, PlayerCard, ptLiveVariants, SongSelection } from './types'
+import { emptyStat, type Stat } from '@/types/Card'
+import mainAPI, { areaItemFix, eventCharacterParameterBonusFix } from '@/types/_Main'
+import { buildResult, eventTypeList, kernelAreaItemId, legacyAreaItemId, playerDetail, PlayerCard, ptLiveVariants, SongSelection } from './types'
 import { CalculationError, CalculationMode, CalculationOptions, OptimizerResult, requestCalculation } from './client'
+import { prepareScoreRangeCatalog } from './scoreRangeCharts'
 
 export function checkCard(player: playerDetail, eventType: string, rangeOnly = false): string {
     const ids = Object.keys(player.cardList)
@@ -67,12 +69,17 @@ export async function preparePayload(
     const message = checkCard(player, event.eventType, mode === 'score-range' || !!mainDeck)
     if (message) throw new CalculationError(message)
 
-    const selections = (selectedSongs ?? player.eventSongs[eventId])?.map(({ songId, difficulty }) =>
-        ({ songId: Number(songId), difficulty: Number(difficulty) }))
+    const fullScoreRange = mode === 'score-range' && !selectedSongs
+    const selections = fullScoreRange
+        ? []
+        : (selectedSongs ?? player.eventSongs[eventId])?.map(({ songId, difficulty }) =>
+            ({ songId: Number(songId), difficulty: Number(difficulty) }))
     const expected = event.eventType === 'medley' ? 3 : 1
-    if (!selections?.length) throw new CalculationError('请先选择歌曲和难度')
-    if (mode !== 'score-range' && selections.length !== expected) {
-        throw new CalculationError(`该活动需要 ${expected} 首歌曲，请重置选曲`)
+    if (!fullScoreRange) {
+        if (!selections?.length) throw new CalculationError('请先选择歌曲和难度')
+        if (mode !== 'score-range' && selections.length !== expected) {
+            throw new CalculationError(`该活动需要 ${expected} 首歌曲，请重置选曲`)
+        }
     }
 
     const cardList: Record<number, PlayerCard> = {}
@@ -90,28 +97,44 @@ export async function preparePayload(
     })
     // The raw limitBreaks rows and chart beats are required by the Rust adapter.
     const micro = mode === 'maximize' && !!(options.hitTiming || options.normalMainDeck)
-    const [detail, charts, cards] = await Promise.all([
+    const [detail, catalog, charts, cards] = await Promise.all([
         event.getData().catch(() => { throw new CalculationError(`无法获取活动 ${eventId} 详情`) }),
-        Promise.all(selections.map(s => fetchDetail(() => chartData(s, micro)))),
+        fullScoreRange ? prepareScoreRangeCatalog(server) : Promise.resolve(undefined),
+        fullScoreRange ? Promise.resolve([]) : Promise.all(selections.map(s => fetchDetail(() => chartData(s, micro)))),
         Promise.all(cardRequests),
     ])
     const songs: Record<number, { difficulty: Song['difficulty'], publishedAt: string[], closedAt: string[] }> = {}
-    for (const { songId, difficulty, playLevel } of charts) {
-        const record = mainAPI['songs'][songId]
-        songs[songId] ??= { difficulty: {}, publishedAt: record.publishedAt, closedAt: record.closedAt }
-        songs[songId].difficulty[difficulty] = { playLevel, publishedAt: record.difficulty[difficulty].publishedAt }
+    if (!catalog) {
+        for (const { songId, difficulty, playLevel } of charts) {
+            const record = mainAPI['songs'][songId]
+            songs[songId] ??= { difficulty: {}, publishedAt: record.publishedAt, closedAt: record.closedAt }
+            const diffPublishedAt = record.difficulty[difficulty]?.publishedAt
+            songs[songId].difficulty[difficulty] = {
+                playLevel,
+                ...(Array.isArray(diffPublishedAt) && { publishedAt: diffPublishedAt }),
+            }
+        }
     }
-    const areaItems = {}
-    const areaItem = {}
+    const areaItems: Record<number, {
+        targetAttributes: unknown
+        targetBandIds: unknown
+        performance: unknown
+        technique: unknown
+        visual: unknown
+    }> = {}
+    const areaItem: Record<number, { level: number }> = {}
     for (const [key, item] of Object.entries(player.areaItem)) {
+        const level = Number(item?.level ?? 0)
+        if (!Number.isFinite(level) || level <= 0) continue
         const id = kernelAreaItemId(Number(key))
-        areaItem[id] = { level: Number(item.level ?? 0) }
-        // The service embeds the corrected definitions of 59, 68 and 72.
-        if (id !== Number(key)) continue
-        const entry = mainAPI['areaItems'][id]
+        areaItem[id] = { level: Math.max(areaItem[id]?.level ?? 0, level) }
+        const entry = mainAPI['areaItems']?.[id] ?? areaItemFix?.[id]
+        if (!entry && (id === 59 || id === 68 || id === 72)) continue
         if (!entry) throw new CalculationError(`缺少区域道具 ${id} 的数据`)
         const { targetAttributes, targetBandIds, performance, technique, visual } = entry
-        areaItems[id] = { targetAttributes, targetBandIds, performance, technique, visual }
+        if (performance && technique && visual) {
+            areaItems[id] = { targetAttributes, targetBandIds, performance, technique, visual }
+        }
     }
 
     // The service does not need MongoDB identifiers, profile metadata or other events.
@@ -122,7 +145,7 @@ export async function preparePayload(
         ...(options.normalMainDeck && { normalMainDeck: true }),
         options: { solverPreference: options.solverPreference ?? 'auto', hitTiming: options.hitTiming ?? false },
         player: {
-            playerId: 0, currentEvent: eventId, eventSongs: { [eventId]: selections },
+            playerId: 0, currentEvent: eventId, eventSongs: fullScoreRange ? {} : { [eventId]: selections },
             cardList, areaItem, characterBouns: player.characterBouns,
         },
         cards: Object.fromEntries(cards),
@@ -143,13 +166,100 @@ export async function preparePayload(
             eventCharacterParameterBonus: detail['eventCharacterParameterBonus'] ?? eventCharacterParameterBonusFix?.[eventId],
             eventAttributeAndCharacterBonus: detail['eventAttributeAndCharacterBonus'],
         },
-        songs,
+        songs: catalog ? catalog.songs : songs,
         charts: charts.map(({ songId, difficulty, data }) => ({ songId, difficulty, data })),
+        ...(catalog && { scoreRangeChartMeta: catalog.scoreRangeChartMeta, nowMillis: catalog.nowMillis }),
     }
 }
 
 export function verify(valid: unknown): asserts valid {
     if (!valid) throw new CalculationError('组队计算服务返回的方案与本次配置不符，请检查服务版本')
+}
+
+export function selectedAreaItemBonuses(
+    payload: Pick<Awaited<ReturnType<typeof preparePayload>>, 'areaItems' | 'player' | 'server'>,
+    items: OptimizerResult['items'],
+): Record<AreaItemType, Stat> {
+    const serverIndex = getServerByName(payload.server) ?? 3
+    const sums: Record<AreaItemType, Map<string, Stat>> = {
+        [AreaItemType.band]: new Map(),
+        [AreaItemType.attribute]: new Map(),
+        [AreaItemType.magazine]: new Map(),
+    }
+    const configured = (payload.player?.areaItem ?? {}) as Record<string, { level?: number }>
+    const shell = configured[59]?.level
+    const coffee = configured[72]?.level
+    const unusedAlternative = shell != null && coffee != null ? (shell < coffee ? 59 : 72) : undefined
+
+    const axisRate = (values?: Array<number | string | null>) => {
+        if (!Array.isArray(values)) return 0
+        const raw = values[serverIndex] ?? values.find(value => value != null)
+        const num = Number(raw ?? 0)
+        return Number.isFinite(num) ? num : 0
+    }
+
+    for (const [idStr, config] of Object.entries(configured)) {
+        const id = Number(idStr)
+        const level = Number(config?.level ?? 0)
+        if (!Number.isInteger(id) || !Number.isFinite(level) || level <= 0 || id === unusedAlternative) continue
+        const legacy = legacyAreaItemId(id)
+        const def = (payload.areaItems as Record<number, any>)?.[id]
+            ?? areaItemFix?.[id]
+            ?? mainAPI['areaItems']?.[id]
+            ?? (legacy !== undefined ? (areaItemFix?.[legacy] ?? mainAPI['areaItems']?.[legacy]) : undefined)
+        if (!def) continue
+
+        const targetBandIds: number[] = Array.isArray(def.targetBandIds)
+            ? [...new Set<number>(def.targetBandIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b)
+            : []
+        const targetAttributes: string[] = Array.isArray(def.targetAttributes)
+            ? [...new Set<string>(def.targetAttributes.map(String))].sort()
+            : []
+
+        let kind: AreaItemType
+        let key: string | undefined
+        if (targetBandIds.length === 1) {
+            kind = AreaItemType.band
+            key = String(targetBandIds[0])
+        } else if (targetAttributes.length === 1) {
+            kind = AreaItemType.attribute
+            key = targetAttributes[0]
+        } else if (id >= 80) {
+            kind = AreaItemType.magazine
+            key = ({ 80: 'performance', 81: 'technique', 82: 'visual' } as Record<number, string>)[id]
+        } else if (id >= 73) {
+            kind = AreaItemType.band
+            key = targetBandIds.length ? targetBandIds.join(',') : '1000'
+        } else {
+            kind = AreaItemType.attribute
+            key = targetAttributes.length ? targetAttributes.join(',') : '~all'
+        }
+        if (!key) continue
+
+        const current = sums[kind].get(key) ?? emptyStat()
+        current.performance += axisRate(def.performance?.[level])
+        current.technique += axisRate(def.technique?.[level])
+        current.visual += axisRate(def.visual?.[level])
+        sums[kind].set(key, current)
+    }
+
+    const round = (value: number) => Math.round(value * 100) / 100
+    const lookup = (kind: AreaItemType, key: string | null): Stat => {
+        if (!key) return emptyStat()
+        const stat = sums[kind].get(key)
+        if (!stat) return emptyStat()
+        return {
+            performance: round(stat.performance),
+            technique: round(stat.technique),
+            visual: round(stat.visual),
+        }
+    }
+
+    return {
+        [AreaItemType.band]: lookup(AreaItemType.band, items?.band ?? null),
+        [AreaItemType.attribute]: lookup(AreaItemType.attribute, items?.attribute ?? null),
+        [AreaItemType.magazine]: lookup(AreaItemType.magazine, items?.magazine ?? null),
+    }
 }
 
 export function checkedItems(items: OptimizerResult['items'], optional = false) {
@@ -187,6 +297,7 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
             deck.cardIds.every((id, i) => id === result.mainDeck.cardIds[i]))
     }
     const item = checkedItems(result.items, !!deck)
+    const itemBonuses = selectedAreaItemBonuses(payload, result.items)
 
     const used = new Set<number>()
     const team = result.songs.map((song, index) => {
@@ -239,6 +350,7 @@ export function adaptResult(payload: Awaited<ReturnType<typeof preparePayload>>,
         score, stat, team,
         capital: team.map((members, i) => members.find(m => m.card.cardId === result.songs[i].captainCardId)),
         item,
+        itemBonuses,
         orders: result.songs.map(song => song.teamOrder ?? null),
         skillQueueNotices: notices,
         ...(result.timedOut && { timedOut: true, timeoutStage: result.timeoutStage }),

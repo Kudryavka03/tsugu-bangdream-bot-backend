@@ -6,6 +6,10 @@ import { CutoffEventTop } from '@/types/CutoffEventTop'
 import { Event } from '@/types/Event'
 import { Server } from '@/types/Server'
 import { drawEventDatablock } from '@/components/dataBlock/event'
+import { drawMonthlyRankingDatablock } from '@/components/dataBlock/monthlyRanking'
+import { MonthlyRanking } from '@/types/MonthlyRanking'
+import { getMonthlyRankingDisplayName, getMonthlyRankingTimeRange, isMonthlyRankingServer } from '@/types/monthlyRankingPeriod'
+import { TrackerTop10 } from '@/types/TrackerTop'
 import { drawDatablock } from '@/components/dataBlock'
 import { outputFinalBuffer } from '@/image/output'
 import { drawDottedLine } from '@/image/dottedLine'
@@ -381,19 +385,42 @@ export async function drawEventTopMinuteSpeed(
     mainServer: Server,
     compress: boolean,
     range?: TopRateTimeWindow,
+    sourceKind: 'event' | 'monthly' = 'event',
 ): Promise<Array<Buffer | string>> {
     return runWithRenderScope(async () => {
-        mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer)
+        const isMonthly = sourceKind === 'monthly'
+        let displayName = `活动 ${eventId}`
+        let cutoff: CutoffEventTop | TrackerTop10
+        let monthlyRanking: MonthlyRanking | undefined
+        if (isMonthly) {
+            if (!isMonthlyRankingServer(mainServer)) {
+                return [`错误：${serverNameFullList[mainServer]} 暂不支持月榜分速表查询`]
+            }
+            monthlyRanking = new MonthlyRanking(eventId)
+            if (!monthlyRanking.isExist) {
+                return [`错误：${serverNameFullList[mainServer]} 月榜 ${eventId} 不存在`]
+            }
+            const periodRange = getMonthlyRankingTimeRange(mainServer, eventId)
+            const startAt = periodRange?.startAt ?? monthlyRanking.startAt[mainServer] ?? undefined
+            const endAt = periodRange?.endAt ?? monthlyRanking.endAt[mainServer] ?? undefined
+            if (startAt == null || endAt == null) {
+                return [`错误：${serverNameFullList[mainServer]} 月榜 ${eventId} 时间无效`]
+            }
+            displayName = getMonthlyRankingDisplayName(mainServer, eventId)
+            cutoff = new TrackerTop10({ eventId, server: mainServer, type: 'monthly', startAt, endAt })
+        } else {
+            mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer)
+            cutoff = new CutoffEventTop(eventId, mainServer)
+        }
         const serverName = serverNameFullList[mainServer]
-        const cutoff = new CutoffEventTop(eventId, mainServer)
         if (!cutoff.isExist || cutoff.status === 'not_start' || !Number.isFinite(cutoff.startAt) || !Number.isFinite(cutoff.endAt)) {
-            return [`错误：${serverName} 活动 ${eventId} 不存在或尚未开始`]
+            return [`错误：${serverName} ${displayName} 不存在或尚未开始`]
         }
         const window = resolveMinuteSpeedRange(cutoff.startAt, cutoff.endAt, cutoff.status, range)
         if (typeof window === 'string') return [window]
 
         await cutoff.initFull(0)
-        if (!cutoff.isExist || !cutoff.points?.length) return ['该活动的前十榜单数据不足']
+        if (!cutoff.isExist || !cutoff.points?.length) return [`该${isMonthly ? '月榜' : '活动'}的前十榜单数据不足`]
 
         const table = buildMinuteSpeedTable(
             cutoff.points,
@@ -417,12 +444,17 @@ export async function drawEventTopMinuteSpeed(
             { text: '括号表示中间少了采样，括号里是距上一条记录的分数差。' },
             { text: '同一颜色是同一个房间，颜色按出分节奏估计。玩家中途换房时，房间可能估不准。' },
         ]
-        const eventInfo = drawEventDatablock(new Event(eventId), [mainServer]).catch(error => {
-            logger('drawEventDatablock error:', error)
-            return null
-        })
+        const eventInfo = isMonthly && monthlyRanking
+            ? drawMonthlyRankingDatablock(monthlyRanking, [mainServer]).catch(error => {
+                logger('drawMonthlyRankingDatablock error:', error)
+                return null
+            })
+            : drawEventDatablock(new Event(eventId), [mainServer]).catch(error => {
+                logger('drawEventDatablock error:', error)
+                return null
+            })
         const [title, block, event] = await Promise.all([
-            drawTitle('分速表', `${serverName} 活动 ${eventId}`),
+            drawTitle(isMonthly ? '月榜分速表' : '分速表', `${serverName} ${displayName}`),
             drawDatablock({ list }),
             eventInfo,
         ])

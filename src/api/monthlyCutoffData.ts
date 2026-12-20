@@ -1,4 +1,4 @@
-import { callAPIAndCacheResponse } from '@/api/getApi';
+import { getCutoffMonthlyTrackerData } from '@/api/cutoffDataSource';
 import { getTrackerTopData, TrackerTopDataResponse } from '@/api/trackerTopData';
 import { normalizeTimestamp } from '@/components/list/time';
 import { HHWX_Url } from '@/config';
@@ -16,6 +16,7 @@ export const MONTHLY_CUTOFF_STALE_MS = 30 * 60 * 1000;
 export type MonthlyBorderResponse = {
     result: boolean;
     cutoffs: { time: number; ep: number }[];
+    sourceName?: string;
 };
 
 export function monthlyCutoffCacheKey(server: Server, eventId: number, tier: number): string {
@@ -85,40 +86,23 @@ export function extractRankCutoffsFromTopData(
     return result;
 }
 
-async function loadMonthlyCutoffsFromCache(url: string): Promise<MonthlyBorderResponse | undefined> {
-    try {
-        return await callAPIAndCacheResponse(url, Infinity, 3, true) as MonthlyBorderResponse;
-    } catch {
-        return undefined;
-    }
-}
-
 async function fetchMonthlyCutoffsRaw(
     server: Server,
     eventId: number,
     tier: number,
     forceReadCache: boolean = false,
 ): Promise<MonthlyBorderResponse | undefined> {
-    const url = buildMonthlyCutoffUrl(server, eventId, tier);
-    const cached = await loadMonthlyCutoffsFromCache(url);
-
-    if (forceReadCache) {
-        return cached?.result ? cached : undefined;
-    }
-
-    if (cached && !shouldRefreshMonthlyCutoffs(server, eventId, cached)) {
-        return cached;
-    }
-
-    try {
-        const fresh = await callAPIAndCacheResponse(url, 0, 3, false, 2) as MonthlyBorderResponse;
-        if (fresh?.result) {
-            return fresh;
-        }
-        return cached?.result ? cached : undefined;
-    } catch {
-        return cached?.result ? cached : undefined;
-    }
+    const range = getMonthlyRankingTimeRange(server, eventId);
+    const res = await getCutoffMonthlyTrackerData({
+        server,
+        eventId,
+        tier,
+        forceReadCache,
+        endAt: range?.endAt,
+        maxStaleMs: MONTHLY_CUTOFF_STALE_MS,
+    });
+    if (!res?.data?.result) return undefined;
+    return { ...res.data, sourceName: res.sourceName };
 }
 
 export async function fetchMonthlyCutoffs(
@@ -137,7 +121,7 @@ export async function fetchMonthlyCutoffs(
             const topData = await getTrackerTopData({ server, eventId, type: 'monthly' });
             const extracted = extractRankCutoffsFromTopData(topData, tier);
             if (extracted.length > 0) {
-                return { result: true, cutoffs: extracted };
+                return { result: true, cutoffs: extracted, sourceName: topData?.sourceName ?? 'HHWX' };
             }
         } catch {
             // ignore fallback errors and return original response if present
@@ -198,6 +182,7 @@ export async function fetchMonthlyCutoffsBatch(
                             result.set(monthlyCutoffCacheKey(server, eventId, tier), {
                                 result: true,
                                 cutoffs: extracted,
+                                sourceName: topData.sourceName ?? 'HHWX',
                             });
                         }
                     }
@@ -254,7 +239,7 @@ export async function loadMonthlyCutoffsBatch(
             }
             await cutoff.initFull({
                 cutoffs: data.cutoffs,
-                dataSourceName: 'HHWX',
+                dataSourceName: data.sourceName ?? 'HHWX',
                 dailyIncrementDivisor: 1,
             });
             cutoff.rate = 0;

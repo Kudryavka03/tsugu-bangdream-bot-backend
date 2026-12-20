@@ -565,7 +565,7 @@ test('all temporary chart flags are equivalent, including short PT, gear, profil
     const { run, state, requests, app } = await setup(t)
     state.reply = { status: 'ok', data: [] }
     for (const [name, args] of [['开始计算', 'auto'], ['开始计算', 'pt -v CP'], ['组队PT', '-v CP'],
-        ['队伍PT', '-a -c 1,2,3,4,5 -g 1/cool/visual'], ['组队控分', '100 500']]) {
+        ['队伍PT', '-a -c 1,2,3,4,5 -g 1/cool/visual']]) {
         let first
         for (const flag of ['-s', '--song', '--songs']) {
             await run(name, `${args} -e 329 -f jp -i 2 ${flag} 123ex`)
@@ -1376,7 +1376,9 @@ test('invalid input fails before writing player data', async t => {
         ['删除卡牌', '', /卡牌 ID/], ['删除卡牌', 'all --server jp -i 3', /序号/],
         ['添加卡牌', '-s 6 100', /技能等级/], ['添加卡牌', '-b 5 100', /突破/],
         ['添加卡牌', '2164 --episodes 21', /剧情/], ['选择歌曲', '10 900 ex', /曲位/],
-        ['组队控分', '100 99', /高于/], ['组队PT', '--mode 对邦 -r 6', /名次/],
+        ['组队控分', '100 99', /高于/], ['组队控分', '100 500 --songs 20ex', /无需也不能指定曲目/],
+        ['组队控分', '100 500 -a 0.6', /0\.5 或 0\.75/], ['组队控分', '100 500 -a 0.5 倍率0.75', /只填写一次/],
+        ['组队PT', '--mode 对邦 -r 6', /名次/],
         ['队伍PT', '--cards 1,2,3,4,1 --items 1/pure/visual', /重复/],
         ['开始计算', '--songs 30x', /临时曲目/], ['开始计算', '--songs 30ex,123ex', /临时选曲/], ['开始计算', '--solver nope', /求解方式/],
     ]) assert.match(await run(name, arg), expected)
@@ -1403,9 +1405,20 @@ test('temporary songs and PT parameters reach JSON routes, including Auto and al
     assert.equal(data.scoreMode.baseMultiplier, 0.75)
     assert.equal(data.items.band, '1,2')
     assert.deepEqual(data.teams.map(team => team.captainCardId), [3, 8, 13])
-    assert.match(await run('组队控分', '99575 100000 --songs 20ex --support 282000'), /没有可用/)
+    assert.match(await run('组队控分', '1164427 1165000'), /没有可用/)
     assert.equal(requests.at(-1).path, '/calcResult/score-range')
-    assert.deepEqual(requests.at(-1).body.request, { currentPt: 99575, targetTotalPt: 100000, maxResults: 3, missionSupportPtBonus: 94 })
+    assert.equal(requests.at(-1).body.eventId, undefined)
+    assert.equal(requests.at(-1).body.songs, undefined)
+    assert.deepEqual(requests.at(-1).body.request, { currentPt: 1164427, targetTotalPt: 1165000, maxResults: 3 })
+    assert.match(await run('组队控分', '99575 100000 -e 329 -a 0.75 --support 282000'), /没有可用/)
+    assert.equal(requests.at(-1).body.eventId, 329)
+    assert.equal(requests.at(-1).body.songs, undefined)
+    assert.deepEqual(requests.at(-1).body.request, { currentPt: 99575, targetTotalPt: 100000, autoBaseMultiplier: 0.75, maxResults: 3, missionSupportPtBonus: 94 })
+    assert.match(await run('组队控分', '425 活动329 倍率0.5 支援282000'), /没有可用/)
+    assert.equal(requests.at(-1).body.eventId, 329)
+    assert.deepEqual(requests.at(-1).body.request, { currentPt: 0, targetTotalPt: 425, autoBaseMultiplier: 0.5, maxResults: 3, missionSupportPtBonus: 94 })
+    assert.match(await run('组队控分', '425 x0.75 -x'), /当前活动和卡池没有可用/)
+    assert.equal(requests.at(-1).body.request.autoBaseMultiplier, 0.75)
     assert.deepEqual(ptRequest({ mode: '5v5', rank: 1, outcome: '负' }, 3, false).festival, { teamRank: 0, won: false })
     assert.equal(ptRequest({ mode: '对邦', rank: 5 }, 3, false).versus.teamRank, 4)
     assert.equal(ptRequest({ mode: 'CP' }, 3, false).liveVariant, 'challenge_cp')

@@ -6,16 +6,11 @@ import * as monthlyRankingCutoffDetail_1 from "./commands/monthlyRankingCutoffDe
 import * as monthlyRankingCutoffAll_1 from "./commands/monthlyRankingCutoffAll";
 import * as monthlyRankingCutoffListOfRecent_1 from "./commands/monthlyRankingCutoffListOfRecent";
 import * as monthlyRankingTop10_1 from "./commands/monthlyRankingTop10";
+import * as topRateDetail_1 from "./commands/topRateDetail";
+import { joinActivityTimeRangeArgs, resolveActivityTimeWindow, splitActivityTimeRange } from "./commands/topRateWindow";
 import { parseMonthlyRankingMonthToken, parseMonthlyRankingTargetArgs } from "./commands/monthlyRankingPeriod";
 import { Server } from './types/Server';
 import { qqButtonsEnabled, replyWithActions } from './qqCards';
-// 依赖 Bestdori 月榜 top API，暂不可用
-// import * as monthlyRankingTopRateDetail_1 from "./commands/monthlyRankingTopRateDetail";
-// import * as monthlyRankingTopRateRanking_1 from "./commands/monthlyRankingTopRateRanking";
-// import * as monthlyRankingTopTenMinuteSpeed_1 from "./commands/monthlyRankingTopTenMinuteSpeed";
-// import * as monthlyRankingTopRunningStatus_1 from "./commands/monthlyRankingTopRunningStatus";
-// import * as monthlyRankingTopSleepStat_1 from "./commands/monthlyRankingTopSleepStat";
-// import { isInteger } from "./commands/utils";
 
 export function registerMonthlyRankingCommands(
     ctx: Context,
@@ -26,246 +21,221 @@ export function registerMonthlyRankingCommands(
 ) {
     const cmdConfig = commandConfig;
     const monthlyTierHelp = '支持服务器: jp / en / tw / cn\n可用档线: 1, 10, 20, 30, 40, 50, 100, 200, 300, 500, 1000, 2000, 3000, 4000';
+    const monthlyFromOption = '-f <from:string> 开始时间，按服务器时间解析';
+    const monthlyToOption = '-t <to:string> 结束时间，按服务器时间解析';
 
-    /*
-    // 依赖 私有API，暂不可用
-    ctx.command('m查岗 <playerId:string> [limit:string] [monthlyRankingId:string] [serverName:string]', '查询月榜前十查岗', cmdConfig)
+    function parseMonthlyPlayerOrTier(raw) {
+        if (raw === undefined || raw === null || String(raw).trim() === '') return { ok: true };
+        const text = String(raw).trim();
+        const rank = /^t(10|[1-9])$/i.exec(text);
+        if (rank) return { ok: true, tier: Number(rank[1]) };
+        if (/^\d+$/.test(text)) return { ok: true, playerId: text };
+        return { ok: false, error: '错误: 请输入玩家 ID 或 t1 到 t10 的档位' };
+    }
+
+    async function resolveMonthlyTopRateArgs(session, rawArgs, allowScoreLimit = false) {
+        const rest = [];
+        let range;
+        let scoreLimit;
+        for (const arg of joinActivityTimeRangeArgs(rawArgs)) {
+            const text = String(arg);
+            const normalizedLimit = text.trim()
+                .replace(/＞/g, '>')
+                .replace(/＜/g, '<')
+                .replace(/＝/g, '=')
+                .replace(/\s/g, '');
+            const isScoreLimit = allowScoreLimit && /^(?:(?:>=?|<=?)\d+|\d+-\d+)$/.test(normalizedLimit);
+            const period = isScoreLimit ? undefined : splitActivityTimeRange(text);
+            if (period) {
+                if (range) return { ok: false, error: '错误: 只能指定一个时间范围' };
+                range = period;
+            } else if (isScoreLimit) {
+                scoreLimit = text;
+            } else {
+                rest.push(text);
+            }
+        }
+        if (rest.length > 2) return { ok: false, error: '错误: 参数过多，最多可指定一个月榜ID/月份和一个服务器' };
+        const tsuguUserData = await observeUserTsugu(session);
+        const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, rest[0], rest[1]);
+        if (!parsed.ok) return { ok: false, error: parsed.error };
+        return { ok: true, mainServer: parsed.mainServer, monthlyRankingId: parsed.monthlyRankingId, range, scoreLimit };
+    }
+
+    registerCommand('m查岗 [playerId:string] [...参数:string]', '查询月榜前十车速或指定玩家查岗', { ...cmdConfig, strictOptions: true })
+        .alias('月榜查岗')
         .option('count', '-c <count:number> 指定显示最近的几次分数变化，默认20次')
         .option('day', '-d <day:number> 指定月榜开始的第几天的分数变动详情')
-        .action(async ({ session, options }, playerId, limit, monthlyRankingId, serverName) => {
-            if (playerId == undefined) {
-                return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help m查岗`;
-            }
-            let tier;
-            if (isNaN(parseInt(playerId))) {
-                if (playerId[0] == 't' && !isNaN(parseInt(playerId.slice(1)))) {
-                    tier = parseInt(playerId.slice(1));
+        .option('from', monthlyFromOption)
+        .option('to', monthlyToOption)
+        .usage('不填参数或填 0/1 查询月榜前十车速总表；填 t1..t10 或玩家 UID 查询个人查岗明细。支持月榜ID/月份与服务器参数。')
+        .example('m查岗')
+        .example('m查岗 t1')
+        .example('月榜查岗 t3 2026.12 cn -c 30')
+        .example('m查岗 0 15:00-17:00')
+        .action(async ({ session, options }, ...positionals) => {
+            let [playerId, ...rest] = joinActivityTimeRangeArgs(positionals);
+            let mode = 0;
+            let rangePrefix;
+            if (playerId !== undefined) {
+                const maybeRange = splitActivityTimeRange(playerId);
+                if (maybeRange) {
+                    rangePrefix = maybeRange;
                     playerId = undefined;
-                } else {
-                    return `请确认输入玩家id或者排名格式正确`;
-                }
-                if (tier > 10 || tier < 1) {
-                    return `请确认输入的排名在1到10之间`;
                 }
             }
-            let f_limit;
-            if (limit) {
-                const str = limit.trim()
-                    .replace(/＞/g, ">")
-                    .replace(/＜/g, "<")
-                    .replace(/＝/g, "=");
-                if (/^>\d+$/.test(str) || /^<\d+$/.test(str) || /^>=\d+$/.test(str) || /^<=\d+$/.test(str) || /^\d+-\d+$/.test(str)) {
-                    f_limit = limit;
-                } else {
-                    serverName = monthlyRankingId;
-                    monthlyRankingId = limit;
-                }
+            const isSpeedTable = playerId === undefined || ['0', '1'].includes(String(playerId));
+            let tier;
+            let resolvedPlayerId;
+            if (playerId === undefined) {
+                mode = 1;
+            } else if (['0', '1'].includes(String(playerId))) {
+                resolvedPlayerId = String(playerId);
+                mode = 1;
+            } else {
+                const pt = parseMonthlyPlayerOrTier(playerId);
+                if (!pt.ok) return pt.error;
+                tier = pt.tier;
+                resolvedPlayerId = pt.playerId;
             }
-            if (options.day && (options.day < 0 || !Number.isInteger(options.day))) {
-                return `参数day输入无效，请提供一个正整数`;
+            const combinedArgs = rangePrefix ? [`${rangePrefix.from}-${rangePrefix.to}`, ...rest] : rest;
+            const target = await resolveMonthlyTopRateArgs(session, combinedArgs, !isSpeedTable);
+            if (!target.ok) return target.error;
+            const window = resolveActivityTimeWindow(options, target.range, target.mainServer);
+            if (!window.ok) return window.error;
+            if ((window.value.from !== undefined || window.value.to !== undefined) && mode !== 1) {
+                return '错误: 此时段选项用于月榜前十车速总表，请使用 m前十车速 或 m查散点图';
             }
-            const tsuguUserData = await observeUserTsugu(session);
-            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
-            if (!parsed.ok) {
-                return parsed.error;
-            }
-            const list = await monthlyRankingTopRateDetail_1.commandMonthlyRankingTopRateDetail(config, parsed.monthlyRankingId, options.day, f_limit, options.count, playerId, tier, parsed.mainServer);
+            const list = await topRateDetail_1.commandTopRateDetail(
+                config, options.count, resolvedPlayerId, tier, target.mainServer, mode, 0,
+                options.day, target.scoreLimit, window.value,
+                { targetType: 'monthly', monthlyRankingId: target.monthlyRankingId },
+            );
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command('m前十车速 [commandArgs:text]', '查询当前月榜前十车速排名', cmdConfig)
-        .option('length', '-l <length:string> 指定时间范围，默认60(单位min)')
-        .option('time', '-t <time:string> 指定结束统计的时间，格式为H或HH:mm')
-        .option('date', '-d <date:string> 指定结束统计日期，格式为"年/月/日"或"月/日"(分隔符用.也可)')
-        .option('player', '-p <player:string> 指定玩家')
-        .action(async ({ session, options }, commandArgs) => {
-            const isPlayer = (s) => (/^t([1-9]|10)$/i.test(s) || /^p\d+$/i.test(s));
-            const isHour = (s) => (/^(?:[01]?\d|2[0-4])(?:[:：][0-5]\d)?$/.test(s));
-            const isDate = (s) => (/^(?:(\d{4})[/.](\d{1,2})[/.](\d{1,2})|(\d{1,2})[/.](\d{1,2}))$/.test(s));
-            const isTimeRange = (s) => (/^\d+(min|h|m)?$/i.test(s));
-
-            let player = options?.player;
-            let length = isTimeRange(options?.length) ? utils_1.parseTimeToMinutes(options.length) : undefined;
-            let timeHour = isHour(options.time) ? Number(options.time.replace(/:/g, ".")) : undefined;
-            let date = isDate(options?.date) ? utils_1.parseDate(options.date) : undefined;
-            let serverName = undefined;
-
-            if (commandArgs?.length) {
-                for (const arg of commandArgs?.trim()?.split(/\s+/g)) {
-                    if (isPlayer(arg)) {
-                        player ??= arg.replace(/^p/i, '');
-                    } else if (isHour(arg)) {
-                        timeHour ??= Number(arg.replace(/:/g, "."));
-                    } else if (isDate(arg)) {
-                        date ??= utils_1.parseDate(arg);
-                    } else if (isTimeRange(arg)) {
-                        length ??= utils_1.parseTimeToMinutes(arg);
-                    } else if (!/\d/.test(arg)) {
-                        serverName ??= arg;
-                    }
-                }
-            }
-            if (timeHour) {
-                if (date) {
-                    date.setHours(timeHour);
-                    if (!isInteger(String(timeHour))) {
-                        date.setMinutes(Math.round(timeHour * 100 - 100));
-                    }
-                } else {
-                    const now = new Date();
-                    date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), timeHour, isInteger(String(timeHour)) ? 0 : Math.round(timeHour * 100 % 100), 0, 0);
-                }
-            }
-            const tsuguUserData = await observeUserTsugu(session);
-            let mainServer = tsuguUserData.mainServer;
-            if (serverName) {
-                const serverFromServerNameFuzzySearch = await fuzzySearch_1.serverNameFuzzySearchResult(config, serverName);
-                if (serverFromServerNameFuzzySearch == -1) {
-                    return '错误: 服务器名未能匹配任何服务器';
-                }
-                mainServer = serverFromServerNameFuzzySearch;
-            }
-            let compareTier = undefined;
-            let comparePlayerUid = undefined;
-            if (player?.startsWith('t')) {
-                compareTier = Number(player.slice(1));
-            } else if (player && !/^[0-9]+$/.test(player)) {
-                return '参数player输入无效，请指定正确排名或uid';
-            } else if (player) {
-                comparePlayerUid = Number(player);
-            }
-            length ??= 60;
-            if (length && !/^[0-9]+$/.test(String(length))) {
-                return '参数time输入无效，请指定时间长度(默认min)';
-            }
-            const list = await monthlyRankingTopRateRanking_1.commandMonthlyRankingTopRateRanking(config, mainServer, length, date, compareTier, comparePlayerUid);
+    registerCommand('m前十车速 [...参数:string]', '查询月榜前十车速总表', { ...cmdConfig, strictOptions: true })
+        .alias('月榜前十车速')
+        .alias('月榜车速')
+        .option('from', monthlyFromOption)
+        .option('to', monthlyToOption)
+        .usage('默认查询当前月榜前十即时车速。可选月榜ID/月份、服务器和开始-结束时间，按服务器时间计算。')
+        .example('m前十车速')
+        .example('月榜车速 2026.12 cn 15:00-17:00')
+        .action(async ({ session, options }, ...args) => {
+            const target = await resolveMonthlyTopRateArgs(session, args, false);
+            if (!target.ok) return target.error;
+            const window = resolveActivityTimeWindow(options, target.range, target.mainServer);
+            if (!window.ok) return window.error;
+            const list = await topRateDetail_1.commandTopRateDetail(
+                config, undefined, undefined, undefined, target.mainServer, 1, 0,
+                undefined, undefined, window.value,
+                { targetType: 'monthly', monthlyRankingId: target.monthlyRankingId },
+            );
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command('m分速表 [commandArgs:text]', '查询当前月榜前十分速表', cmdConfig)
-        .option('length', '-l <length:string> 指定时间范围，默认60(单位min)')
-        .option('allPlayer', '-a')
-        .option('time', '-t <time:string> 指定结束统计的时间，格式为H或HH:mm')
-        .option('date', '-d <date:string> 指定结束统计日期，格式为"年/月/日"或"月/日"(分隔符用.也可)')
-        .action(async ({ session, options }, commandArgs) => {
-            const isHour = (s) => (/^(?:[01]?\d|2[0-4])(?:[:：][0-5]\d)?$/.test(s));
-            const isDate = (s) => (/^(?:(\d{4})[/.](\d{1,2})[/.](\d{1,2})|(\d{1,2})[/.](\d{1,2}))$/.test(s));
-            const isTimeRange = (s) => (/^\d+(min|h|m)?$/i.test(s));
-
-            let length = isTimeRange(options?.length) ? utils_1.parseTimeToMinutes(options.length) : undefined;
-            let timeHourStr = isHour(options?.time) ? options.time : undefined;
-            let date = isDate(options?.date) ? utils_1.parseDate(options.date) : undefined;
-            let serverName = undefined;
-
-            if (commandArgs?.length) {
-                for (const arg of commandArgs.trim().split(/\s+/g)) {
-                    if (isHour(arg)) {
-                        timeHourStr ??= arg;
-                    } else if (isDate(arg)) {
-                        date ??= utils_1.parseDate(arg);
-                    } else if (isTimeRange(arg)) {
-                        length ??= utils_1.parseTimeToMinutes(arg);
-                    } else if (arg === '-a') {
-                        options.allPlayer = true;
-                    } else if (!/\d/.test(arg)) {
-                        serverName ??= arg;
-                    }
-                }
-            }
-
-            if (timeHourStr) {
-                const [h, m] = timeHourStr.split(/[:：]/).map(Number);
-                if (date) {
-                    date.setHours(h);
-                    date.setMinutes(m || 0);
-                    date.setSeconds(0);
-                    date.setMilliseconds(0);
-                } else {
-                    const now = new Date();
-                    date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m || 0, 0, 0);
-                }
-            }
-
-            const tsuguUserData = await observeUserTsugu(session);
-            let mainServer = tsuguUserData.mainServer;
-            if (serverName) {
-                const serverFromServerNameFuzzySearch = await fuzzySearch_1.serverNameFuzzySearchResult(config, serverName);
-                if (serverFromServerNameFuzzySearch == -1) {
-                    return '错误: 服务器名未能匹配任何服务器';
-                }
-                mainServer = serverFromServerNameFuzzySearch;
-            }
-
-            length ??= 60;
-            if (length && !/^[0-9]+$/.test(String(length))) {
-                return '参数length输入无效，请指定正确的时间长度(单位min)';
-            }
-
-            const list = await monthlyRankingTopTenMinuteSpeed_1.commandMonthlyRankingTopTenMinuteSpeed(config, mainServer, length, date, options.allPlayer);
+    registerCommand('m分速表 [...参数:string]', '查询月榜前十分速表', { ...cmdConfig, strictOptions: true })
+        .alias('m分速图')
+        .alias('月榜分速表')
+        .alias('月榜分速图')
+        .option('from', monthlyFromOption)
+        .option('to', monthlyToOption)
+        .usage('默认查询当前月榜最近一小时的每分钟分速。可选月榜ID/月份、服务器和开始-结束时间，时段最长 1 小时。')
+        .example('m分速表')
+        .example('月榜分速表 2026.12 cn 15:00-16:00')
+        .action(async ({ session, options }, ...args) => {
+            const target = await resolveMonthlyTopRateArgs(session, args, false);
+            if (!target.ok) return target.error;
+            const window = resolveActivityTimeWindow(options, target.range, target.mainServer);
+            if (!window.ok) return window.error;
+            const list = await topRateDetail_1.commandTopRateDetail(
+                config, undefined, undefined, undefined, target.mainServer, 5, 0,
+                undefined, undefined, window.value,
+                { targetType: 'monthly', monthlyRankingId: target.monthlyRankingId },
+            );
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command('m查稼动 <playerId:string> [monthlyRankingId:string] [serverName:string]', '查询月榜前十稼动', cmdConfig)
+    registerCommand('m查变动 <playerId:string> [...参数:string]', '查询月榜Top10玩家的分数变动统计情况', { ...cmdConfig, strictOptions: true })
+        .alias('月榜查变动')
+        .alias('m查稼动')
         .alias('m查稼働')
-        .option('time', '-t <time:number> 指定时间边界，默认25(单位min)')
-        .action(async ({ session, options }, playerId, monthlyRankingId, serverName) => {
-            if (playerId == undefined) {
-                return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help m查稼动`;
-            }
-            let tier;
-            if (isNaN(parseInt(playerId))) {
-                if (playerId[0] == 't' && !isNaN(parseInt(playerId.slice(1)))) {
-                    tier = parseInt(playerId.slice(1));
-                    playerId = undefined;
-                } else {
-                    return `请确认输入玩家id或者排名格式正确`;
-                }
-                if (tier > 10 || tier < 1) {
-                    return `请确认输入的排名在1到10之间`;
-                }
-            }
-            if (options.time && options.time < 5) {
-                return '参数time输入无效，请输入一个不小于5的整数';
-            }
-            const tsuguUserData = await observeUserTsugu(session);
-            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
-            if (!parsed.ok) {
-                return parsed.error;
-            }
-            const list = await monthlyRankingTopRunningStatus_1.commandMonthlyRankingTopRunningStatus(config, parsed.monthlyRankingId, playerId, tier, options?.time || 25, parsed.mainServer);
+        .alias('月榜查稼动')
+        .option('count', '-c <count:number> 无作用')
+        .option('monthlyRankingId', '-e <id:string> 指定月榜ID或月份')
+        .usage('输入玩家 ID 或 t1..t10，可选月榜ID/月份和服务器。')
+        .example('m查变动 t1')
+        .example('月榜查变动 t3 2026.12 cn')
+        .action(async ({ session, options }, playerId, ...args) => {
+            if (!playerId) return '请确认输入玩家ID或者排名格式正确';
+            const pt = parseMonthlyPlayerOrTier(playerId);
+            if (!pt.ok) return pt.error;
+            const targetArgs = options.monthlyRankingId && !args.length ? [String(options.monthlyRankingId)] : args;
+            const target = await resolveMonthlyTopRateArgs(session, targetArgs, false);
+            if (!target.ok) return target.error;
+            const list = await topRateDetail_1.commandTopRateDetail(
+                config, options.count, pt.playerId, pt.tier, target.mainServer, 2, 0,
+                undefined, undefined, {},
+                { targetType: 'monthly', monthlyRankingId: target.monthlyRankingId ?? options.monthlyRankingId },
+            );
             return utils_1.paresMessageList(list);
         });
 
-    ctx.command('m查睡眠 <playerId:string> [monthlyRankingId:string] [serverName:string]', '查询月榜前十睡眠状况', cmdConfig)
-        .option('time', '-t <time:number> 指定时间边界，默认25(单位min)')
-        .action(async ({ session, options }, playerId, monthlyRankingId, serverName) => {
-            if (playerId == undefined) {
-                return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help m查睡眠`;
-            }
-            let tier;
-            if (isNaN(parseInt(playerId))) {
-                if (playerId[0] == 't' && !isNaN(parseInt(playerId.slice(1)))) {
-                    tier = parseInt(playerId.slice(1));
-                    playerId = undefined;
-                } else {
-                    return `请确认输入玩家id或者排名格式正确`;
-                }
-                if (tier > 10 || tier < 1) {
-                    return `请确认输入的排名在1到10之间`;
-                }
-            }
-            if (options.time && options.time < 5) {
-                return '参数time输入无效，请输入一个不小于5的整数';
-            }
-            const tsuguUserData = await observeUserTsugu(session);
-            const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);
-            if (!parsed.ok) {
-                return parsed.error;
-            }
-            const list = await monthlyRankingTopSleepStat_1.commandMonthlyRankingTopSleepStat(config, parsed.monthlyRankingId, playerId, tier, options?.time || 25, parsed.mainServer);
+    registerCommand('m查睡眠 <playerId:string> [...参数:string]', '查询月榜Top10玩家的睡眠/停摆情况', { ...cmdConfig, strictOptions: true })
+        .alias('m查停摆')
+        .alias('月榜查睡眠')
+        .alias('月榜查停摆')
+        .option('count', '-c <count:number> 无作用')
+        .option('monthlyRankingId', '-e <id:string> 指定月榜ID或月份')
+        .usage('输入玩家 ID 或 t1..t10，可选月榜ID/月份和服务器。')
+        .example('m查睡眠 t1')
+        .example('月榜查停摆 t2 2026.12 cn')
+        .action(async ({ session, options }, playerId, ...args) => {
+            if (!playerId) return '请确认输入玩家ID或者排名格式正确';
+            const pt = parseMonthlyPlayerOrTier(playerId);
+            if (!pt.ok) return pt.error;
+            const targetArgs = options.monthlyRankingId && !args.length ? [String(options.monthlyRankingId)] : args;
+            const target = await resolveMonthlyTopRateArgs(session, targetArgs, false);
+            if (!target.ok) return target.error;
+            const list = await topRateDetail_1.commandTopRateDetail(
+                config, options.count, pt.playerId, pt.tier, target.mainServer, 3, 0,
+                undefined, undefined, {},
+                { targetType: 'monthly', monthlyRankingId: target.monthlyRankingId ?? options.monthlyRankingId },
+            );
             return utils_1.paresMessageList(list);
         });
-    */
+
+    registerCommand('m查散点图 <playerId:string> [...参数:string]', '查询月榜前十玩家的分数变动散点图', { ...cmdConfig, strictOptions: true })
+        .alias('m散点图')
+        .alias('m查分数图')
+        .alias('m分数图')
+        .alias('月榜查散点图')
+        .alias('月榜散点图')
+        .alias('月榜分数图')
+        .option('count', '-c <count:posint> 只显示最近指定次数的分数变动')
+        .option('day', '-d <day:posint> 只显示月榜第几天的记录')
+        .option('from', monthlyFromOption)
+        .option('to', monthlyToOption)
+        .usage('输入玩家 ID 或 t1..t10，可选月榜ID/月份、服务器和开始-结束时间。')
+        .example('m查散点图 t1')
+        .example('月榜散点图 t3 2026.12 cn -d 2')
+        .example('m散点图 t10 15:00-17:00')
+        .action(async ({ session, options }, playerId, ...args) => {
+            if (!playerId) return '错误: 请输入玩家 ID 或 t1 到 t10 的档位';
+            const pt = parseMonthlyPlayerOrTier(playerId);
+            if (!pt.ok) return pt.error;
+            const target = await resolveMonthlyTopRateArgs(session, args, false);
+            if (!target.ok) return target.error;
+            const window = resolveActivityTimeWindow(options, target.range, target.mainServer);
+            if (!window.ok) return window.error;
+            const list = await topRateDetail_1.commandTopRateDetail(
+                config, options.count, pt.playerId, pt.tier, target.mainServer, 4, 0,
+                options.day, undefined, window.value,
+                { targetType: 'monthly', monthlyRankingId: target.monthlyRankingId },
+            );
+            return utils_1.paresMessageList(list);
+        });
 
     registerCommand("mycx [tier:string] [monthlyRankingId:string] [serverName:string]", "查询指定档位的月榜预测线", cmdConfig)
         .usage(`查询指定档位的月榜预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有月榜ID或月份的话, 活动为当前月榜\n支持传入月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)

@@ -1,4 +1,5 @@
 ﻿import { callAPIAndCacheResponse } from '@/api/getApi';
+import { getTrackerTopData } from '@/api/trackerTopData';
 import { MonthlyRanking } from '@/types/MonthlyRanking';
 import { Server } from '@/types/Server';
 import { predict } from '@/api/cutoff.cjs'
@@ -586,17 +587,21 @@ export class MonthlyRankingCutoffTop {
         if (!this.isExist || this.isInitfull) {
             return;
         }
-        const topData = await callAPIAndCacheResponse(`${ Bestdoriurl }/api/monthlyRanking/top?server=${ <number>this.server }&monthlyId=${ this.monthlyRankingId }`, 0, 3) as MonthlyRankingTopResponse;
+        const topData = await getTrackerTopData({
+            server: this.server,
+            eventId: this.monthlyRankingId,
+            type: 'monthly',
+        }) ?? await callAPIAndCacheResponse(`${ Bestdoriurl }/api/monthlyRanking/top?server=${ <number>this.server }&monthlyId=${ this.monthlyRankingId }`, 0, 3) as MonthlyRankingTopResponse;
         if (topData == undefined) {
             this.isExist = false;
             return;
         }
-        this.points = (topData.points ?? []).map((point) => ({
-            time: point.timestamp,
-            uid: point.uid,
-            value: point.value,
+        this.points = (topData.points ?? []).map((point: any) => ({
+            time: normalizeTimestamp(point.time ?? point.timestamp),
+            uid: Number(point.uid),
+            value: Number(point.value),
         })).sort((a, b) => a.time - b.time || a.uid - b.uid);
-        this.users = (topData.users ?? []).map((user) => ({
+        this.users = (topData.users ?? []).map((user: any) => ({
             ...user,
             ranking: 0,
             currentPt: 0,

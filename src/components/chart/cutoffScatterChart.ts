@@ -2,6 +2,7 @@ import { BasicPlatform, ChartConfiguration, ChartItem } from 'chart.js';
 import { Chart } from 'chart.js/auto';
 import 'chartjs-adapter-moment';
 import { Canvas } from 'skia-canvas';
+import { buildTimelineDayTicks } from '@/components/chart_Timeline';
 import { getDateByServerTimezone } from '@/components/list/time';
 import { detachCanvasForChartDestroy } from '@/components/utils';
 import { GUIDE_THEME } from '@/image/theme';
@@ -43,6 +44,12 @@ export function drawCutoffScatterChart(points: { x: number; y: number }[], serve
                     min: begin,
                     max: end,
                     title: { ...titleStyle, text: '记录时间（服务器时区）' },
+                    afterBuildTicks(scale) {
+                        if (!showTime) {
+                            const ticks = buildTimelineDayTicks(begin, end, server, 8);
+                            if (ticks.length > 0) scale.ticks = ticks;
+                        }
+                    },
                     ticks: {
                         ...tickStyle,
                         maxRotation: 0,

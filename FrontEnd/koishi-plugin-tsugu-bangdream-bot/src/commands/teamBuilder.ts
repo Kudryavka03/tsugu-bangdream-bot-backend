@@ -7,7 +7,7 @@ import { getServerByName, isServer, Server } from '../types/Server'
 import { serverNameFullList } from '../config'
 import { paresMessageList } from '../utils'
 import { TeamError, isCalculationId, microCalculation, ptCalculation, ptTeamCalculation, teamCalculation, teamContext, teamDetail, teamReply, type TeamContext, type TeamMode } from '../api/teamBuilder'
-import { cardGrowth, difficultyId, integer, ptRequest, solverPreference, songMask, supportArguments, supportBonus, temporarySongs, type PtOptions } from './teamInput'
+import { cardGrowth, difficultyId, integer, ptRequest, scoreRangeArguments, solverPreference, songMask, supportArguments, supportBonus, temporarySongs, type PtOptions } from './teamInput'
 import { createPtGuide, menuOwnerTag, type PtJob } from './teamPtGuide'
 import { formatTeamResult } from './teamResults'
 import { deckTimingNotice, detailPanel, detailRequest, frameArguments, microHelp, microPanel, microPlayerArgs, microRequest, scoreTimingNotice, type MicroOptions } from './teamTiming'
@@ -65,7 +65,7 @@ const teamGuide = (seconds: number, max: number) => [
     '组队PT　按活动选择演出，-v 自由 可指定自由演出，-x 可复制参数',
     '　 -v 演出 -r 名次 -o 胜负 -b 支援 -u 队友 -n 最低综合力 -l 协力队长',
     '队伍PT　用 -c 卡牌和 -g 道具评估指定队伍',
-    '组队控分 99575 100000　查补到目标 PT 的打法',
+    '组队控分 99575 100000 [-e 活动ID] [-a 0.5|0.75]　在全服常驻曲库中查补到目标 PT 的 Auto 打法',
     '以上组队计算默认返回图片，加 -x 或 --text 可查看文字版。',
     '临时选曲：-s、--song、--songs 等价。-f 日服 或 -i 2 可临时切换绑定。用「help 指令名」看用例。'
 ].join('\n')
@@ -308,9 +308,9 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
         return paresMessageList(await teamReply(config, path, payload))
     }
 
-    async function ptReply(mode: Exclude<TeamMode, 'maximize'>, payload: object & { supportBand?: number }, text?: boolean) {
+    async function ptReply(mode: Exclude<TeamMode, 'maximize'>, payload: object & { supportBand?: number }, text?: boolean, autoBaseMultiplier?: number) {
         const output = await ptCalculation(config, mode, payload, text)
-        return 'list' in output ? paresMessageList(output.list) : formatTeamResult(mode, output.result, payload.supportBand)
+        return 'list' in output ? paresMessageList(output.list) : formatTeamResult(mode, output.result, payload.supportBand, autoBaseMultiplier)
     }
 
     const ptGuide = createPtGuide()
@@ -655,22 +655,32 @@ export function registerTeamBuilderCommands(config: Config, settings: Command.Co
         }))
     }
 
-    bound('组队控分', '根据卡池和选曲，寻找补到目标 PT 的 Auto 方案')
+    bound('组队控分', '按活动和全服常驻曲库，寻找补到目标 PT 的 Auto 方案', { strictOptions: true })
         .option('eventId', eventOption)
-        .option('songs', songsOption)
+        .option('auto', '-a, --auto, --multiplier <倍率:string> 可选 Auto 基础倍率，0.5 或 0.75（默认日服 0.75，其他服 0.5）')
         .option('support', supportOption)
         .option('text', '-x, --text 以文字显示控分方案')
-        .usage('组队控分 <当前PT> <目标总PT>。也可只填待补 PT。' + ptHelp)
-        .example('组队控分 99575 100000 -e 329 --songs 20ex,128ex')
+        .usage('组队控分 <当前PT> <目标总PT>（也可只填待补 PT）。会自动在当前服全部已实装常驻谱面中选歌，无需指定曲目。可用 -e 指定活动，-a 0.5 或 0.75 指定 Auto 基础倍率（省略时日服 0.75，其他服 0.5）。' + supportHelp)
+        .example('组队控分 1164427 1165000')
+        .example('组队控分 99575 100000 -e 329 -a 0.75')
         .action(({ session, options, source }, ...input) => run(session, options, async player => {
-            const { args, support } = supportArguments(input, options.support, source)
+            if (input.some(arg => /^(?:-s|--songs?)(?:=|$)/i.test(arg))) {
+                return '组队控分会在当前服全部常驻谱面中自动选歌，无需也不能指定曲目。'
+            }
+            const { args, eventId, autoBaseMultiplier, support } = scoreRangeArguments(input, options, source)
             if (!args.length || args.length > 2) return '请发送「组队控分 当前PT 目标总PT」或「组队控分 待补PT」。'
             const currentPt = args.length === 1 ? 0 : integer(args[0], '当前 PT', 0, 2000000000)
             const targetTotalPt = integer(args[args.length - 1], '目标 PT', 1, 2000000000)
             if (currentPt >= targetTotalPt) return '目标总 PT 应高于当前 PT。'
-            const request = { currentPt, targetTotalPt, missionSupportPtBonus: supportBonus(support), maxResults: 3 }
-            const payload = { ...player, ...calculationBinding(session, config), eventId: options.eventId,
-                songs: temporarySongs(options.songs, source), request, supportBand: support }
-            return ptReply('score-range', payload, options.text)
+            const request = {
+                currentPt,
+                targetTotalPt,
+                ...(autoBaseMultiplier !== undefined && { autoBaseMultiplier }),
+                missionSupportPtBonus: supportBonus(support),
+                maxResults: 3,
+            }
+            const payload = { ...player, ...calculationBinding(session, config), eventId, request, supportBand: support }
+            const effectiveAuto = autoBaseMultiplier ?? (player.mainServer === Server.jp ? 0.75 : 0.5)
+            return ptReply('score-range', payload, options.text, effectiveAuto)
         }))
 }

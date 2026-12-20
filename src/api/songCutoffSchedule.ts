@@ -3,6 +3,7 @@ import {
 } from '@/api/songCutoffData';
 import { songCutoffSampleTimes } from '@/api/songCutoffCache';
 import { changedSongTopSample, hasCompleteSongTopSample, peekSongTopData, refreshSongTopData } from '@/api/trackerTopData';
+import { isCutoffManagerServer } from '@/config';
 import { Event, getCurrentOrLatestEndedEventId, getLatestEndedEventId, getResolvedEventTimeWindow, hasSongRanking } from '@/types/Event';
 import { serverList, Server } from '@/types/Server';
 import { logger } from '@/logger';
@@ -209,6 +210,7 @@ export class SongCutoffSchedule {
 
 function activeSongWindows(now: number): SongRankingWindow[] {
     return serverList.flatMap(server => {
+        if (isCutoffManagerServer(server)) return [];
         const candidates = new Set([getCurrentOrLatestEndedEventId(server, now), getLatestEndedEventId(server, now)]);
         return [...candidates].flatMap(eventId => {
             if (eventId === undefined) return [];
@@ -228,7 +230,7 @@ function activeSongWindows(now: number): SongRankingWindow[] {
 let started = false;
 
 export function startSongCutoffSchedule(): void {
-    if (started || process.env.SONG_CUTOFF_CACHE === 'false') return;
+    if (started || process.env.SONG_CUTOFF_CACHE !== 'true') return;
     started = true;
     const scheduler = new SongCutoffSchedule(peekSongCutoffData, refreshSongCutoffData);
     function run(now = Date.now()) {

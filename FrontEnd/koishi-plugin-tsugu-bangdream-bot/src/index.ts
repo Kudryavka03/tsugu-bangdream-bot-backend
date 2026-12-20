@@ -22,6 +22,7 @@ import { isDirectSession } from "./reminder";
 import * as songTop10_1 from "./commands/songTop10";
 import * as searchPlayer_1 from "./commands/searchPlayer";
 import * as cutoffListOfRecentEvent_1 from "./commands/cutoffListOfRecentEvent";
+import * as cutoffBorder_1 from "./commands/cutoffBorder";
 import * as cutoffAll_1 from "./commands/cutoffAll";
 import * as gachaSimulate_1 from "./commands/gachaSimulate";
 import * as getCardIllustration_1 from "./commands/getCardIllustration";
@@ -282,8 +283,8 @@ export function apply(ctx: Context, config: Config) {
     ctx.middleware((session, next) => {
         if (config.noSpace) {
             // 优先匹配以查卡开头的较长命令。
-            const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡名', '查卡', '查角色名', '查角色', '查语音', 'cyy', '查活动表情', '活动表情', '查表情', '查贴纸', 'cbq', '活动日历', '查日历', '查日程', '查活动名', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲名', '下载歌曲', '听歌曲', '听歌', '查曲', '查谱面', '查岗', 'm查岗', 'm前十车速', 'm分速表', 'm查稼动', 'm查睡眠', 'mycxall', 'mycx', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
-            keywords.unshift('玩家状态列表', '查活动卡牌', 'ycxsongall', 'ycxsong', 'ycxmusicall', 'gball', 'ycxmusic', 'gb10', 'cgb10', 'gb', 'cgb');
+            const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡名', '查卡', '查角色名', '查角色', '查语音', 'cyy', '查活动表情', '活动表情', '查表情', '查贴纸', 'cbq', '活动日历', '查日历', '查日程', '查活动名', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '月榜查散点图', '月榜散点图', '月榜分数图', '月榜前十车速', '月榜车速', '月榜分速表', '月榜分速图', '月榜查变动', '月榜查稼动', '月榜查睡眠', '月榜查停摆', '月榜查岗', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲名', '下载歌曲', '听歌曲', '听歌', '查曲', '查谱面', '查岗', 'm查散点图', 'm散点图', 'm查分数图', 'm分数图', 'm查岗', 'm前十车速', 'm分速表', 'm分速图', 'm查变动', 'm查稼动', 'm查稼働', 'm查睡眠', 'm查停摆', 'mycxall', 'mycx', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
+            keywords.unshift('玩家状态列表', '查活动卡牌', '查活动广告位', '查活动档位', '查活动档线', '查歌榜广告位', '查歌榜档位', '查歌榜档线', '查曲榜广告位', '查曲榜档位', '查曲榜档线', '查月榜广告位', '查月榜档位', '查月榜档线', '查广告位', '查档位', '查档线', '档线玩家', '最新档线', 'cdw', 'cdx', 'ycxsongall', 'ycxsong', 'ycxmusicall', 'gball', 'ycxmusic', 'gb10', 'cgb10', 'gb', 'cgb');
             keywords.push('物量查曲');
             keywords.push('火罐抽取计算', '火罐抽取', '火罐计算', '抽火罐', '抽火');
             keywords.push('控分助手', '控分');
@@ -1255,6 +1256,107 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, cutoffListOfRecentEvent_1.commandCutoffListOfRecentEvent)(config, mainServer, tier, eventId, session);
         return (0, utils_1.paresMessageList)(list);
     });
+    const runCutoffBorderQuery = async (fixedType, session, options, args, allowTypeOverride = false) => {
+        let resolvedType = fixedType;
+        let tier = options.tier;
+        let eventId = options.event;
+        let songId = options.song;
+        let songIndex = undefined;
+        let serverName = undefined;
+        let includeTop10 = Boolean(options.top10);
+        const numericTokens = [];
+        for (const raw of args) {
+            const tok = String(raw || '').trim();
+            if (!tok) continue;
+            const low = tok.toLowerCase();
+            if (low === 'top10') { includeTop10 = true; continue; }
+            if (allowTypeOverride) {
+                if (low === '月榜' || low === 'monthly') { resolvedType = 'monthly'; continue; }
+                if (low === '歌榜' || low === '曲榜' || low === 'song') { resolvedType = 'song'; continue; }
+                if (low === '活动' || low === '活动榜' || low === 'event') { resolvedType = 'event'; continue; }
+                if (low === 'all' || low === '总览') { resolvedType = 'all'; continue; }
+            }
+            const tierMatch = low.match(/^t(\d+)$/);
+            if (tierMatch && tier === undefined) {
+                const n = Number(tierMatch[1]);
+                if (Number.isSafeInteger(n) && n >= 1) { tier = n; continue; }
+            }
+            if (/^\d+$/.test(low)) {
+                numericTokens.push(Number(low));
+                continue;
+            }
+            if (!serverName) serverName = tok;
+        }
+        for (const n of numericTokens) {
+            if (resolvedType === 'song') {
+                if (n === 0 && songId === undefined) { songId = 0; continue; }
+                if (n >= 1 && n <= 3 && songIndex === undefined) { songIndex = n; continue; }
+                if (n > 3 && eventId === undefined) { eventId = n; continue; }
+            } else {
+                if (n >= 1 && eventId === undefined) { eventId = n; continue; }
+            }
+        }
+        if (songId !== undefined && (!Number.isSafeInteger(songId) || songId < 0)) {
+            return '错误: 歌曲 ID 必须为非负整数';
+        }
+        if (eventId !== undefined && (!Number.isSafeInteger(eventId) || eventId < 1)) {
+            return '错误: 活动/月榜 ID 必须为正整数';
+        }
+        if (tier !== undefined && (!Number.isSafeInteger(tier) || tier < 1)) {
+            return '错误: 档位必须为正整数';
+        }
+        let mainServer = 3;
+        if (serverName) {
+            const matched = await (0, fuzzySearch_1.serverNameFuzzySearchResult)(config, serverName);
+            if (matched == -1) return '错误: 服务器名未能匹配任何服务器';
+            mainServer = matched;
+        }
+        const list = await (0, cutoffBorder_1.commandCutoffBorder)(
+            config,
+            mainServer,
+            resolvedType,
+            eventId,
+            songId,
+            tier,
+            includeTop10,
+            songIndex,
+        );
+        return (0, utils_1.paresMessageList)(list);
+    };
+    registerCommand('查档线 [...args:string]', '查询最新国服活动档线/档位玩家与分数', cmdConfig)
+        .alias('查档位', '查活动档线', '查活动档位', '查广告位', '查活动广告位', '档线玩家', '最新档线', 'cdw', 'cdx')
+        .option('event', '-e <eventId:integer> 指定活动 ID')
+        .option('tier', '-t <tier:integer> 指定档位')
+        .option('top10', '--top10 同时显示 Top10 玩家')
+        .usage('国服专属自建数据源查档位/档线玩家与分数。参数顺序随意，均可省略：[活动|歌榜|月榜|all] [活动/期数ID] [t档位] [top10]。')
+        .example('查档位')
+        .example('查档位 月榜')
+        .example('查档位 歌榜 2')
+        .example('查档位 all')
+        .example('查档线 --top10')
+        .action(({ session, options }, ...args) => runCutoffBorderQuery('event', session, options, args, true));
+    registerCommand('查歌榜档线 [...args:string]', '查询最新国服歌榜档线/档位玩家与分数（每次显示一首歌）', cmdConfig)
+        .alias('查歌榜档位', '查曲榜档位', '查歌榜广告位', '查曲榜档线', '查曲榜广告位')
+        .option('song', '-s <songId:integer> 直接指定歌曲 ID')
+        .option('event', '-e <eventId:integer> 指定活动 ID')
+        .option('tier', '-t <tier:integer> 指定档位')
+        .option('top10', '--top10 同时显示 Top10 玩家')
+        .usage('国服专属自建数据源查询最新歌榜档位（含单曲、3曲挑战与组曲）。参数顺序随意，均可省略：1~3 为第几首歌（不存在时自动显示第 1 首），大于 3 为活动 ID。')
+        .example('查歌榜档位')
+        .example('查歌榜档线 2')
+        .example('查歌榜档位 2 332')
+        .example('查歌榜广告位 332')
+        .action(({ session, options }, ...args) => runCutoffBorderQuery('song', session, options, args));
+    registerCommand('查月榜档线 [...args:string]', '查询最新国服月榜档线/档位玩家与分数', cmdConfig)
+        .alias('查月榜档位', '查月榜广告位')
+        .option('event', '-e <eventId:integer> 指定月榜期数 ID')
+        .option('tier', '-t <tier:integer> 指定档位')
+        .option('top10', '--top10 同时显示 Top10 玩家')
+        .usage('国服专属自建数据源查询最新月榜档位玩家与分数。参数顺序随意，均可省略：[月榜期数ID] [t档位] [top10]。')
+        .example('查月榜档位')
+        .example('查月榜档线 23')
+        .example('查月榜广告位')
+        .action(({ session, options }, ...args) => runCutoffBorderQuery('monthly', session, options, args));
     registerCommand('歌榜 <tier:string> [...args:string]', '查询歌榜档位分数', cmdConfig)
         .alias('查歌榜', 'gb', 'cgb', 'ycxmusic', 'ycxsong')
         .alias('gball', { args: ['all'] })
@@ -1605,7 +1707,7 @@ export function apply(ctx: Context, config: Config) {
     async function getChannelData() {
       const channel_get = await ctx.database.get('channel', { id: now_channel });
       if (channel_get[0]?.tsugu_run === false) {
-        const keywords = ['查询玩家', '查卡面', '查玩家', '查卡', '查角色', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', 'mycx10', '查月榜', 'm查岗', 'm前十车速', 'm分速表', 'm查稼动', 'm查睡眠', 'mycxall', 'mycx', 'mlsycx', '查分数表', '查询分数榜', '查分数榜', '查曲', '查谱面', '查卡池', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发'];
+        const keywords = ['查询玩家', '查卡面', '查玩家', '查卡', '查角色', '查活动广告位', '查活动档线', '查歌榜广告位', '查歌榜档线', '查曲榜广告位', '查曲榜档线', '查月榜广告位', '查月榜档线', '查广告位', '查活动', '查档线', '档线玩家', '最新档线', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '月榜查散点图', '月榜散点图', '月榜分数图', '月榜前十车速', '月榜车速', '月榜分速表', '月榜分速图', '月榜查变动', '月榜查稼动', '月榜查睡眠', '月榜查停摆', '月榜查岗', 'mycx10', '查月榜', 'm查散点图', 'm散点图', 'm查分数图', 'm分数图', 'm查岗', 'm前十车速', 'm分速表', 'm分速图', 'm查变动', 'm查稼动', 'm查稼働', 'm查睡眠', 'm查停摆', 'mycxall', 'mycx', 'mlsycx', '查分数表', '查询分数榜', '查分数榜', '查曲', '查谱面', '查卡池', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发'];
         const messageContent = session.event.message.content;
         keywords.push('物量查曲');
         // 检查消息是否以数组中的任意一个词开始

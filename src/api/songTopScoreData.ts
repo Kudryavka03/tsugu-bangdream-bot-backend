@@ -33,6 +33,7 @@ export interface SongTopHistory extends SongTopSnapshotData {
     t1: SongCutoffPoint[];
     rawT1Score?: number;
     latestT1Correction?: SongTopCorrection;
+    sourceName?: string;
 }
 
 function collectSongSnapshots(points: readonly TrackerTopDataPoint[], startAt: number, now: number) {
@@ -129,9 +130,13 @@ export function buildSongTopHistory(
 }
 
 export async function getSongTopHistory(event: Event, server: Server, songId?: number): Promise<SongTopHistory> {
-    const data = await getTrackerTopData({ server, eventId: event.eventId, type: 'song', songId }).catch(error => {
+    const window = getResolvedEventTimeWindow(event, server);
+    const endAt = window?.endAt ?? event.endAt?.[server];
+    const data = await getTrackerTopData({ server, eventId: event.eventId, type: 'song', songId, endAt }).catch(error => {
         logger('getSongTopHistory', '读取歌榜前十失败 (' + error + ')');
         return null;
     });
-    return buildSongTopHistory(event, server, data ? { points: data.points ?? [], users: data.users ?? [] } : undefined);
+    const history = buildSongTopHistory(event, server, data ? { points: data.points ?? [], users: data.users ?? [] } : undefined);
+    if (data?.sourceName) history.sourceName = data.sourceName;
+    return history;
 }

@@ -36,7 +36,7 @@ curl http://127.0.0.1:3100/health
 | Tsugu | `TEAM_SERVER_TIMEOUT_MS` | `600000`，远程请求最长等待时间。低于前端请求的计算预算时取较小值 |
 | Tsugu | `MONGODB_URI`、`MONGODB_DATABASE_NAME` | 沿用玩家配置和组队方案所在的 MongoDB，默认库名为 `tsugu-bangdream-bot` |
 
-Rust 读取进程环境变量。Tsugu 读取自己的 `.env`。跨机器部署建议让服务只监听内网 IP，跨不可信网络请在前面配置 HTTPS。若使用反向代理，请允许最长的计算等待时间和最大 16 MiB 的请求体。服务不需要接收玩家真实 ID，Tsugu 发送匿名编号 0 和当次计算用到的配置。
+Rust 读取进程环境变量。Tsugu 读取自己的 `.env`。跨机器部署建议让服务只监听内网 IP，跨不可信网络请在前面配置 HTTPS。若使用反向代理，请允许最长的计算等待时间和最大 32 MiB 的请求体。服务不需要接收玩家真实 ID，Tsugu 发送匿名编号 0 和当次计算用到的配置。
 
 ```sh
 # 示例，计算机上运行。先在两端设置相同的 TEAM_SERVER_TOKEN
@@ -167,7 +167,7 @@ Tsugu 结合原始谱面绘制七轨全谱。默认或加 `-120` 按每秒 120 �
 | `/calcResult/maximize` | 最高分与完整站位、技能顺序、命中时机和耗时 | 顶层可传 `solverPreference`、`hitTiming` |
 | `/calcResult/pt-maximize` | 平均活动 PT 最大化 | API 直接调用时 `request.liveVariant` 默认组曲用 `medley`，其余用 `solo`。插件会按活动指定演出模式。可传 `minimumPersonalStat` |
 | `/calcResult/pt-evaluate` | 指定队伍的 PT 和分数分布 | `request.teams`、`request.items`，可传 `scoreMode`。每队第三张必须是队长 |
-| `/calcResult/score-range` | 在所选谱面中寻找达成目标 PT 的 Auto 方案 | `request.currentPt`、`targetTotalPt`，可传 `maxResults`、`autoBaseMultiplier`。最多提交 16 张谱面 |
+| `/calcResult/score-range` | 在当前服全部已发布常驻谱面（或显式传入的临时 `songs`）中寻找达成目标 PT 的 Auto 方案 | `request.currentPt`、`targetTotalPt`，可传 `maxResults`、`autoBaseMultiplier`（`0.5` 或 `0.75`）、`budgetSeconds` |
 
 `pt-maximize`、`pt-evaluate` 和 `score-range` 支持顶层 `image: true`，此时返回 `data.items` 图文列表，支持 `useEasyBG`、`compress`。评估图保留指定站位，控分图最多展示前三个方案，无解时返回文字提示。最高分结果图使用 `/calcResult/team`。
 
@@ -185,6 +185,6 @@ Tsugu 结合原始谱面绘制七轨全谱。默认或加 `-120` 按每秒 120 �
 
 - PT 和控分也支持 `live_try`、`mission_live`、`festival` 活动。任务活动同样需要 `supportBand` 或 `request.missionSupportPtBonus`。
 - 挑战消耗 CP 用 `challenge_cp`。对邦模式用 `versus` 并传 `request.versus.teamRank`（0–4）。PT 最大化还可用 `festival` 搭配 `request.festival` 中的 `teamRank` 和 `won`，或 `cooperative` 搭配 `request.cooperative.teammates` 中的 `expectedStat`、`leaderScoreUp`、`leaderSkillDuration`。这些对局假设由调用者指定。
-- 指定队伍时，`request.teams` 每项包含 `cardIds` 和 `captainCardId`，`request.items` 沿用上次结果的 `band`、`attribute`、`magazine`。控分在传入的已实装谱面里生成内核专用模板，过滤时序风险。无符合条件的方案时返回空数组，原 `/controlScore` 保持独立。
+- 指定队伍时，`request.teams` 每项包含 `cardIds` 和 `captainCardId`，`request.items` 沿用上次结果的 `band`、`attribute`、`magazine`。控分默认由 Tsugu 本地同步并缓存全服常驻谱面的模板，经 `/v1/score-range/chart-meta` 批量编译后传入；也可显式传入最多 16 张临时 `songs` 并生成模板，均过滤时序风险。无符合条件的方案时返回空数组，原 `/controlScore` 保持独立。
 
-计算端只接受 `GET /health` 及 `POST /v1/{mode}/from-data`，其中 `mode` 为上述四个路径的末段。HTTP 400 表示请求格式错误，422 为内核校验失败，429 为忙碌，401 为令牌错误。
+计算端只接受 `GET /health`、`POST /v1/score-range/chart-meta` 及 `POST /v1/{mode}/from-data`，其中 `mode` 为上述四个路径的末段。HTTP 400 表示请求格式错误，422 为内核校验失败，429 为忙碌，401 为令牌错误。

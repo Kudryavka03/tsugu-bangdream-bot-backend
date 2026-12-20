@@ -137,7 +137,7 @@ test('PT-only events work in the read-only menu, use the editor fallback and ret
     await assert.rejects(db.calculationContext(1, 3, 44), /不支持/)
 })
 
-test('profile updates write only supplied fields and convert incoming native area IDs to Tsugu IDs', async () => {
+test('profile updates write only supplied fields and normalize incoming area IDs to canonical IDs', async () => {
     const { db, writes } = mockDatabase({})
     await db.updateProfile(1, {
         cards: [{ id: 10, training: false, episodes: [true, false], skillLevel: 2 }],
@@ -145,8 +145,15 @@ test('profile updates write only supplied fields and convert incoming native are
     })
     assert.deepEqual(writes, [{ $set: {
         'cardList.10.training': false, 'cardList.10.episodes': [true, false], 'cardList.10.skillLevel': 2,
-        'areaItem.61': { level: 4 }, 'areaItem.62': { level: 5 }, 'areaItem.71': { level: 1 },
-    }, $unset: { 'areaItem.59': '', 'areaItem.72': '', 'areaItem.68': '' } }])
+        'areaItem.59': { level: 4 }, 'areaItem.72': { level: 5 }, 'areaItem.68': { level: 1 },
+    }, $unset: { 'areaItem.61': '', 'areaItem.62': '', 'areaItem.71': '' } }])
+
+    await db.updateProfile(1, {
+        areaItems: [{ id: 61, level: 2 }, { id: 62, level: 3 }, { id: 71, level: 4 }],
+    })
+    assert.deepEqual(writes.at(-1), { $set: {
+        'areaItem.59': { level: 2 }, 'areaItem.72': { level: 3 }, 'areaItem.68': { level: 4 },
+    }, $unset: { 'areaItem.61': '', 'areaItem.62': '', 'areaItem.71': '' } })
 })
 
 test('card writes narrow IDs and reject unknown conditions instead of silently broadening filters', () => {

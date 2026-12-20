@@ -5,6 +5,10 @@ import { CutoffEventTop } from "@/types/CutoffEventTop";
 import { Event } from '@/types/Event';
 import { Server } from "@/types/Server";
 import { drawEventDatablock } from '@/components/dataBlock/event';
+import { drawMonthlyRankingDatablock } from '@/components/dataBlock/monthlyRanking';
+import { MonthlyRanking } from '@/types/MonthlyRanking';
+import { getMonthlyRankingDisplayName, getMonthlyRankingTimeRange, isMonthlyRankingServer } from '@/types/monthlyRankingPeriod';
+import { TrackerTop10 } from '@/types/TrackerTop';
 import { drawDatablock } from '@/components/dataBlock';
 import { outputFinalBuffer } from '@/image/output';
 import { drawPlayerRankingInList } from '@/components/list/playerRanking';
@@ -17,13 +21,14 @@ import { resizeImage } from '@/components/utils';
 import { stackImage } from '@/components/utils';
 import { logger } from '@/logger';
 import { drawText, setFontStyle } from '@/image/text';
-import { roundedRectPath } from '@/image/surfaceShadow';
+import { inheritSurfaceDecorations, roundedRectPath } from '@/image/surfaceShadow';
 import { drawGuideSingleLineText, GUIDE_THEME } from '@/image/theme';
 import { drawTips } from '@/components/tips';
 import { changeTimePeriodFormat, changeTimefomant, formatSeconds, getDateByServerTimezone, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
 import mainAPI, { TopRateSpeed } from '@/types/_Main';
 import { estimateChallengePoints } from '@/types/challengePointEstimate';
 import { summarizeTopRateSpeedHour, summarizeTopRateSpeedWindow, TopRateTimeWindow } from '@/types/topRateSpeedWindow';
+import { analyzeTopRateSleep, formatSleepDuration } from '@/types/topRateSleep';
 import { estimateFireFromEventTopPoints, estimateFireFromPlayerRating, formatTop10FireTips } from '@/types/fireConsumptionEstimate';
 import { min } from 'moment';
 import { getTop10AvgScore } from './cutoffDetail';
@@ -45,28 +50,93 @@ type PlayerRatingChange = {
     score: number
 }
 
-export async function drawTopRateScatter(eventId: number, playerId: number, tier: number, maxCount: number | undefined, mainServer: Server, compress: boolean, day?: number, limit?: TopRateLimit, range?: TopRateTimeWindow): Promise<Array<Buffer | string>> {
-    mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId,mainServer)
+export type TopRateSourceKind = 'event' | 'monthly';
+
+type TopRateDataSource = {
+    isMonthly: boolean;
+    server: Server;
+    label: string;
+    displayName: string;
+    cutoff: CutoffEventTop | TrackerTop10;
+    createInfoBlock: (topLeftText?: string) => Promise<Canvas | null>;
+};
+
+function createTopRateSource(targetId: number, mainServer: Server, sourceKind: TopRateSourceKind = 'event'): TopRateDataSource | string {
+    if (sourceKind === 'monthly') {
+        if (!isMonthlyRankingServer(mainServer)) {
+            return `错误：${serverNameFullList[mainServer]} 暂不支持月榜前十查询`;
+        }
+        const monthlyRanking = new MonthlyRanking(targetId);
+        if (!monthlyRanking.isExist) {
+            return `错误：${serverNameFullList[mainServer]} 月榜 ${targetId} 不存在`;
+        }
+        const range = getMonthlyRankingTimeRange(mainServer, targetId);
+        const startAt = range?.startAt ?? monthlyRanking.startAt[mainServer] ?? undefined;
+        const endAt = range?.endAt ?? monthlyRanking.endAt[mainServer] ?? undefined;
+        if (startAt == null || endAt == null) {
+            return `错误：${serverNameFullList[mainServer]} 月榜 ${targetId} 时间无效`;
+        }
+        const displayName = getMonthlyRankingDisplayName(mainServer, targetId);
+        const cutoff = new TrackerTop10({
+            eventId: targetId,
+            server: mainServer,
+            type: 'monthly',
+            startAt,
+            endAt,
+        });
+        return {
+            isMonthly: true,
+            server: mainServer,
+            label: '月榜',
+            displayName,
+            cutoff,
+            createInfoBlock: (topLeftText?: string) =>
+                drawMonthlyRankingDatablock(monthlyRanking, [mainServer], topLeftText).catch(error => {
+                    logger('drawMonthlyRankingDatablock error:', error);
+                    return null;
+                }),
+        };
+    }
+    const server = checkCutoffEventIfNeedFallbackToUpperServer(targetId, mainServer);
+    const cutoff = new CutoffEventTop(targetId, server);
+    return {
+        isMonthly: false,
+        server,
+        label: '活动',
+        displayName: `活动 ${targetId}`,
+        cutoff,
+        createInfoBlock: (topLeftText?: string) =>
+            drawEventDatablock(new Event(targetId), [server], topLeftText).catch(error => {
+                logger('drawEventDatablock error:', error);
+                return null;
+            }),
+    };
+}
+
+export async function drawTopRateScatter(eventId: number, playerId: number, tier: number, maxCount: number | undefined, mainServer: Server, compress: boolean, day?: number, limit?: TopRateLimit, range?: TopRateTimeWindow, sourceKind: TopRateSourceKind = 'event'): Promise<Array<Buffer | string>> {
+    const src = createTopRateSource(eventId, mainServer, sourceKind);
+    if (typeof src === 'string') return [src];
+    mainServer = src.server;
     const serverName = serverNameFullList[mainServer];
-    const cutoff = new CutoffEventTop(eventId, mainServer);
+    const cutoff = src.cutoff;
     if (!cutoff.isExist || !Number.isFinite(cutoff.startAt) || !Number.isFinite(cutoff.endAt) || cutoff.status === 'not_start') {
-        return [`错误：${serverName} 活动 ${eventId} 不存在或尚未开始`];
+        return [`错误：${serverName} ${src.displayName} 不存在或尚未开始`];
     }
     await cutoff.initFull();
     if (!cutoff.isExist) {
-        return [`错误：${serverName} 活动 ${eventId} 前十数据不足`];
+        return [`错误：${serverName} ${src.displayName} 前十数据不足`];
     }
 
     const ranking = cutoff.getLatestRanking();
     const selectedId = tier ? ranking[tier - 1]?.uid : Number(playerId);
     if (!selectedId) {
-        return [`${serverName} 活动 ${eventId} 的最新前十榜单中没有该排名`];
+        return [`${serverName} ${src.displayName} 的最新前十榜单中没有该排名`];
     }
 
     const rating = cutoff.getPlayerSnapshotTimeline(selectedId, 'desc', true)
         .filter(({ time }) => Number.isFinite(time));
     if (!rating.some(({ value }) => Number.isFinite(value) && value >= 0)) {
-        return [`玩家 ${selectedId} 在${serverName}活动 ${eventId} 中没有前十记录`];
+        return [`玩家 ${selectedId} 在${serverName}${src.displayName}中没有前十记录`];
     }
     const dayRange = day ? getEventDayRange(cutoff.startAt, mainServer, day) : undefined;
     const begin = Math.max(normalizeTimestamp(cutoff.startAt), dayRange?.begin ?? -Infinity, range?.from ?? -Infinity);
@@ -89,7 +159,7 @@ export async function drawTopRateScatter(eventId: number, playerId: number, tier
     }
 
     const points = changes.map(({ time, score }) => ({ x: time, y: score }));
-    const title = await drawTitle('查散点图', `${serverName} 活动 ${eventId}`);
+    const title = await drawTitle(src.isMonthly ? '月榜散点图' : '查散点图', `${serverName} ${src.displayName}`);
     const index = ranking.findIndex(user => user.uid == selectedId);
     const playerName = cutoff.getUserNameById(selectedId) || selectedId.toString();
     const heading = index >= 0 ? `T${index + 1} ${playerName}` : playerName;
@@ -104,10 +174,7 @@ export async function drawTopRateScatter(eventId: number, playerId: number, tier
     const statistics = drawScatterStatistics(points.map(point => point.y), day);
     const [block, eventInfo] = await Promise.all([
         drawDatablock({ list: [chart, chartNote, statistics], topLeftText: heading }),
-        drawEventDatablock(new Event(eventId), [mainServer], '活动信息').catch(error => {
-            logger('drawEventDatablock error:', error);
-            return null;
-        }),
+        src.createInfoBlock(src.isMonthly ? '月榜信息' : '活动信息'),
     ]);
     const imageList = eventInfo ? [title, block, eventInfo] : [title, block];
     return [await outputFinalBuffer({ imageList, compress })];
@@ -271,23 +338,21 @@ async function drawCutoffEventTopTips(event: Event, cutoff: CutoffEventTop, rank
     return drawTips({ text: formatTop10FireTips(avgScore, t1Fire, t10Fire) });
 }
 
-export async function drawTopRateDetail(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, day?: number, limit?: TopRateLimit): Promise<Array<Buffer | string>> {
-    mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId,mainServer)
-    if (playerId == 1 || playerId == 0 || tier == 0) return drawTopRateSpeedRank(eventId,playerId,tier,maxCount,mainServer,compress)
-    if (playerId == 3 ) return drawTopRateSleep(eventId,1007987242,tier,maxCount,mainServer,compress)
-    if (playerId == 4 ) return drawTopRateChanged(eventId,1004512554,tier,maxCount,mainServer,compress)
+export async function drawTopRateDetail(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, day?: number, limit?: TopRateLimit, sourceKind: TopRateSourceKind = 'event'): Promise<Array<Buffer | string>> {
+    const src = createTopRateSource(eventId, mainServer, sourceKind);
+    if (typeof src === 'string') return [src];
+    mainServer = src.server;
+    if (playerId == 1 || playerId == 0 || tier == 0) return drawTopRateSpeedRank(eventId, playerId, tier, maxCount, mainServer, compress, undefined, undefined, sourceKind);
+    if (!src.isMonthly && playerId == 3) return drawTopRateSleep(eventId, 1007987242, tier, maxCount, mainServer, compress);
+    if (!src.isMonthly && playerId == 4) return drawTopRateChanged(eventId, 1004512554, tier, maxCount, mainServer, compress);
     if (!maxCount) {
         maxCount = 20
     }
-    if (maxCount >400) return [`错误: 查岗次数过多，请适当缩减查岗的次数。次数过多会占用大量Bot硬件资源且图片可能会无法被正常送出。如需查T10时速表请回复查岗 0`];
-    // 因为没用上所以凭感觉优化了一下，不知道能不能用
-    var cutoffEventTop = new CutoffEventTop(eventId, mainServer);
+    if (maxCount > 400) return [`错误: 查岗次数过多，请适当缩减查岗的次数。次数过多会占用大量Bot硬件资源且图片可能会无法被正常送出。如需查T10时速表请回复${src.isMonthly ? 'm查岗' : '查岗'} 0`];
+    const cutoffEventTop = src.cutoff;
     await cutoffEventTop.initFull(0);
     if (!cutoffEventTop.isExist) {
-        return [`错误: ${serverNameFullList[mainServer]} 活动不存在或数据不足`];
-    }
-    if (cutoffEventTop.status != "in_progress" && false) {
-        return [`当前主服务器: ${serverNameFullList[mainServer]}没有进行中的活动`]
+        return [`错误: ${serverNameFullList[mainServer]} ${src.displayName}不存在或数据不足`];
     }
 
     var all = [];
@@ -303,11 +368,9 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
         gap: 10,
         color: "#a8a8a8"
     })
-    all.push(await drawTitle('查岗', `${serverNameFullList[mainServer]}`));
+    all.push(await drawTitle(src.isMonthly ? '月榜查岗' : '查岗', src.isMonthly ? `${serverNameFullList[mainServer]} ${src.displayName}` : `${serverNameFullList[mainServer]}`));
     {
         const list: Array<Image | Canvas> = [];
-        // var event = new Event(eventId);
-        // all.push(await drawEventDatablock(event, [mainServer]));
         //名片
         var userInRankings = cutoffEventTop.getLatestRanking();
         var drawPlayerRankingInListPromise1 = []
@@ -318,36 +381,28 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
             playerId = userInRankings[i].uid
             selectedTotalPt = userInRankings[i].point
             var user = cutoffEventTop.getUserByUid(playerId);
-            drawPlayerRankingInListPromise1.push(drawPlayerRankingInList(user, 'white', mainServer,widthMax))
-            /*
-            var playerRankingImage = await drawPlayerRankingInList(user, 'white', mainServer);
-
-            if (playerRankingImage != undefined) {
-                list.push(resizeImage({ image: playerRankingImage, widthMax }));
-            }
-            */
+            drawPlayerRankingInListPromise1.push(drawPlayerRankingInList(user, 'white', mainServer, widthMax))
         }
         var drawPlayerRankingInListResult1 = await Promise.all(drawPlayerRankingInListPromise1)
-        for(var r of drawPlayerRankingInListResult1){
+        for (var r of drawPlayerRankingInListResult1) {
             if (r != undefined) {
-              list.push(r);
+                list.push(r);
             }
         }
 
         if (list.length > 0) {
             all.push(await drawDatablock({ list, maxWidth: widthMax }))
         }
-        else 
-            return [`玩家当前不在${serverNameFullList[mainServer]}: 活动${eventId}前十名里`]
+        else
+            return [`玩家当前不在${serverNameFullList[mainServer]}: ${src.displayName}前十名里`]
     }
-    const event = new Event(eventId)
-    const eventType = event.eventType ?? mainAPI['events']?.[eventId]?.eventType
+    const eventType = src.isMonthly ? 'monthly' : (new Event(eventId).eventType ?? mainAPI['events']?.[eventId]?.eventType);
     const playerRating = cutoffEventTop.getPlayerSnapshotTimeline(playerId, 'desc', false)
     const hasLimit = limit != undefined && (limit.min != undefined || limit.max != undefined)
     const changeRange = day && day > 0 ? getEventDayRange(cutoffEventTop.startAt, mainServer, day) : undefined
     const changeBegin = changeRange?.begin
     const changeEnd = changeRange?.end
-    const fireEstimate = !hasLimit && selectedTotalPt !== undefined
+    const fireEstimate = !src.isMonthly && !hasLimit && selectedTotalPt !== undefined
         ? estimateFireFromPlayerRating(
             playerRating,
             selectedTotalPt,
@@ -426,7 +481,7 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
         }
         all.push(await drawDatablock({ list, topLeftText: `最近${maxCount}次分数变化`}))
     }
-    if (!hasLimit && mainAPI['events']?.[eventId]?.eventType === 'challenge') {
+    if (!src.isMonthly && !hasLimit && mainAPI['events']?.[eventId]?.eventType === 'challenge') {
         const estimate = estimateChallengePoints(playerRating.map(({ time, value }) => ({
             time: normalizeTimestamp(time),
             value,
@@ -488,8 +543,9 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
         }
         all.push(await drawDatablock({ list, topLeftText: `近期统计数据`}))
     }
-    all.push(await drawEventDatablock(event, [mainServer]))
-    all.push(await drawTips({text:'筛选条件：'+filterTipsText}))
+    const detailInfoBlock = await src.createInfoBlock();
+    if (detailInfoBlock) all.push(detailInfoBlock);
+    all.push(await drawTips({ text: '筛选条件：' + filterTipsText }))
     // list.push(new Canvas(800, 50))
 
     // //折线图
@@ -503,22 +559,22 @@ export async function drawTopRateDetail(eventId: number, playerId: number, tier:
     return [buffer];
 }
 
-export async function drawTopRateSpeedRank(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, apiData?: object, range?: TopRateTimeWindow): Promise<Array<Buffer | string>> {
+export async function drawTopRateSpeedRank(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, apiData?: object, range?: TopRateTimeWindow, sourceKind: TopRateSourceKind = 'event'): Promise<Array<Buffer | string>> {
     return runWithRenderScope(async () => {
-        if (range) return drawTopRateSpeedRankInWindow(eventId, mainServer, compress, range);
-        mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer)
-        var cutoffEventTop = new CutoffEventTop(eventId, mainServer);
-        if (playerId < 1) {    // 如果不等于114514就返回缓存。缓存每隔5分钟刷新一次
+        if (range) return drawTopRateSpeedRankInWindow(eventId, mainServer, compress, range, sourceKind);
+        const src = createTopRateSource(eventId, mainServer, sourceKind);
+        if (typeof src === 'string') return [src];
+        mainServer = src.server;
+        var cutoffEventTop = src.cutoff;
+        if (!src.isMonthly && playerId < 1) {    // 如果不等于114514就返回缓存。缓存每隔5分钟刷新一次
             if (TopRateSpeed) return TopRateSpeed   // 如果缓存不存在就走正常获取流程
         }
-        let subTimeTips = (playerId == 2) ? '上个时段统计' : '即刻统计'
-        var event = new Event(eventId);
-        const drawEventDatablockPromise = drawEventDatablock(event, [mainServer]).catch(err => {
-            logger('drawEventDatablock error:', err);
-            return null;
-        });
+        let subTimeTips = src.isMonthly
+            ? `月榜·${playerId == 2 ? '上个时段统计' : '即刻统计'}`
+            : (playerId == 2 ? '上个时段统计' : '即刻统计');
+        const drawEventDatablockPromise = src.createInfoBlock();
         await cutoffEventTop.initFull(0);
-        if (!cutoffEventTop.isExist || !cutoffEventTop.points?.length) return ['该活动的前十榜单数据不足'];
+        if (!cutoffEventTop.isExist || !cutoffEventTop.points?.length) return [`该${src.label}的前十榜单数据不足`];
 
         const points = cutoffEventTop.points.map(point => ({ ...point, time: normalizeTimestamp(point.time) }));
         const summary = summarizeTopRateSpeedHour(points);
@@ -600,14 +656,16 @@ function getTopRateBlankMinutes(rating: { time: number; value: number }[], start
     };
 }
 
-async function drawTopRateSpeedRankInWindow(eventId: number, server: Server, compress: boolean, range: TopRateTimeWindow): Promise<Array<Buffer | string>> {
-    server = checkCutoffEventIfNeedFallbackToUpperServer(eventId,server)
-    const cutoff = new CutoffEventTop(eventId, server);
+async function drawTopRateSpeedRankInWindow(eventId: number, server: Server, compress: boolean, range: TopRateTimeWindow, sourceKind: TopRateSourceKind = 'event'): Promise<Array<Buffer | string>> {
+    const src = createTopRateSource(eventId, server, sourceKind);
+    if (typeof src === 'string') return [src];
+    server = src.server;
+    const cutoff = src.cutoff;
     if (!cutoff.isExist || cutoff.status === 'not_start' || !Number.isFinite(cutoff.startAt) || !Number.isFinite(cutoff.endAt)) {
-        return [`错误：${serverNameFullList[server]} 活动 ${eventId} 不存在或尚未开始`];
+        return [`错误：${serverNameFullList[server]} ${src.displayName} 不存在或尚未开始`];
     }
     await cutoff.initFull();
-    if (!cutoff.isExist) return ['该活动的前十榜单数据不足'];
+    if (!cutoff.isExist) return [`该${src.label}的前十榜单数据不足`];
 
     const from = Math.max(range.from ?? cutoff.startAt, cutoff.startAt);
     const to = Math.min(range.to ?? cutoff.endAt + 1, cutoff.endAt + 1);
@@ -629,14 +687,25 @@ async function drawTopRateSpeedRankInWindow(eventId: number, server: Server, com
     ]);
     const formatTime = (time: number) => getDateByServerTimezone(time, server).toISOString().slice(0, 19).replace('T', ' ');
     const timeTips = `采样时段：${formatTime(summary.first)} 至 ${formatTime(summary.last)}（服务器时间）\n排名取时段末榜单，变动按相邻记录计算，-- 表示记录不完整或分数回调。`;
-    const eventInfo = drawEventDatablock(new Event(eventId), [server]).catch(error => {
-        logger('drawEventDatablock error:', error);
-        return null;
-    });
-    return drawTopRateSpeedReport(server, '时段统计', columns, rows, timeTips, eventInfo, compress);
+    const eventInfo = src.createInfoBlock();
+    return drawTopRateSpeedReport(server, src.isMonthly ? '月榜·时段统计' : '时段统计', columns, rows, timeTips, eventInfo, compress);
 }
 
-async function drawTopRateSpeedReport(server: Server, subtitle: string, columns: [string, number][], rows: Array<Array<string | number>>, timeTips: string, eventInfo: Promise<Canvas>, compress: boolean): Promise<Buffer[]> {
+function placeTipsBesideEvent(event: Canvas, tips: Canvas, visualGap = 56): Canvas {
+    // Both drawDatablock and drawTips carry 50px outer horizontal margins.
+    const tipsCanvasX = event.width - 100 + visualGap;
+    const tipsY = 12;
+    const width = Math.max(event.width, tipsCanvasX + tips.width);
+    const height = Math.max(event.height, tipsY + tips.height);
+    const canvas = new Canvas(width, height);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(event, 0, 0);
+    inheritSurfaceDecorations(canvas, event, 0, 0);
+    ctx.drawImage(tips, tipsCanvasX, tipsY);
+    return canvas;
+}
+
+async function drawTopRateSpeedReport(server: Server, subtitle: string, columns: [string, number][], rows: Array<Array<string | number>>, timeTips: string, eventInfo: Promise<Canvas | null>, compress: boolean): Promise<Buffer[]> {
     const width = columns.reduce((sum, [, columnWidth]) => sum + columnWidth, 0);
     const drawRow = (cells: Array<string | number>) => drawListMergeMin(cells.map((cell, index) => drawList({ key: String(cell), maxWidth: columns[index][1] })));
     const FullLine: Canvas = drawDottedLine({
@@ -651,83 +720,56 @@ async function drawTopRateSpeedReport(server: Server, subtitle: string, columns:
         color: "#a8a8a8"
     });
     const list = [drawRow(columns.map(([name]) => name)), FullLine, ...rows.flatMap(row => [drawRow(row), FullLine])];
-    const [title, table, tips, event] = await Promise.all([
+    const [title, table, event] = await Promise.all([
         drawTitle('T10时速排名', `${serverNameFullList[server]} ${subtitle}`),
         drawDatablock({ list }),
-        drawTips({ text: timeTips, maxWidth: width }),
         eventInfo,
     ]);
-    const images = event ? [title, table, tips, event] : [title, table, tips];
-    return [await outputFinalBuffer({ imageList: images, compress })];
+    const visualGap = 56;
+    const tipsMaxWidth = event ? Math.max(360, table.width - event.width - visualGap) : Math.max(360, table.width - 100);
+    const tips = await drawTips({ text: timeTips, maxWidth: tipsMaxWidth });
+    const footer = event ? placeTipsBesideEvent(event, tips, visualGap) : tips;
+    return [await outputFinalBuffer({ imageList: [title, table, footer], compress })];
 }
 
-export async function drawTopRateSleep(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean,apiData?:object): Promise<Array<Buffer | string>> {
-    mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId,mainServer)
-    var cutoffEventTop = new CutoffEventTop(eventId, mainServer);
-    /*
-    if (cutoffEventTop.status != "in_progress") {
-        return [`当前主服务器: ${serverNameFullList[mainServer]}没有进行中的活动`]
-    }
-    */
+export async function drawTopRateSleep(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, apiData?: object, sourceKind: TopRateSourceKind = 'event'): Promise<Array<Buffer | string>> {
+    const src = createTopRateSource(eventId, mainServer, sourceKind);
+    if (typeof src === 'string') return [src];
+    mainServer = src.server;
+    var cutoffEventTop = src.cutoff;
 
-
-    var event = new Event(eventId);
-    const drawEventDatablockPromise = drawEventDatablock(event, [mainServer]).catch(err => {
-        logger('drawEventDatablock error:', err);
-        return null;
-    });
+    const drawEventDatablockPromise = src.createInfoBlock();
     await cutoffEventTop.initFull(0);
-    if(!playerId){
-        var userInRankings = cutoffEventTop.getLatestRanking();
-        playerId = userInRankings[tier-1].uid
-        console.log(playerId)
-    }
-    var all = [];
-    const timeColumnWidth = 560
-    var breakTime = 1490000 // 如果间隔相差25min则认定为休息
-    const playerRating = cutoffEventTop.getPlayerSnapshotTimeline(playerId, 'desc', false) // 按照最近到最远排名
-    // console.log(playerId)
-   // console.log(playerRating)
-    var breakTimeSt = [];
-    var breakTimeEd = [];
-    var StIndex = playerRating.length-1;
-    var tempScore =  playerRating[StIndex].value;
-    var allCount = 0;
-    if (playerRating.length <3) return ['数据唔够Bot统计喔']
-    for (var i =playerRating.length-1;i>0;i--){
-        if (playerRating[i].value != tempScore){  //如果分数不一样了,那就读取上一个一样的数据。因为是倒过来，所以i-1意味着比i时间要大的记录。
-            if ((playerRating[i-1].time - playerRating[StIndex].time) > breakTime){   // 如果前后间隔大于设定的休息时间，这两段之间是休息的
-                breakTimeSt.push(playerRating[StIndex].time)    //push开始的时间
-                breakTimeEd.push(playerRating[i-1].time)    // push 不一样的上一个时间
-                StIndex = i
-                tempScore = playerRating[i].value
-                allCount++
-            }
-            else{   // 如果不算是休息，则更新StIndex及tempScore方便下一次计算
-                StIndex = i
-                tempScore = playerRating[i].value
-            }
-        }
-        else if(i == 1){    //一直处于暂停中
-           // console.log(i)
-            //console.log(playerRating[StIndex].time,playerRating[i-1].time)
-            breakTimeSt.push(playerRating[StIndex].time)    //push开始的时间
-            breakTimeEd.push(playerRating[i-1].time)    // push 不一样的上一个时间
-            allCount++
-        }
-
+    if (!cutoffEventTop.isExist) {
+        return [`错误: ${serverNameFullList[mainServer]} ${src.displayName}不存在或数据不足`];
     }
 
-    var all = [];
+    const userInRankings = cutoffEventTop.getLatestRanking();
+    if (!playerId) {
+        const rankedPlayer = userInRankings[tier - 1];
+        if (!rankedPlayer) {
+            return [`玩家当前不在${serverNameFullList[mainServer]}: ${src.displayName}前十名里`];
+        }
+        playerId = rankedPlayer.uid;
+    }
 
-    all.push(await drawTitle('查停摆', `${serverNameFullList[mainServer]}`));
+    const timeColumnWidth = 540;
+    const durationColumnWidth = 310;
+    const widthMax = timeColumnWidth + timeColumnWidth + durationColumnWidth;
+
+    const playerRating = cutoffEventTop.getPlayerSnapshotTimeline(playerId, 'asc', true);
+    if (playerRating.length < 3) return ['数据唔够Bot统计喔'];
+    const sleepSummary = analyzeTopRateSleep(playerRating, {
+        startAt: cutoffEventTop.startAt,
+        endAt: cutoffEventTop.endAt,
+    });
+    if (sleepSummary.validPointCount < 3) return ['数据唔够Bot统计喔'];
+
+    var all = [];
+    all.push(await drawTitle(src.isMonthly ? '月榜查停摆' : '查停摆', src.isMonthly ? `${serverNameFullList[mainServer]} ${src.displayName}` : `${serverNameFullList[mainServer]}`));
     {
         const list: Array<Image | Canvas> = [];
-        // var event = new Event(eventId);
-        // all.push(await drawEventDatablock(event, [mainServer]));
-        //名片
-        var widthMax = timeColumnWidth+timeColumnWidth+270
-        var userInRankings = cutoffEventTop.getLatestRanking();
+        // 名片
         var drawPlayerRankingInListPromise1 = []
         for (let i = 0; i < userInRankings.length; i++) {
             if (playerId && userInRankings[i].uid != playerId || tier && tier != i + 1) {
@@ -735,106 +777,109 @@ export async function drawTopRateSleep(eventId: number, playerId: number, tier: 
             }
             playerId = userInRankings[i].uid
             var user = cutoffEventTop.getUserByUid(playerId);
-            drawPlayerRankingInListPromise1.push(drawPlayerRankingInList(user, 'white', mainServer,widthMax))
-            /*
-            var playerRankingImage = await drawPlayerRankingInList(user, 'white', mainServer);
-
-            if (playerRankingImage != undefined) {
-                list.push(resizeImage({ image: playerRankingImage, widthMax }));
-            }
-            */
+            drawPlayerRankingInListPromise1.push(drawPlayerRankingInList(user, 'white', mainServer, widthMax))
         }
         var drawPlayerRankingInListResult1 = await Promise.all(drawPlayerRankingInListPromise1)
-        for(var r of drawPlayerRankingInListResult1){
+        for (var r of drawPlayerRankingInListResult1) {
             if (r != undefined) {
-              list.push(r);
+                list.push(r);
             }
         }
 
         if (list.length > 0) {
-            all.push(await drawDatablock({ list, maxWidth: 400+400+200+200+250 }))
+            all.push(await drawDatablock({ list, maxWidth: 400 + 400 + 200 + 200 + 250 }))
         }
-        else 
-            return [`玩家当前不在${serverNameFullList[mainServer]}: 活动${eventId}前十名里`]
+        else {
+            return [`玩家当前不在${serverNameFullList[mainServer]}: ${src.displayName}前十名里`]
+        }
     }
-  
-    const drawCutoffEventTopChartPromise = drawCutoffEventTopChart(cutoffEventTop, false, mainServer,playerId,widthMax,900).catch(err => {
+
+    const drawCutoffEventTopChartPromise = drawCutoffEventTopChart(cutoffEventTop, false, mainServer, playerId, widthMax, 900).catch(err => {
         logger('drawCutoffEventTopChart error:', err);
         return null;
     });
-    var list = [], imageList = []
-    //下面是ai生成的
-// 分割线
+    var list = [], imageList = [];
 
-const FullLine2: Canvas = drawDottedLine({
-    width: widthMax,
-    height: 30,
-    startX: 15,
-    startY: 15,
-    endX: widthMax,
-    endY: 15,
-    radius: 2,
-    gap: 10,
-    color: "#a8a8a8"
-})
-
-list.push(drawListMergeMin([
-    await drawList({ key: '开始时间', maxWidth: timeColumnWidth }),
-    await drawList({ key: '结束时间', maxWidth: timeColumnWidth }),
-    await drawList({ key: '停摆时长', maxWidth: 270 }),
-]))
-list.push(FullLine2)
-// 数据行
-for (let j = allCount> 10? allCount -10 : 0; j < allCount; j++) {    // 人工注：只允许查后10
-
-    
-
-
-    imageList.push(drawListMergeMin([
-        await drawList({ key: `${changeTimefomant(breakTimeSt[j], undefined, true)}`, maxWidth: timeColumnWidth }),
-        await drawList({ key: `${changeTimefomant(breakTimeEd[j], undefined, true)}`, maxWidth: timeColumnWidth }),
-        await drawList({ key: `${changeTimePeriodFormat(breakTimeEd[j] - breakTimeSt[j],false)}`, maxWidth: 270 }),
-    ]))
-
-    imageList.push(FullLine2)
-}
-list.push(...imageList)
-list.push(await drawCutoffEventTopChartPromise)
-all.push(await drawDatablock({ list}))
-    all.push(await drawEventDatablockPromise)
-
-    /*
-    for(var j = 0;j<allCount;j++){
-        console.log(`${changeTimeSt[j]} - ${changeTimeEd[j]}  ${changeTimeCounts[j]}  ${changeTimeTotalPts[j]}`)
-    }
-    */
-    var buffer = await outputFinalBuffer({ imageList: all, useEasyBG: true, compress: compress, })
-    return [buffer]
-
-    for(var j = 0;j<allCount;j++){
-        console.log(`${breakTimeSt[j]} - ${breakTimeEd[j]} `)
-    }
-    return ['Check Console']
-}
-
-export async function drawTopRateChanged(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean,apiData?:object): Promise<Array<Buffer | string>> {
-    mainServer = checkCutoffEventIfNeedFallbackToUpperServer(eventId,mainServer)
-    var cutoffEventTop = new CutoffEventTop(eventId, mainServer);
-
-    /*
-    if (cutoffEventTop.status != "in_progress") {
-        return [`当前主服务器: ${serverNameFullList[mainServer]}没有进行中的活动`]
-    }
-    */
-    var event = new Event(eventId);
-    const drawEventDatablockPromise = drawEventDatablock(event, [mainServer]).catch(err => {
-        logger('drawEventDatablock error:', err);
-        return null;
+    const FullLine2: Canvas = drawDottedLine({
+        width: widthMax,
+        height: 30,
+        startX: 15,
+        startY: 15,
+        endX: widthMax - 15,
+        endY: 15,
+        radius: 2,
+        gap: 10,
+        color: "#a8a8a8"
     });
+
+    list.push(drawListMergeMin([
+        drawList({ key: '开始时间', maxWidth: timeColumnWidth }),
+        drawList({ key: '结束时间', maxWidth: timeColumnWidth }),
+        drawList({ key: '停摆时长', maxWidth: durationColumnWidth }),
+    ]));
+    list.push(FullLine2);
+
+    if (sleepSummary.intervals.length === 0) {
+        imageList.push(drawList({ text: '暂无停摆记录', maxWidth: widthMax }));
+        imageList.push(FullLine2);
+    } else {
+        for (const interval of sleepSummary.intervals) {
+            imageList.push(drawListMergeMin([
+                drawList({ key: `${changeTimefomant(interval.start, undefined, true)}`, maxWidth: timeColumnWidth }),
+                drawList({ key: `${changeTimefomant(interval.end, undefined, true)}`, maxWidth: timeColumnWidth }),
+                drawList({ key: formatSleepDuration(interval.durationMs), maxWidth: durationColumnWidth }),
+            ]));
+            imageList.push(FullLine2);
+        }
+    }
+    list.push(...imageList);
+    list.push(drawListMerge([
+        drawList({
+            key: '合计睡眠时间',
+            text: formatSleepDuration(sleepSummary.totalSleepMs),
+            maxWidth: widthMax / 2,
+        }),
+        drawList({
+            key: '平均每天睡眠时间',
+            text: sleepSummary.averageDailySleepMs != null
+                ? formatSleepDuration(sleepSummary.averageDailySleepMs)
+                : '数据不足',
+            maxWidth: widthMax / 2,
+        }),
+    ], widthMax, true));
+    list.push(FullLine2);
+
+    const chartImage = await drawCutoffEventTopChartPromise;
+    if (chartImage) {
+        list.push(chartImage);
+    }
+    all.push(await drawDatablock({ list }));
+    const eventDatablock = await drawEventDatablockPromise;
+    if (eventDatablock) {
+        all.push(eventDatablock);
+    }
+
+    var buffer = await outputFinalBuffer({ imageList: all, useEasyBG: true, compress: compress });
+    return [buffer];
+}
+
+export async function drawTopRateChanged(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, apiData?: object, sourceKind: TopRateSourceKind = 'event'): Promise<Array<Buffer | string>> {
+    const src = createTopRateSource(eventId, mainServer, sourceKind);
+    if (typeof src === 'string') return [src];
+    mainServer = src.server;
+    var cutoffEventTop = src.cutoff;
+
+    const drawEventDatablockPromise = src.createInfoBlock();
     await cutoffEventTop.initFull(0);
-    if(playerId == undefined){
+    if (!cutoffEventTop.isExist) {
+        return [`错误: ${serverNameFullList[mainServer]} ${src.displayName}不存在或数据不足`];
+    }
+    if (playerId == undefined) {
         var userInRankings = cutoffEventTop.getLatestRanking();
-        playerId = userInRankings[tier-1].uid
+        if (!userInRankings[tier - 1]) {
+            return [`玩家当前不在${serverNameFullList[mainServer]}: ${src.displayName}前十名里`];
+        }
+        playerId = userInRankings[tier - 1].uid
     }
     //console.log(playerId)
     var all = [];
@@ -946,7 +991,7 @@ export async function drawTopRateChanged(eventId: number, playerId: number, tier
     var all = [];
     const timeColumnWidth = 560
     var widthMax = timeColumnWidth+timeColumnWidth+200+200+250
-    all.push(await drawTitle('查变动', `${serverNameFullList[mainServer]}`));
+    all.push(await drawTitle(src.isMonthly ? '月榜查变动' : '查变动', src.isMonthly ? `${serverNameFullList[mainServer]} ${src.displayName}` : `${serverNameFullList[mainServer]}`));
     {
         const list: Array<Image | Canvas> = [];
         // var event = new Event(eventId);
@@ -1033,16 +1078,17 @@ for (let j = allCount> 100? allCount -100 : 0; j < allCount; j++) {    // 人工
     imageList.push(FullLine2)
 }
 list.push(...imageList)
-var eventNowTimestamp = Date.now() - cutoffEventTop.startAt
+var eventNowTimestamp = Math.max(1, Date.now() - cutoffEventTop.startAt)
 var avgPerDayTimesPresent = totalTimes / eventNowTimestamp
 
 var avePerDayTimes = Math.floor(86400000 * avgPerDayTimesPresent)
 //console.log(eventNowTimestamp,avgPerDayTimesPresent,avePerDayTimes)
 
-list.push(await drawList({ key: `有效数据内总计：${changeTimePeriodFormat(totalTimes,false)} | 平均每天：${changeTimePeriodFormat(avePerDayTimes,false)}`, maxWidth: 1250 }))
+list.push(await drawList({ key: `有效数据内总计：${changeTimePeriodFormat(Math.max(0, totalTimes), totalTimes < 60_000)} | 平均每天：${changeTimePeriodFormat(Math.max(0, avePerDayTimes), avePerDayTimes < 60_000)}`, maxWidth: 1250 }))
 list.push(await drawCutoffEventTopChartPromise)
 all.push(await drawDatablock({ list}))
-    all.push(await drawEventDatablockPromise)
+    const changedEventInfo = await drawEventDatablockPromise;
+    if (changedEventInfo) all.push(changedEventInfo);
     /*
     for(var j = 0;j<allCount;j++){
         console.log(`${changeTimeSt[j]} - ${changeTimeEd[j]}  ${changeTimeCounts[j]}  ${changeTimeTotalPts[j]}`)

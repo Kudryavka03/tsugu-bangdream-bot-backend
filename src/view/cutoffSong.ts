@@ -43,10 +43,13 @@ export async function drawCutoffSongsDetail(
     const selectedSongs = songIdFilter !== undefined ? [songIdFilter] : isMedley ? songIds.slice(0, 1) : songIds;
     const pointsFor = (data: SongCutoffData | undefined, songId: number) => getSongCutoffPoints(data, isMedley, songId, allowFlatCutoffs);
     const hasSelectedSong = (data: SongCutoffData) => selectedSongs.some(songId => pointsFor(data, songId).length > 0);
+    const resolvedWindow = getResolvedEventTimeWindow(event, mainServer);
+    const startAt = resolvedWindow?.startAt ?? event.startAt[mainServer];
+    const endAt = resolvedWindow?.endAt ?? event.endAt[mainServer];
     const fromTopData = tier === 1 || tier === 10;
     const tierLookup = fromTopData ? undefined : tierDataFromLookup ?? await peekSongCutoffData(mainServer, eventId, tier);
     const requestedData = fromTopData ? undefined : tierDataFromLookup
-        ? Promise.resolve(tierDataFromLookup) : getSongCutoffData(mainServer, eventId, tier);
+        ? Promise.resolve(tierDataFromLookup) : getSongCutoffData(mainServer, eventId, tier, endAt);
     if (tierLookup && !hasSelectedSong(tierLookup) && !hasSelectedSong(await requestedData)) {
         return ['错误: 歌曲信息加载失败'];
     }
@@ -54,7 +57,7 @@ export async function drawCutoffSongsDetail(
     const topHistories = Promise.all(selectedSongs.map(songId => getSongTopHistory(event, mainServer, isMedley ? undefined : songId)));
     const previousTier = previousSongCutoffTier(tier);
     const previousData = previousTier > 10
-        ? getSongCutoffData(mainServer, eventId, previousTier).catch(error => {
+        ? getSongCutoffData(mainServer, eventId, previousTier, endAt).catch(error => {
             logger('drawCutoffSongsDetail', `读取活动 ${eventId} 歌榜 T${previousTier} 失败 (${error})`);
             return undefined;
         })
@@ -105,9 +108,6 @@ export async function drawCutoffSongsDetail(
     summaryList.push(await drawList({ key: '活动名称', text: event.eventName[mainServer] || event.eventName[Server.jp] || '' }));
 
     const now = Date.now();
-    const resolvedWindow = getResolvedEventTimeWindow(event, mainServer);
-    const startAt = resolvedWindow?.startAt ?? event.startAt[mainServer];
-    const endAt = resolvedWindow?.endAt ?? event.endAt[mainServer];
     const hasEnded = endAt != null && now >= endAt;
     if (!hasEnded) {
         const remainingText = endAt != null
@@ -115,7 +115,7 @@ export async function drawCutoffSongsDetail(
             : '未知';
         const latestTimeStamp = Math.max(...Array.from(latestUpdateTime.values(), v => v || 0));
         const updateText = latestTimeStamp > 0
-            ? `${changeTimePeriodFormat(now - latestTimeStamp, true)}前`
+            ? `${changeTimePeriodFormat(Math.max(0, now - latestTimeStamp), true)}前`
             : '未知';
 
         summaryList.push(line);
@@ -144,7 +144,7 @@ export async function drawCutoffSongsDetail(
             const songDetailList: Array<Image | Canvas> = [];
             songDetailList.push(await drawSongListInListWithMoreDetailKey([song], undefined, label, [mainServer], false));
             const timeSinceSameScore = latestUpdateTime.get(songId) - tierFirstSameScore.get(songId);
-            const timeTips = timeSinceSameScore > 0 ? `${changeTimePeriodFormat(timeSinceSameScore, false)}前` : '现在';
+            const timeTips = timeSinceSameScore > 0 ? `${changeTimePeriodFormat(timeSinceSameScore, true)}前` : '现在';
             songDetailList.push(line);
             if (tier === 1 && correction) {
                 songDetailList.push(drawListMerge([

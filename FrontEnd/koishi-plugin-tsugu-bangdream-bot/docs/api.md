@@ -666,7 +666,7 @@ Legacy 请求同时省略 `index` 和 `date` 时返回整期试炼。主端口�
 
 #### 单人查睡眠
 
-`mode: 3` 返回单名玩家最近最多 10 段停摆的起止时间、持续时间和积分曲线。停摆根据榜单采样中分数持续不变的时段推断，已结束的时段使用约 25 分钟的阈值。至少需要三个榜单采样时刻。请求中只需选人和填写所需的通用参数。
+`mode: 3` 返回单名玩家整场活动所有符合条件的停摆/睡眠起止时间、持续时间、合计睡眠时间、平均每天睡眠时间以及积分曲线。停摆根据榜单采样中分数持续不变的时段推断，停摆时段使用约 25 分钟的阈值（超出 24 分 50 秒计入）。至少需要三个有效榜单采样时刻。请求中只需选人和填写所需的通用参数。
 
 ```json
 {"mainServer": 3, "mode": 3, "eventId": 329, "tier": 10}
@@ -781,7 +781,7 @@ main().catch(error => {
 | `/teamBuildDetail/addCard` | 必填 `text`（卡牌 ID 或关键词）、整数 `skill_level`（1–5）和 `break_rank`（0–4）。可选 `level`（0 为满级）、`training`、`illustTrainingStatus` 和 `episodes`（两个布尔值）。 |
 | `/teamBuildDetail/delCard` | 必填 `text`（卡牌 ID 或关键词）。`all` 或旧参数 `>0` 清空卡池，保留选曲、道具和角色加成。 |
 
-如需结构化 JSON，可使用 `POST /calcResult/maximize`、`/calcResult/pt-maximize`、`/calcResult/pt-evaluate` 或 `/calcResult/score-range`。它们只要求 `playerId`、`mainServer` 及对应模式参数，默认不绘图、不上传方案。可传 `songs` 指定临时曲目。后面三个接口加 `image: true` 时改为返回 `data.items` 图文列表，可指定 `useEasyBG` 和 `compress`。控分图最多展示前三个方案，无解时返回文字提示。未传 `image` 时仍返回内核原始结果。参数和示例见[计算服务说明](../../../team-server/README.md)。
+如需结构化 JSON，可使用 `POST /calcResult/maximize`、`/calcResult/pt-maximize`、`/calcResult/pt-evaluate` 或 `/calcResult/score-range`。它们只要求 `playerId`、`mainServer` 及对应模式参数，默认不绘图、不上传方案。前三个接口可传 `songs` 指定临时曲目；`/calcResult/score-range` 省略 `songs` 时自动搜索当前服全部已发布常驻谱面（也可显式传 `songs` 限定范围，支持 `request.autoBaseMultiplier` 与 `budgetSeconds`）。后面三个接口加 `image: true` 时改为返回 `data.items` 图文列表，可指定 `useEasyBG` 和 `compress`。控分图最多展示前三个方案，无解时返回文字提示。未传 `image` 时仍返回内核原始结果。参数和示例见[计算服务说明](../../../team-server/README.md)。
 
 #### 计算菜单、组队结果和击打详情
 

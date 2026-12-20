@@ -62,6 +62,7 @@ export interface buildResult {
     team: cardInfo[][]
     capital: cardInfo[]
     item: Record<AreaItemType, string | null>
+    itemBonuses?: Record<AreaItemType, Stat>
     orders?: Array<TeamOrder | null>
     skillQueueNotices?: SkillQueueNotice[]
     approximate?: boolean
@@ -72,14 +73,18 @@ export interface buildResult {
     scoringRevision?: string
 }
 
-// Tsugu's areaItemFix uses different catalog IDs for the shell, coffee and bonsai.
-const localIds: Record<number, number> = { 59: 61, 72: 62, 68: 71 }
-const kernelIds = new Map(Object.entries(localIds).map(([id, local]) => [local, Number(id)]))
-export function localAreaItemId(id: number): number {
-    return localIds[id] ?? id
-}
+// Legacy Tsugu areaItemFix used 61/62/71 for shell, coffee and bonsai. Normalize
+// to bangdream-optimize-portTsugu canonical IDs (59/72/68) while still reading legacy profiles.
+const legacyToCanonicalAreaItemIds: Record<number, number> = { 61: 59, 72: 72, 62: 72, 71: 68 }
+const canonicalToLegacyAreaItemIds: Record<number, number> = { 59: 61, 72: 62, 68: 71 }
 export function kernelAreaItemId(id: number): number {
-    return kernelIds.get(id) ?? id
+    return legacyToCanonicalAreaItemIds[id] ?? id
+}
+export function localAreaItemId(id: number): number {
+    return kernelAreaItemId(id)
+}
+export function legacyAreaItemId(id: number): number | undefined {
+    return canonicalToLegacyAreaItemIds[kernelAreaItemId(id)]
 }
 
 export class playerDetail {
@@ -101,11 +106,11 @@ export class playerDetail {
         this.currentEvent = data?.currentEvent ? Number(data.currentEvent) : undefined
         this.areaItem = {}
         for (const id in mainAPI['areaItems']) {
-            this.areaItem[localAreaItemId(Number(id))] = { level: 0 }
+            this.areaItem[kernelAreaItemId(Number(id))] = { level: 0 }
         }
         for (const [id, item] of Object.entries(data?.areaItem ?? {})) {
-            const local = localAreaItemId(Number(id))
-            this.areaItem[local] = { level: Math.max(this.areaItem[local]?.level ?? 0, item?.level ?? 0) }
+            const canonical = kernelAreaItemId(Number(id))
+            this.areaItem[canonical] = { level: Math.max(this.areaItem[canonical]?.level ?? 0, item?.level ?? 0) }
         }
         this.characterBouns = { ...data?.characterBouns }
         for (const id in mainAPI['characters']) {
@@ -127,9 +132,19 @@ export class playerDetail {
     // Profile preview only. Scoring and equipment selection take place in Rust.
     getAreaItemPercent(server: number = 0) {
         const groups: Array<Record<string, { stat: Stat, disabled?: boolean }>> = [{}, {}, {}]
-        const skip = (this.areaItem[61]?.level ?? 0) < (this.areaItem[62]?.level ?? 0) ? 61 : 62
-        for (const [key, { level }] of Object.entries(this.areaItem)) {
-            const id = Number(key)
+        const levels = new Map<number, number>()
+        for (const [key, item] of Object.entries(this.areaItem)) {
+            const rawId = Number(key)
+            if (!Number.isInteger(rawId) || rawId <= 0) continue
+            const id = kernelAreaItemId(rawId)
+            const level = Number(item?.level ?? 0)
+            const normalized = Number.isFinite(level) && level > 0 ? level : 0
+            levels.set(id, Math.max(levels.get(id) ?? 0, normalized))
+        }
+        const shellLevel = levels.get(59) ?? 0
+        const coffeeLevel = levels.get(72) ?? 0
+        const skip = shellLevel > 0 && coffeeLevel > 0 ? (shellLevel < coffeeLevel ? 59 : 72) : undefined
+        for (const [id, level] of levels) {
             if (id === skip) continue
             const item = new AreaItem(id)
             if (!item.isExist) continue
@@ -139,10 +154,11 @@ export class playerDetail {
                 : type === AreaItemType.attribute
                     ? (item.targetAttributes.length === 1 ? item.targetAttributes[0] : '~all')
                     : ['performance', 'technique', 'visual'][id - 80]
+            if (target === undefined) continue
             const group = groups[type][target] ??= { stat: emptyStat() }
-            if (level === 0 && id !== 61 && id !== 62) group.disabled = true
-            if (group.disabled) group.stat = emptyStat()
-            else if (level) addStat(group.stat, item.getPercent(level, server))
+            if (Number.isFinite(level) && level > 0) {
+                addStat(group.stat, item.getPercent(level, server))
+            }
         }
         return groups
     }

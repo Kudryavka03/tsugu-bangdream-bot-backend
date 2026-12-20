@@ -35,9 +35,9 @@ const SCORE_MAX: Record<ControlScoreEventType, number> = {
 }
 
 const SCORE_MIN_DEATH = 0
-const SCORE_MIN = 10000
-const SCORE_MIN_MEDLEY = 18500
 const MAX_BONUS_RATE = 425
+const POINT_BONUS_BASE_BP = 10000n
+const FIRE_RATES = [1, 5, 10, 15] as const
 const FIRE_LABEL: Record<number, string> = {
     1: '0火',
     5: '1火',
@@ -62,6 +62,7 @@ export interface ControlScorePlan {
     actualPt: number
     detail: string
     tooLarge?: boolean
+    usesBonus?: boolean
 }
 
 export interface ControlScoreAlternative {
@@ -116,7 +117,11 @@ export function calculateControlScore(
         case ControlScoreEventType.ex:
             return buildCalculation(eventType, options, calculateEx(options.targetPt, options.bonusRate))
         case ControlScoreEventType.team:
-            return buildCalculation(eventType, options, calculateTeam(options.targetPt, options.isWin, options.easyMode))
+            return buildCalculation(
+                eventType,
+                options,
+                calculateTeam(options.targetPt, options.bonusRate, options.isWin, options.easyMode),
+            )
         case ControlScoreEventType.medley:
             return buildCalculation(eventType, options, calculateMedley(options.targetPt))
         case ControlScoreEventType.match:
@@ -156,16 +161,134 @@ function buildCalculation(
     }
 }
 
-function calculateMission(targetPt: number, bonusRate: number, supportBand: number): CalculationCore {
-    const uprate = 1 + bonusRate / 100
-    const supportNum = Math.floor(supportBand / 3000)
-    const ptMinSingle = 120 + supportNum
-    const fireRate = chooseFireRate(targetPt, ptMinSingle, 120, uprate)
-    const ptMin = ptMinSingle * fireRate
-    const scoreMax = SCORE_MAX[ControlScoreEventType.mission]
-    const formula = 'PT = (floor(分数 / 15000) + 120) × (1 + 加成%) + floor(支援综合力 / 3000)'
+function toBasisPoints(bonusRate: number): bigint {
+    return BigInt(Math.round(bonusRate * 100))
+}
 
-    if (targetPt < ptMin) {
+function applyPointBonus(basePt: number, rateBp: bigint): number {
+    return Number((BigInt(basePt) * (POINT_BONUS_BASE_BP + rateBp)) / POINT_BONUS_BASE_BP)
+}
+
+function divCeilBigInt(value: bigint, divisor: bigint): bigint {
+    return (value + divisor - 1n) / divisor
+}
+
+function bonusScoreInterval(
+    basePoints: number,
+    fixed: number,
+    divisor: number,
+    rateBp: bigint,
+): { scoreMin: number; scoreMax: number } | null {
+    if (!Number.isSafeInteger(basePoints) || basePoints < fixed) return null
+    const pts = BigInt(basePoints)
+    const fixedBig = BigInt(fixed)
+    const divBig = BigInt(divisor)
+    const multiplier = POINT_BONUS_BASE_BP + rateBp
+    const innerMin = divCeilBigInt(pts * POINT_BONUS_BASE_BP, multiplier)
+    const innerMaxExclusive = divCeilBigInt((pts + 1n) * POINT_BONUS_BASE_BP, multiplier)
+    const innerMax = innerMaxExclusive - 1n
+    if (innerMax < fixedBig) return null
+    const clampedMin = innerMin > fixedBig ? innerMin : fixedBig
+    if (clampedMin > innerMax) return null
+    return {
+        scoreMin: Number((clampedMin - fixedBig) * divBig),
+        scoreMax: Number((innerMax - fixedBig + 1n) * divBig - 1n),
+    }
+}
+
+function selectPlans(candidates: ControlScorePlan[]): ControlScorePlan[] {
+    const valid = candidates.filter((plan) => !plan.tooLarge)
+    if (valid.length > 0) return valid
+    if (candidates.length === 0) return []
+    const lowestScorePlan = candidates.reduce((best, plan) =>
+        plan.scoreMin < best.scoreMin ? plan : best,
+    )
+    return [lowestScorePlan]
+}
+
+interface BonusSolveParams {
+    targetPt: number
+    bonusRate: number
+    basicScore: number
+    baseNum: number
+    supportNum: number
+    scoreMax: number
+    labelPrefix: string
+    detailBuilder: (fireRate: number) => string
+}
+
+function solveBonusCandidates(params: BonusSolveParams): ControlScorePlan[] {
+    const {
+        targetPt,
+        bonusRate,
+        basicScore,
+        baseNum,
+        supportNum,
+        scoreMax,
+        labelPrefix,
+        detailBuilder,
+    } = params
+    const rateBp = toBasisPoints(bonusRate)
+    const candidates: ControlScorePlan[] = []
+
+    for (const fireRate of FIRE_RATES) {
+        if (targetPt % fireRate !== 0) continue
+        const basePt = targetPt / fireRate
+        const needed = basePt - supportNum
+        const interval = bonusScoreInterval(needed, basicScore, baseNum, rateBp)
+        if (!interval) continue
+
+        const quotient = Math.floor(interval.scoreMin / baseNum)
+        const actualPt = (applyPointBonus(basicScore + quotient, rateBp) + supportNum) * fireRate
+        const tooLarge = interval.scoreMin > scoreMax
+
+        candidates.push({
+            kind: tooLarge ? 'warn' : 'ok',
+            label: `${labelPrefix} · ${FIRE_LABEL[fireRate]}`,
+            scoreMin: interval.scoreMin,
+            scoreMax: interval.scoreMax,
+            actualPt,
+            detail: detailBuilder(fireRate),
+            tooLarge,
+            usesBonus: true,
+        })
+    }
+
+    return candidates
+}
+
+function buildBonusCore(
+    targetPt: number,
+    bonusRate: number,
+    basicScore: number,
+    baseNum: number,
+    supportNum: number,
+    scoreMax: number,
+    formula: string,
+    labelPrefix: string,
+    detailBuilder: (fireRate: number) => string,
+    noAltError: string,
+): CalculationCore {
+    const rateBp = toBasisPoints(bonusRate)
+    const ptMinAbsolute = basicScore + supportNum
+    const ptMin = applyPointBonus(basicScore, rateBp) + supportNum
+    const candidates = solveBonusCandidates({
+        targetPt,
+        bonusRate,
+        basicScore,
+        baseNum,
+        supportNum,
+        scoreMax,
+        labelPrefix,
+        detailBuilder,
+    })
+    const plans = selectPlans(candidates)
+
+    if (plans.length > 0 && plans.every((plan) => !plan.tooLarge)) {
+        return { ptMin, scoreMax, formula, plans }
+    }
+
+    if (targetPt < ptMinAbsolute) {
         return {
             ptMin,
             scoreMax,
@@ -175,189 +298,80 @@ function calculateMission(targetPt: number, bonusRate: number, supportBand: numb
         }
     }
 
-    const effectiveTarget = targetPt / fireRate
-    const rangeLower = effectiveTarget - supportNum
-    const scoreLower = Math.ceil(rangeLower / uprate - 120)
-    const scoreUpper = Math.ceil((rangeLower + 1) / uprate - 120 - 1)
-
-    if (scoreLower !== scoreUpper) {
-        const alternatives = findAlternativeRates(targetPt, 120, 15000, supportNum, scoreMax)
-        if (alternatives.length === 0) {
-            return {
-                ptMin,
-                scoreMax,
-                formula,
-                plans: [],
-                error: '目标PT不可达，且没有可行的替代加成倍率。',
-            }
-        }
+    const alternatives = findAlternativeRates(targetPt, basicScore, baseNum, supportNum, scoreMax)
+    if (plans.length > 0) {
+        return { ptMin, scoreMax, formula, plans, alternatives }
+    }
+    if (alternatives.length > 0) {
         return { ptMin, scoreMax, formula, plans: [], alternatives }
     }
 
-    const scoreFinal = scoreLower * 15000
-    const scoreStatus = scoreCheck(scoreFinal, SCORE_MIN_DEATH, scoreMax)
-    if (scoreStatus === 'too_small') {
-        return {
-            ptMin,
-            scoreMax,
-            formula,
-            plans: [],
-            error: '目标PT不可达，所需分数低于最低可行分数。',
-        }
-    }
+    const error = targetPt < ptMin
+        ? `目标PT (${formatNumber(targetPt)}) 低于当前加成下的最低可获取PT (${formatNumber(ptMin)}，0% 加成最低 ${formatNumber(ptMinAbsolute)})，且没有可行的替代加成倍率。`
+        : noAltError
+    return { ptMin, scoreMax, formula, plans: [], error }
+}
 
-    const actualPt = Math.floor((Math.floor(scoreFinal / 15000 + 120) * uprate + supportNum) * fireRate)
-    return {
-        ptMin,
+function calculateMission(targetPt: number, bonusRate: number, supportBand: number): CalculationCore {
+    const supportNum = Math.floor(supportBand / 3000)
+    const scoreMax = SCORE_MAX[ControlScoreEventType.mission]
+    const formula = 'PT = (floor((floor(分数 / 15000) + 120) × (1 + 加成%)) + floor(支援综合力 / 3000)) × 火倍率'
+
+    return buildBonusCore(
+        targetPt,
+        bonusRate,
+        120,
+        15000,
+        supportNum,
         scoreMax,
         formula,
-        plans: [{
-            kind: scoreStatus === 'too_large' ? 'warn' : 'ok',
-            label: `任务Live · ${FIRE_LABEL[fireRate]}`,
-            scoreMin: scoreFinal,
-            scoreMax: scoreFinal + 14999,
-            actualPt,
-            detail: `加成 ${formatNumber(bonusRate)}% · 支援综合力 ${formatNumber(supportBand)} · ${FIRE_LABEL[fireRate]}`,
-            tooLarge: scoreStatus === 'too_large',
-        }],
-    }
+        '任务Live',
+        (fireRate) => `加成 ${formatNumber(bonusRate)}% · 支援综合力 ${formatNumber(supportBand)} · ${FIRE_LABEL[fireRate]}`,
+        '目标PT不可达，且没有可行的替代加成倍率。',
+    )
 }
 
 function calculateEx(targetPt: number, bonusRate: number): CalculationCore {
-    const uprate = 1 + bonusRate / 100
-    const ptMinSingle = 130
-    const fireRate = chooseFireRate(targetPt, ptMinSingle, 130, uprate)
-    const ptMin = ptMinSingle * fireRate
     const scoreMax = SCORE_MAX[ControlScoreEventType.ex]
-    const formula = 'PT = floor(分数 / 26000 + 130) × (1 + 加成%)'
+    const formula = 'PT = floor((floor(分数 / 26000) + 130) × (1 + 加成%)) × 火倍率'
 
-    if (targetPt < ptMin) {
-        return {
-            ptMin,
-            scoreMax,
-            formula,
-            plans: [],
-            error: `目标PT (${formatNumber(targetPt)}) 低于最低可获取PT (${formatNumber(ptMin)})。`,
-        }
-    }
-
-    const effectiveTarget = targetPt / fireRate
-    const scoreLower = Math.ceil(effectiveTarget / uprate - 130)
-    const scoreUpper = Math.ceil((effectiveTarget + 1) / uprate - 130 - 1)
-
-    if (scoreLower !== scoreUpper) {
-        const alternatives = findAlternativeRates(targetPt, 130, 26000, 0, scoreMax)
-        if (alternatives.length === 0) {
-            return {
-                ptMin,
-                scoreMax,
-                formula,
-                plans: [],
-                error: '目标PT不可达，且没有可行的替代加成倍率。',
-            }
-        }
-        return { ptMin, scoreMax, formula, plans: [], alternatives }
-    }
-
-    const scoreFinal = scoreLower * 26000
-    const scoreStatus = scoreCheck(scoreFinal, SCORE_MIN_DEATH, scoreMax)
-    if (scoreStatus === 'too_small') {
-        return {
-            ptMin,
-            scoreMax,
-            formula,
-            plans: [],
-            error: '目标PT不可达，所需分数低于最低可行分数。',
-        }
-    }
-
-    const actualPt = Math.floor((Math.floor(scoreFinal / 26000 + 130) * uprate) * fireRate)
-    return {
-        ptMin,
+    return buildBonusCore(
+        targetPt,
+        bonusRate,
+        130,
+        26000,
+        0,
         scoreMax,
         formula,
-        plans: [{
-            kind: scoreStatus === 'too_large' ? 'warn' : 'ok',
-            label: `EX Live · ${FIRE_LABEL[fireRate]}`,
-            scoreMin: scoreFinal,
-            scoreMax: scoreFinal + 25999,
-            actualPt,
-            detail: `加成 ${formatNumber(bonusRate)}% · ${FIRE_LABEL[fireRate]}`,
-            tooLarge: scoreStatus === 'too_large',
-        }],
-    }
+        'EX Live',
+        (fireRate) => `加成 ${formatNumber(bonusRate)}% · ${FIRE_LABEL[fireRate]}`,
+        '目标PT不可达，且没有可行的替代加成倍率。',
+    )
 }
 
 function calculateCpNormal(targetPt: number, bonusRate: number): CalculationCore {
-    const uprate = 1 + bonusRate / 100
-    const ptMinSingle = 70
-    const fireRate = chooseFireRate(targetPt, ptMinSingle, 70, uprate)
-    const ptMin = ptMinSingle * fireRate
     const scoreMax = SCORE_MAX[ControlScoreEventType.cp]
-    const formula = '自由模式：PT = floor(分数 / 50000 + 70) × (1 + 加成%)'
+    const formula = '自由模式：PT = floor((floor(分数 / 50000) + 70) × (1 + 加成%)) × 火倍率'
 
-    if (targetPt < ptMin) {
-        return {
-            ptMin,
-            scoreMax,
-            formula,
-            plans: [],
-            error: `目标PT (${formatNumber(targetPt)}) 低于最低可获取PT (${formatNumber(ptMin)})。`,
-        }
-    }
-
-    const effectiveTarget = targetPt / fireRate
-    const scoreLower = Math.ceil(effectiveTarget / uprate - 70)
-    const scoreUpper = Math.ceil((effectiveTarget + 1) / uprate - 70 - 1)
-
-    if (scoreLower !== scoreUpper) {
-        const alternatives = findAlternativeRates(targetPt, 70, 50000, 0, scoreMax)
-        if (alternatives.length === 0) {
-            return {
-                ptMin,
-                scoreMax,
-                formula,
-                plans: [],
-                error: '目标PT不可达，自由模式下没有可行的替代加成倍率。',
-            }
-        }
-        return { ptMin, scoreMax, formula, plans: [], alternatives }
-    }
-
-    const scoreFinal = scoreLower * 50000
-    const scoreStatus = scoreCheck(scoreFinal, SCORE_MIN_DEATH, scoreMax)
-    if (scoreStatus === 'too_small') {
-        return {
-            ptMin,
-            scoreMax,
-            formula,
-            plans: [],
-            error: '目标PT不可达，所需分数低于最低可行分数。',
-        }
-    }
-
-    const actualPt = Math.floor((Math.floor(scoreFinal / 50000 + 70) * uprate) * fireRate)
-    return {
-        ptMin,
+    return buildBonusCore(
+        targetPt,
+        bonusRate,
+        70,
+        50000,
+        0,
         scoreMax,
         formula,
-        plans: [{
-            kind: scoreStatus === 'too_large' ? 'warn' : 'ok',
-            label: `CP Live · 自由 · ${FIRE_LABEL[fireRate]}`,
-            scoreMin: scoreFinal,
-            scoreMax: scoreFinal + 49999,
-            actualPt,
-            detail: `加成 ${formatNumber(bonusRate)}% · ${FIRE_LABEL[fireRate]}`,
-            tooLarge: scoreStatus === 'too_large',
-        }],
-    }
+        'CP Live · 自由',
+        (fireRate) => `加成 ${formatNumber(bonusRate)}% · ${FIRE_LABEL[fireRate]}`,
+        '目标PT不可达，自由模式下没有可行的替代加成倍率。',
+    )
 }
 
 function calculateCpClear(targetPt: number): CalculationCore {
     const cpRates = [1, 2, 4, 8]
     const basicSingleScore = 3250
     const baseSingleNum = 450
-    const ptMin = basicSingleScore + Math.floor(SCORE_MIN / baseSingleNum)
+    const ptMin = basicSingleScore
     const scoreMax = SCORE_MAX[ControlScoreEventType.cp]
     const formula = '清CP：PT = (floor(分数 / 450) + 3250) × CP倍率'
 
@@ -371,27 +385,28 @@ function calculateCpClear(targetPt: number): CalculationCore {
         }
     }
 
-    const plans: ControlScorePlan[] = []
+    const candidates: ControlScorePlan[] = []
     for (const cpRate of cpRates) {
-        const scoreFloat = targetPt / cpRate - basicSingleScore
-        const available = getAvailableDirectScore(scoreFloat, targetPt, basicSingleScore, cpRate)
-        if (!available.ok) continue
+        if (targetPt % cpRate !== 0) continue
+        const quotient = targetPt / cpRate - basicSingleScore
+        if (quotient < 0) continue
 
-        const scoreFinal = available.score * baseSingleNum
-        const scoreStatus = scoreCheck(scoreFinal, SCORE_MIN, scoreMax)
-        if (scoreStatus === 'too_small') continue
+        const scoreMin = quotient * baseSingleNum
+        const tooLarge = scoreMin > scoreMax
 
-        plans.push({
-            kind: scoreStatus === 'too_large' ? 'warn' : 'ok',
+        candidates.push({
+            kind: tooLarge ? 'warn' : 'ok',
             label: `CP Live · 清CP (${cpRate * 200}CP)`,
-            scoreMin: scoreFinal,
-            scoreMax: scoreFinal + baseSingleNum - 1,
-            actualPt: (Math.floor(available.score) + basicSingleScore) * cpRate,
+            scoreMin,
+            scoreMax: scoreMin + baseSingleNum - 1,
+            actualPt: (quotient + basicSingleScore) * cpRate,
             detail: `消耗 ${cpRate * 200} CP`,
-            tooLarge: scoreStatus === 'too_large',
+            tooLarge,
+            usesBonus: false,
         })
     }
 
+    const plans = selectPlans(candidates)
     if (plans.length === 0) {
         return {
             ptMin,
@@ -404,16 +419,20 @@ function calculateCpClear(targetPt: number): CalculationCore {
     return { ptMin, scoreMax, formula, plans }
 }
 
-function calculateTeam(targetPt: number, isWin: boolean, easyMode: boolean): CalculationCore {
+function calculateTeam(targetPt: number, bonusRate: number, isWin: boolean, easyMode: boolean): CalculationCore {
     const bonusScore = isWin ? 125 : 0
     const teamContribute = [125, 117, 110, 105, 100]
     const extraNum = 50
     const baseNum = 6500
-    const ptMin = bonusScore + teamContribute[4]
+    const rateBp = toBasisPoints(bonusRate)
+    const ptMinSolo = applyPointBonus(80, rateBp)
+    const ptMinMulti = extraNum + bonusScore + teamContribute[4]
+    const ptMin = Math.min(ptMinSolo, ptMinMulti)
+    const ptMinAbsolute = Math.min(80, ptMinMulti)
     const scoreMax = SCORE_MAX[ControlScoreEventType.team]
-    const formula = 'PT = floor(分数 / 6500) + 50 + 输赢奖励 + 队内排名奖励'
+    const formula = '自由：floor((floor(分/14000)+80)×(1+加成%))×火；对战：(floor(分/6500)+50+胜负+排名)×火'
 
-    if (targetPt < ptMin) {
+    if (targetPt < ptMinAbsolute) {
         return {
             ptMin,
             scoreMax,
@@ -423,96 +442,146 @@ function calculateTeam(targetPt: number, isWin: boolean, easyMode: boolean): Cal
         }
     }
 
-    const plans: ControlScorePlan[] = []
-    for (let i = 0; i < teamContribute.length; i++) {
-        if (easyMode && i !== 0 && i !== 4) continue
+    const candidates: ControlScorePlan[] = solveBonusCandidates({
+        targetPt,
+        bonusRate,
+        basicScore: 80,
+        baseNum: 14000,
+        supportNum: 0,
+        scoreMax,
+        labelPrefix: '5v5 · 自由演出',
+        detailBuilder: (fireRate) => `自由演出 · 加成 ${formatNumber(bonusRate)}% · ${FIRE_LABEL[fireRate]}`,
+    })
 
-        const rank = i + 1
-        const contribution = teamContribute[i]
-        const scoreFloat = targetPt - extraNum - bonusScore - contribution
-        const available = getAvailableDirectScore(
-            scoreFloat,
-            targetPt,
-            extraNum + bonusScore + contribution,
-        )
-        if (!available.ok) continue
+    for (const fireRate of FIRE_RATES) {
+        if (targetPt % fireRate !== 0) continue
+        const basePt = targetPt / fireRate
 
-        const scoreFinal = available.score * baseNum
-        const scoreStatus = scoreCheck(scoreFinal, SCORE_MIN_DEATH, scoreMax)
-        if (scoreStatus === 'too_small') continue
+        for (let i = 0; i < teamContribute.length; i++) {
+            if (easyMode && i !== 0 && i !== 4) continue
 
-        plans.push({
-            kind: scoreStatus === 'too_large' ? 'warn' : 'ok',
-            label: `5v5 · ${isWin ? '胜利' : '失败'} · 队内第${rank}名`,
-            scoreMin: scoreFinal,
-            scoreMax: scoreFinal + baseNum - 1,
-            actualPt: Math.floor(available.score) + extraNum + bonusScore + contribution,
-            detail: `队伍成绩 ${isWin ? '胜利' : '失败'} · 队内第${rank}名 (+${contribution})`,
-            tooLarge: scoreStatus === 'too_large',
-        })
-    }
+            const rank = i + 1
+            const contribution = teamContribute[i]
+            const fixed = extraNum + bonusScore + contribution
+            const quotient = basePt - fixed
+            if (quotient < 0) continue
 
-    if (plans.length === 0) {
-        return {
-            ptMin,
-            scoreMax,
-            formula,
-            plans: [],
-            error: '目标PT不可达，所有排名组合均无法精确匹配。',
+            const scoreMin = quotient * baseNum
+            const tooLarge = scoreMin > scoreMax
+
+            candidates.push({
+                kind: tooLarge ? 'warn' : 'ok',
+                label: `5v5 · ${isWin ? '胜利' : '失败'} · 队内第${rank}名 · ${FIRE_LABEL[fireRate]}`,
+                scoreMin,
+                scoreMax: scoreMin + baseNum - 1,
+                actualPt: (quotient + fixed) * fireRate,
+                detail: `队伍成绩 ${isWin ? '胜利' : '失败'} · 队内第${rank}名 (+${contribution}) · ${FIRE_LABEL[fireRate]}`,
+                tooLarge,
+                usesBonus: false,
+            })
         }
     }
-    return { ptMin, scoreMax, formula, plans }
+
+    const plans = selectPlans(candidates)
+    if (plans.length > 0 && plans.every((plan) => !plan.tooLarge)) {
+        return { ptMin, scoreMax, formula, plans }
+    }
+
+    const alternatives = findAlternativeRates(targetPt, 80, 14000, 0, scoreMax)
+    if (plans.length > 0) {
+        return { ptMin, scoreMax, formula, plans, alternatives }
+    }
+    if (alternatives.length > 0) {
+        return { ptMin, scoreMax, formula, plans: [], alternatives }
+    }
+
+    return {
+        ptMin,
+        scoreMax,
+        formula,
+        plans: [],
+        error: targetPt < ptMin
+            ? `目标PT (${formatNumber(targetPt)}) 低于当前加成下的最低可获取PT (${formatNumber(ptMin)})，且没有可行的自由演出替代加成。`
+            : '目标PT不可达，自由演出和对战模式均无法精确匹配。',
+    }
 }
 
 function calculateMedley(targetPt: number): CalculationCore {
     const basicScore = [30, 65, 100]
     const baseNum = 18500
-    const ptMin = basicScore[0] + Math.floor(SCORE_MIN_MEDLEY / baseNum)
-    const scoreMax = SCORE_MAX[ControlScoreEventType.medley]
-    const formula = 'PT = floor(总分 / 18500) + 基础分 (1/2/3首对应30/65/100)'
+    const ptMin = basicScore[0]
+    const scoreMaxPerSong = SCORE_MAX[ControlScoreEventType.medley]
+    const formula = 'PT = (floor(总分 / 18500) + 曲数基础分(30/65/100)) × 总火倍率(曲数×单曲火倍率)'
 
     if (targetPt < ptMin) {
         return {
             ptMin,
-            scoreMax,
+            scoreMax: scoreMaxPerSong,
             formula,
             plans: [],
             error: `目标PT (${formatNumber(targetPt)}) 低于最低可获取PT (${formatNumber(ptMin)})。`,
         }
     }
 
-    const plans: ControlScorePlan[] = []
-    for (let song = 0; song < 3; song++) {
-        const basic = basicScore[song]
-        const scoreFloat = targetPt - basic
-        const available = getAvailableDirectScore(scoreFloat, targetPt, basic)
-        if (!available.ok) continue
+    const perSongFires = [
+        { fire: 0, rate: 1 },
+        { fire: 1, rate: 5 },
+        { fire: 2, rate: 10 },
+        { fire: 3, rate: 15 },
+    ]
+    const rankedCandidates: Array<{ plan: ControlScorePlan; totalFire: number; songs: number }> = []
 
-        const scoreFinal = available.score * baseNum
-        const scoreStatus = scoreCheck(scoreFinal, SCORE_MIN_MEDLEY, scoreMax * (song + 1))
-        if (scoreStatus === 'too_small') continue
+    for (const perSong of perSongFires) {
+        for (let songIdx = 0; songIdx < 3; songIdx++) {
+            const songs = songIdx + 1
+            const totalMult = songs * perSong.rate
+            if (targetPt % totalMult !== 0) continue
 
-        plans.push({
-            kind: scoreStatus === 'too_large' ? 'warn' : 'ok',
-            label: `组曲Live · ${song + 1}首`,
-            scoreMin: scoreFinal,
-            scoreMax: scoreFinal + baseNum - 1,
-            actualPt: Math.floor(available.score) + basic,
-            detail: `完成 ${song + 1} 首歌曲 · 分数为多首总分`,
-            tooLarge: scoreStatus === 'too_large',
-        })
+            const basic = basicScore[songIdx]
+            const quotient = targetPt / totalMult - basic
+            if (quotient < 0) continue
+
+            const scoreMin = quotient * baseNum
+            const tooLarge = scoreMin > scoreMaxPerSong * songs
+            const totalFire = songs * perSong.fire
+
+            rankedCandidates.push({
+                totalFire,
+                songs,
+                plan: {
+                    kind: tooLarge ? 'warn' : 'ok',
+                    label: songs === 1
+                        ? `组曲Live · 1首 · ${perSong.fire}火`
+                        : `组曲Live · ${songs}首 · 每首${perSong.fire}火`,
+                    scoreMin,
+                    scoreMax: scoreMin + baseNum - 1,
+                    actualPt: (quotient + basic) * totalMult,
+                    detail: `完成 ${songs} 首${songs < 3 ? '后退出' : '（完走）'} · 共耗 ${totalFire} 火 (×${totalMult}) · 分数为${songs === 1 ? '首曲' : `${songs}首总`}分`,
+                    tooLarge,
+                    usesBonus: false,
+                },
+            })
+        }
     }
 
+    rankedCandidates.sort((a, b) =>
+        Number(Boolean(a.plan.tooLarge)) - Number(Boolean(b.plan.tooLarge))
+        || a.totalFire - b.totalFire
+        || a.songs - b.songs
+        || a.plan.scoreMin - b.plan.scoreMin,
+    )
+
+    const plans = selectPlans(rankedCandidates.map((entry) => entry.plan))
     if (plans.length === 0) {
         return {
             ptMin,
-            scoreMax,
+            scoreMax: scoreMaxPerSong,
             formula,
             plans: [],
-            error: '目标PT不可达，所有歌曲数组合均无法精确匹配。',
+            error: '目标PT不可达，所有歌曲数与火倍率组合均无法精确匹配。',
         }
     }
-    return { ptMin, scoreMax, formula, plans }
+    return { ptMin, scoreMax: scoreMaxPerSong, formula, plans }
 }
 
 function calculateMatch(targetPt: number, easyMode: boolean): CalculationCore {
@@ -520,108 +589,77 @@ function calculateMatch(targetPt: number, easyMode: boolean): CalculationCore {
     const baseNum = 6500
     const baseSingleNum = 9750
     const basicSingleNum = 100
+    const ptMinFree = basicSingleNum
+    const ptMatchMin = rankingScore[4]
+    const ptMin = Math.min(ptMinFree, ptMatchMin)
     const scoreMax = SCORE_MAX[ControlScoreEventType.match]
-    const formula = '自由：PT = floor(分数 / 9750) + 100；对邦：PT = floor(分数 / 6500) + 排名奖励'
-    const plans: ControlScorePlan[] = []
+    const formula = '自由：(floor(分数 / 9750) + 100) × 火倍率；对邦：(floor(分数 / 6500) + 排名奖励) × 火倍率'
 
-    const ptMinFree = basicSingleNum + Math.floor(SCORE_MIN / baseSingleNum)
-    if (targetPt >= ptMinFree) {
-        const scoreFloat = targetPt - basicSingleNum
-        const available = getAvailableDirectScore(scoreFloat, targetPt, basicSingleNum)
-        if (available.ok) {
-            const scoreFinal = available.score * baseSingleNum
-            const scoreStatus = scoreCheck(scoreFinal, SCORE_MIN, scoreMax)
-            if (scoreStatus !== 'too_small') {
-                plans.push({
-                    kind: scoreStatus === 'too_large' ? 'warn' : 'ok',
-                    label: '对邦 · 自由演出',
-                    scoreMin: scoreFinal,
-                    scoreMax: scoreFinal + baseSingleNum - 1,
-                    actualPt: Math.floor(available.score) + basicSingleNum,
-                    detail: '自由模式，需要将活动加成控制在0%',
-                    tooLarge: scoreStatus === 'too_large',
-                })
-            }
+    if (targetPt < ptMin) {
+        return {
+            ptMin,
+            scoreMax,
+            formula,
+            plans: [],
+            error: `目标PT (${formatNumber(targetPt)}) 低于最低可获取PT (${formatNumber(ptMin)})。`,
         }
     }
 
-    const ptMatchMin = rankingScore[4]
-    if (targetPt >= ptMatchMin) {
+    const candidates: ControlScorePlan[] = []
+    for (const fireRate of FIRE_RATES) {
+        if (targetPt % fireRate !== 0) continue
+        const basePt = targetPt / fireRate
+
+        const freeQuotient = basePt - basicSingleNum
+        if (freeQuotient >= 0) {
+            const scoreMin = freeQuotient * baseSingleNum
+            const tooLarge = scoreMin > scoreMax
+            candidates.push({
+                kind: tooLarge ? 'warn' : 'ok',
+                label: `对邦 · 自由演出 · ${FIRE_LABEL[fireRate]}`,
+                scoreMin,
+                scoreMax: scoreMin + baseSingleNum - 1,
+                actualPt: (freeQuotient + basicSingleNum) * fireRate,
+                detail: `自由演出 · 活动加成计入得分，仅需控制最终分数 · ${FIRE_LABEL[fireRate]}`,
+                tooLarge,
+                usesBonus: false,
+            })
+        }
+
         for (let i = 0; i < rankingScore.length; i++) {
             if (easyMode && i !== 0 && i !== 4) continue
 
             const rank = i + 1
             const rankScore = rankingScore[i]
-            const scoreFloat = targetPt - rankScore
-            const available = getAvailableDirectScore(scoreFloat, targetPt, rankScore)
-            if (!available.ok) continue
+            const quotient = basePt - rankScore
+            if (quotient < 0) continue
 
-            const scoreFinal = available.score * baseNum
-            const scoreStatus = scoreCheck(scoreFinal, SCORE_MIN_DEATH, scoreMax)
-            if (scoreStatus === 'too_small') continue
-
-            plans.push({
-                kind: scoreStatus === 'too_large' ? 'warn' : 'ok',
-                label: `对邦 · 排名第${rank}名`,
-                scoreMin: scoreFinal,
-                scoreMax: scoreFinal + baseNum - 1,
-                actualPt: Math.floor(available.score) + rankScore,
-                detail: `对邦模式 · 第${rank}名 (+${rankScore})`,
-                tooLarge: scoreStatus === 'too_large',
+            const scoreMin = quotient * baseNum
+            const tooLarge = scoreMin > scoreMax
+            candidates.push({
+                kind: tooLarge ? 'warn' : 'ok',
+                label: `对邦 · 排名第${rank}名 · ${FIRE_LABEL[fireRate]}`,
+                scoreMin,
+                scoreMax: scoreMin + baseNum - 1,
+                actualPt: (quotient + rankScore) * fireRate,
+                detail: `对邦模式 · 第${rank}名 (+${rankScore}) · ${FIRE_LABEL[fireRate]}`,
+                tooLarge,
+                usesBonus: false,
             })
         }
     }
 
+    const plans = selectPlans(candidates)
     if (plans.length === 0) {
         return {
-            ptMin: Math.min(ptMinFree, ptMatchMin),
+            ptMin,
             scoreMax,
             formula,
             plans: [],
             error: '目标PT不可达，自由模式和对邦模式均无法精确匹配。',
         }
     }
-    return { ptMin: Math.min(ptMinFree, ptMatchMin), scoreMax, formula, plans }
-}
-
-function chooseFireRate(targetPt: number, ptMinSingle: number, basicScore: number, uprate: number): number {
-    if (targetPt <= 500) return 1
-
-    for (const fireRate of [15, 10, 5]) {
-        if (targetPt % fireRate !== 0) continue
-        if (targetPt < ptMinSingle * fireRate) continue
-        if (targetPt / fireRate < basicScore * uprate) continue
-        return fireRate
-    }
-    return 1
-}
-
-function getAvailableDirectScore(
-    scoreFloat: number,
-    targetPt: number,
-    extraScore: number,
-    multiplier: number = 1,
-): { ok: true; score: number } | { ok: false } {
-    if (Math.abs(scoreFloat - Math.round(scoreFloat)) < 1e-9) {
-        return { ok: true, score: Math.round(scoreFloat) }
-    }
-
-    const scoreFloor = Math.floor(scoreFloat)
-    if (targetPt === (scoreFloor + extraScore) * multiplier) {
-        return { ok: true, score: scoreFloor }
-    }
-
-    const scoreCeil = Math.ceil(scoreFloat)
-    if (targetPt === (scoreCeil + extraScore) * multiplier) {
-        return { ok: true, score: scoreCeil }
-    }
-    return { ok: false }
-}
-
-function scoreCheck(score: number, min: number, max: number): 'too_small' | 'too_large' | 'ok' {
-    if (score < min) return 'too_small'
-    if (score > max) return 'too_large'
-    return 'ok'
+    return { ptMin, scoreMax, formula, plans }
 }
 
 function findAlternativeRates(
@@ -634,28 +672,28 @@ function findAlternativeRates(
 ): ControlScoreAlternative[] {
     const maxN = Math.floor(scoreMax / baseNum)
     const alternatives: ControlScoreAlternative[] = []
-    const fireRates = [1, 5, 10, 15]
     const fireByRate: Record<number, number> = { 1: 0, 5: 1, 10: 2, 15: 3 }
 
-    for (const fireRate of fireRates) {
+    for (const fireRate of FIRE_RATES) {
         if (targetPt % fireRate !== 0) continue
 
         const basePt = targetPt / fireRate
         const effectiveTarget = basePt - supportNum
-        if (effectiveTarget <= 0) continue
+        if (effectiveTarget < basicScore) continue
 
+        const eff = BigInt(effectiveTarget)
         for (let n = 0; n <= maxN; n++) {
             const bonus = n + basicScore
             if (bonus <= 0) continue
 
-            const rateMin = Math.ceil(effectiveTarget * 100 / bonus - 100)
-            const rateMax = Math.floor(((effectiveTarget + 1) * 100) / bonus - 100 - 1e-9)
-            const rateStart = Math.max(0, rateMin)
-            const rateEnd = Math.min(rateMaxConfig, rateMax)
+            const bonusBig = BigInt(bonus)
+            const multMin = divCeilBigInt(eff * 100n, bonusBig)
+            const multMax = ((eff + 1n) * 100n - 1n) / bonusBig
+            const rateStart = Math.max(0, Number(multMin - 100n))
+            const rateEnd = Math.min(rateMaxConfig, Number(multMax - 100n))
 
             for (let rate = rateStart; rate <= rateEnd; rate++) {
-                const uprate = 1 + rate / 100
-                if (Math.floor(bonus * uprate) !== effectiveTarget) continue
+                if (applyPointBonus(bonus, BigInt(rate) * 100n) !== effectiveTarget) continue
 
                 const scoreFinal = n * baseNum
                 if (scoreFinal < SCORE_MIN_DEATH || scoreFinal > scoreMax) continue
@@ -666,13 +704,13 @@ function findAlternativeRates(
                     fire: fireByRate[fireRate],
                     scoreMin: scoreFinal,
                     scoreMax: scoreFinal + baseNum - 1,
-                    actualPt: (Math.floor(bonus * uprate) + supportNum) * fireRate,
+                    actualPt: (effectiveTarget + supportNum) * fireRate,
                 })
             }
         }
     }
 
-    alternatives.sort((a, b) => a.fire - b.fire || a.scoreMin - b.scoreMin)
+    alternatives.sort((a, b) => a.fire - b.fire || a.scoreMin - b.scoreMin || a.rate - b.rate)
     return alternatives
 }
 

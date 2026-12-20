@@ -93,10 +93,25 @@ async function makeConditionBlock(
     mainServer: Server,
     calculation: ControlScoreCalculation,
 ): Promise<Canvas> {
+    const usesBonus = calculation.eventType === ControlScoreEventType.mission
+        || calculation.eventType === ControlScoreEventType.ex
+        || calculation.eventType === ControlScoreEventType.team
+        || (calculation.eventType === ControlScoreEventType.cp && !calculation.cpClear)
+    const bonusList = usesBonus
+        ? drawList({
+            key: calculation.eventType === ControlScoreEventType.team ? '自由加成' : '加成',
+            text: `${formatNumber(calculation.bonusRate)}%`,
+            maxWidth: LIST_WIDTH,
+        })
+        : drawList({
+            key: '加成说明',
+            text: '不直接乘算PT',
+            maxWidth: LIST_WIDTH,
+        })
     const details: Canvas[] = [
         drawListMerge([
             drawList({ key: '目标PT', text: formatNumber(calculation.targetPt), maxWidth: LIST_WIDTH }),
-            drawList({ key: '加成', text: `${formatNumber(calculation.bonusRate)}%`, maxWidth: LIST_WIDTH }),
+            bonusList,
         ], LIST_WIDTH, true),
     ]
 
@@ -146,7 +161,7 @@ async function makeConditionBlock(
         case ControlScoreEventType.medley:
             details.push(drawList({
                 key: '说明',
-                text: '分数为1/2/3首歌曲的总分',
+                text: '分数为所打曲目总分；每首均计入火倍率',
                 maxWidth: LIST_WIDTH,
             }))
             break
@@ -187,7 +202,9 @@ async function makeResultBlock(calculation: ControlScoreCalculation): Promise<Ca
     for (let i = 0; i < calculation.plans.length; i++) {
         const plan = calculation.plans[i]
         const warnings = plan.tooLarge
-            ? '\n提示：该分数超过活动分数上限，建议降低加成倍率。'
+            ? (plan.usesBonus
+                ? '\n提示：该分数超过参考上限，建议提高加成倍率或分多局控分。'
+                : '\n提示：该分数超过参考上限，建议分多局控分。')
             : ''
         list.push(drawList({
             key: `方案${i + 1}`,
@@ -213,7 +230,9 @@ async function makeAlternativesBlock(
     const list: Canvas[] = [
         drawList({
             key: '结论',
-            text: `当前加成无法直接达成，可使用以下替代加成。所有方案均得到 ${formatNumber(calculation.targetPt)} PT。`,
+            text: calculation.plans.length > 0
+                ? `当前加成所需分数超过参考上限，可改用以下替代加成。所有方案均得到 ${formatNumber(calculation.targetPt)} PT。`
+                : `当前加成无法直接达成，可使用以下替代加成。所有方案均得到 ${formatNumber(calculation.targetPt)} PT。`,
             maxWidth: LIST_WIDTH,
         }),
         line,

@@ -86,6 +86,7 @@ pub fn solve(mode: Mode, body: &[u8], started: Instant, budget: Duration) -> Res
     let worker = match mode {
         Mode::Maximize => "--search-worker",
         Mode::PtMaximize => "--pt-search-worker",
+        Mode::ScoreRange => "--score-range-worker",
         _ => unreachable!(),
     };
     supervise(worker, body, started, deadline)

@@ -1,6 +1,7 @@
-import { getJsonAndSave } from '@/api/downloader';
+import { getJsonAndSave, getJsonAndSaveIncremental, type IncrementalMergeHooks } from '@/api/downloader';
 import { getCacheDirectory, getFileNameFromUrl } from '@/api/utils';
 import { HhwxPlayerRateLimitError, requestHhwxPlayer } from '@/api/hhwxPlayerRateLimit';
+import { getCutoffManagerUrl } from '@/config';
 import { logger } from '@/logger';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -56,11 +57,21 @@ function normalizeApiUrl(url: string): string {
   return url;
 }
 
-async function callAPIAndCacheResponse(url: string, cacheTime: number = 0, retryCount: number = 3,isForceUseCache = true,rtLevel=1, timeoutMs?: number): Promise<object> {
+async function callAPIAndCacheResponse(
+  url: string,
+  cacheTime: number = 0,
+  retryCount: number = 3,
+  isForceUseCache = true,
+  rtLevel = 1,
+  timeoutMs?: number,
+  incrementalHooks?: IncrementalMergeHooks<any>,
+): Promise<object> {
   url = normalizeApiUrl(url);
+  const cmUrl = getCutoffManagerUrl();
+  const isCutoffManagerUrl = Boolean(cmUrl && url.startsWith(`${cmUrl}/`));
   const rateLimitFn = /^https?:\/\/(?:www\.)?hhwx\.org\/api\/bandori\/player\//i.test(url)
     ? requestHhwxPlayer
-    : url.includes('api/tracker/data') || url.includes('mode=')
+    : !isCutoffManagerUrl && (url.includes('api/tracker/data') || url.includes('mode='))
       ? <T>(fn: () => Promise<T>) => limiter.run(fn)
       : undefined;
   if (debugFlags && url.includes('/api/events/all.6.json')){
@@ -69,7 +80,7 @@ async function callAPIAndCacheResponse(url: string, cacheTime: number = 0, retry
     var jsonstr = fs.readFileSync(path,'utf-8')
     return JSON.parse(jsonstr)
   }
-  return callAPIAndCacheResponseF(url, cacheTime, retryCount, isForceUseCache, rtLevel, rateLimitFn, timeoutMs);
+  return callAPIAndCacheResponseF(url, cacheTime, retryCount, isForceUseCache, rtLevel, rateLimitFn, timeoutMs, incrementalHooks);
 };
 
 async function callAPIAndCacheResponseF(
@@ -80,6 +91,7 @@ async function callAPIAndCacheResponseF(
   rtLevel = 1,
   rateLimitFn?: <T>(fn: () => Promise<T>) => Promise<T>,
   timeoutMs?: number,
+  incrementalHooks?: IncrementalMergeHooks<any>,
 ): Promise<object> {
   
   const cacheDir = getCacheDirectory(url);
@@ -124,6 +136,10 @@ async function callAPIAndCacheResponseF(
           return apiData
         }
         if(rtLevel == 1){
+          if (incrementalHooks && cacheTime <= 0) {
+            apiData = await getJsonAndSaveIncremental(url, cacheDir, fileName, incrementalHooks, { rateLimitFn, timeoutMs });
+            return apiData
+          }
           apiData = await getJsonAndSave(url, cacheDir, fileName, cacheTime, false, rateLimitFn, timeoutMs);
           return apiData
         }

@@ -86,8 +86,8 @@ export async function drawMonthlyRankingCutoffDetail(
         list.push(line);
 
         list.push(drawListMerge([
-            drawList({ key: '月榜剩余时间', text: `${changeTimePeriodFormat(cutoff.endAt - time, false)}` }),
-            drawList({ key: '更新时间', text: `${changeTimePeriodFormat(time - cutoff.latestCutoff.time, false)}前` }),
+            drawList({ key: '月榜剩余时间', text: `${changeTimePeriodFormat(Math.max(0, cutoff.endAt - time), false)}` }),
+            drawList({ key: '更新时间', text: `${changeTimePeriodFormat(Math.max(0, time - cutoff.latestCutoff.time), true)}前` }),
         ]));
         list.push(line);
 

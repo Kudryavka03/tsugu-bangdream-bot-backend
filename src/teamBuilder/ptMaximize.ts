@@ -1,5 +1,5 @@
 import { CalculationError, requestCalculation, type OptimizerResult } from './client'
-import { checkedItems, lineupCards, verify, verifyLineup, type preparePayload } from './dataPrepare'
+import { checkedItems, lineupCards, selectedAreaItemBonuses, verify, verifyLineup, type preparePayload } from './dataPrepare'
 import { ptLiveVariants, type SkillQueueNotice, type SongSelection } from './types'
 
 type Payload = Awaited<ReturnType<typeof preparePayload>>
@@ -52,10 +52,16 @@ export function requireTeammates(input: PtOptions['cooperative']) {
 
 // Match createDefaultPtMaximizeConfig / readPtMaximizeRequest in the web editor.
 // Only the saved or temporary selections may supply eventType and songs.
-export function ptMaximizeRequest(eventType: string, songs: SongSelection[], options: PtOptions = {}, supportBand?: number) {
+export function ptMaximizeRequest(
+    eventType: string,
+    songs: SongSelection[],
+    options: PtOptions = {},
+    supportBand?: number,
+    defaults?: { liveVariant?: string, minimumPersonalStat?: number },
+) {
     const variants = ptLiveVariants.get(eventType)
     if (!variants) throw new CalculationError('该活动不支持 PT 最大化。')
-    const liveVariant = options.liveVariant ?? variants[0]
+    const liveVariant = options.liveVariant ?? defaults?.liveVariant ?? variants[0]
     if (!variants.includes(liveVariant)) {
         throw new CalculationError(`本活动的演出模式仅支持：${variants.map(v => variantNames.get(v)).join('、')}。`)
     }
@@ -67,12 +73,17 @@ export function ptMaximizeRequest(eventType: string, songs: SongSelection[], opt
     }
     const request = { eventType, liveVariant, songs, missionSupportPtBonus: missionSupport(eventType, supportBand, options.missionSupportPtBonus) }
     switch (liveVariant) {
-        case 'cooperative': return {
-            ...request, minimumPersonalStat: options.minimumPersonalStat ?? 290000,
-            cooperative: {
-                teammates: requireTeammates(options.cooperative),
-                leaderSelection: options.cooperative?.leaderSelection ?? { mode: 'max_stat' },
-            },
+        case 'cooperative': {
+            const minimumPersonalStat = options.minimumPersonalStat ??
+                (defaults && 'minimumPersonalStat' in defaults ? defaults.minimumPersonalStat : 290000)
+            return {
+                ...request,
+                ...(minimumPersonalStat !== undefined && { minimumPersonalStat }),
+                cooperative: {
+                    teammates: requireTeammates(options.cooperative),
+                    leaderSelection: options.cooperative?.leaderSelection ?? { mode: 'max_stat' },
+                },
+            }
         }
         case 'versus': return { ...request, versus: { teamRank: options.versus?.teamRank ?? 0 } }
         case 'festival': return { ...request, festival: { teamRank: options.festival?.teamRank ?? 0, won: options.festival?.won ?? true } }
@@ -147,6 +158,7 @@ export function adaptPtResult(payload: Payload, liveVariant: string, result: PtR
         Number.isSafeInteger(summary.maxPt) && averagePt <= summary.maxPt)
     const items = teams[0]?.items
     const item = checkedItems(items)
+    const itemBonuses = selectedAreaItemBonuses(payload, items)
     const scoreMode = specified && result.scoreMode
     if (specified) {
         verify(Array.isArray(specified.teams) && specified.teams.length === teams.length &&
@@ -190,7 +202,7 @@ export function adaptPtResult(payload: Payload, liveVariant: string, result: PtR
     const notices = result.skillQueueNotices ?? []
     verify(Array.isArray(notices) && notices.every(n => songList.some(s => s.songId === n?.songId && s.difficulty === n.difficulty)))
     return {
-        eventId, server: payload.server, songList, team, capital: team.map(cards => cards[2]), item,
+        eventId, server: payload.server, songList, team, capital: team.map(cards => cards[2]), item, itemBonuses,
         stat: teams.map(t => t.totalStat), totalStat,
         skillQueueNotices: notices, distributions, averageScore, averagePt, minPt: summary.minPt, maxPt: summary.maxPt,
         bonus: single ? single.pointBonusBasisPoints / 100 : undefined,

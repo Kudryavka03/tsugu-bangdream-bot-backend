@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as path from 'path';
 import { Server } from '@/types/Server';
 import { logger } from './logger';
@@ -5,6 +6,13 @@ import { logger } from './logger';
 export const projectRoot: string = path.resolve(path.dirname(__dirname));
 export const assetsRootPath: string = path.join(projectRoot, '/assets');
 export const configPath: string = path.join(projectRoot, '/config');
+const bundledGameDataPath: string = path.join(__dirname, 'game-data');
+const submoduleGameDataPath: string = path.join(projectRoot, 'bangdream-optimize-portTsugu', 'var', 'game-data');
+export const gameDataFixPath: string = fs.existsSync(bundledGameDataPath)
+    ? bundledGameDataPath
+    : fs.existsSync(submoduleGameDataPath)
+        ? submoduleGameDataPath
+        : configPath;
 export const fuzzySearchPath = path.join(configPath, '/fuzzy_search_settings.json');
 export const stampCharacterMapPath = path.join(configPath, '/stampCharacterMap.json');
 export const carKeywordPath = path.join(configPath, '/car_keyword.json');
@@ -37,9 +45,10 @@ export const Bestdoriurl: string = prod?'https://bestdori.com':'https://bestdori
 export const BandoriStationurl: string = 'https://api.bandoristation.com/'; //BandoriStation网站的url
 export const HHWX_Url: string = 'https://hhwx.org'; //HHWX网站的url
 export const StarFx_Url: string = 'https://grp-speed-backend.starfreedomx.top'; //StarFx网站的url
+export const CutoffManager_Url: string = 'https://grp-cutoffs.tarinai.top'; // 国服专属自建档线数据源
 export const enablePredictedEventActivation: boolean = false; // 是否允许用预测时间判定活动已开始
-export const cutoffDataSourcePriority = ['HHWX','Bestdori','StarFX' ]
-export var preferredCutoffDataSourceName = 'StarFX'
+export const cutoffDataSourcePriority = ['CutoffManager', 'StarFX', 'HHWX', 'Bestdori']
+export var preferredCutoffDataSourceName = 'CutoffManager'
 export var USE_HHWX_SOURCE_PREFER = preferredCutoffDataSourceName == 'HHWX'
 export const extraUrl: string = 'http://127.0.0.1'; //其他功能实现
 
@@ -129,5 +138,26 @@ export function switchDataSource(){
     setPreferredCutoffDataSourceName(getNextCutoffDataSourceName())
     return 'Cutoff data source: ' + preferredCutoffDataSourceName
 }
+
+export function getCutoffManagerUrl(): string {
+    const envRaw = process.env.CUTOFF_MANAGER_URL;
+    if (envRaw === undefined) {
+        return CutoffManager_Url;
+    }
+    const raw = envRaw.trim();
+    if (!raw || /^(off|false|none|disabled)$/i.test(raw)) {
+        return '';
+    }
+    return raw.replace(/\/+$/, '');
+}
+
+export function getCutoffManagerServers(): Server[] {
+    return getCutoffManagerUrl() ? [Server.cn] : [];
+}
+
+export function isCutoffManagerServer(server: Server): boolean {
+    return server === Server.cn && Boolean(getCutoffManagerUrl());
+}
+
 
 export const queryCardIdResWithServer = 10000

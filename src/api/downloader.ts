@@ -1,11 +1,59 @@
-import axios from 'axios';
+import axios, { type AxiosRequestConfig, type AxiosResponse } from 'axios';
+import * as http from 'http';
+import * as https from 'https';
 import * as path from 'path';
 import * as fs from 'fs';
 import { logger } from '@/logger';
 import { LRUCacheAny } from '@/LRUCache';
+
+export const sharedHttpAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 20_000,
+  timeout: 55_000,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+});
+
+export const sharedHttpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 20_000,
+  timeout: 55_000,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+});
+
+export function isStaleKeepAliveSocketError(err: any): boolean {
+  if (!err || err.response) return false;
+  const code = String(err.code || '').toUpperCase();
+  if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'ERR_SOCKET_CLOSED' || code === 'ECONNABORTED') {
+    // Do not auto-retry explicit axios request timeouts (ECONNABORTED with "timeout of ...")
+    if (code === 'ECONNABORTED' && /timeout/i.test(String(err.message || ''))) return false;
+    return true;
+  }
+  return /socket hang up|ECONNRESET|EPIPE|connection reset/i.test(String(err.message || ''));
+}
+
+/**
+ * Executes an idempotent GET with pooled keep-alive agents and performs one immediate
+ * retry on stale pooled-socket disconnects (`ECONNRESET` / `socket hang up` / `EPIPE`).
+ */
+export async function axiosGetWithKeepAliveRetry<T = any>(
+  url: string,
+  config: AxiosRequestConfig = {},
+): Promise<AxiosResponse<T>> {
+  try {
+    return await axios.get<T>(url, config);
+  } catch (err) {
+    if (!isStaleKeepAliveSocketError(err)) throw err;
+    return await axios.get<T>(url, config);
+  }
+}
+
 const pendingDownloads = new Map<string, Promise<Buffer>>();
 const pendingApiRequests = new Map<string, Promise<any>>();
 const knownDirectories = new Set<string>();
+const diskWriteQueues = new Map<string, Promise<void>>();
+const fullSyncTimestamps = new Map<string, number>();
 const htmlSignature = Buffer.from("<!DOCTYPE html>");
 const resDebug = false
 const apiDebug = false
@@ -62,8 +110,11 @@ export async function download(   // GPT写的
 
     // ========== 2. 发请求（最小 catch 单元） ==========
     logger("download", `Start download for ${url}.`);
-    const response = await axios
-      .get(url, { responseType: "arraybuffer" })
+    const response = await axiosGetWithKeepAliveRetry(url, {
+        responseType: "arraybuffer",
+        httpAgent: sharedHttpAgent,
+        httpsAgent: sharedHttpsAgent,
+      })
       .catch(async (err) => {
         // 只处理 304，其他错误让外层 catch
         if (err?.response?.status === 304 && cachePath) {
@@ -226,7 +277,7 @@ export async function getJsonAndSave(
       if (isForceUseCache) {// 如果要强制使用缓存
         isReadCache = true
       }
-      else {
+      else if (cacheTime > 0) {
         const stat = await fs.promises.stat(cacheFilePath);
         const now = Date.now();
         if (now - stat.mtimeMs < cacheTime * 1000) { // 如果不是强制读取，且缓存没过期，则读取缓存
@@ -286,10 +337,18 @@ export async function getJsonAndSave(
     }
 
     const headers = eTag ? { 'If-None-Match': eTag } : {};
+    const isLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(url);
     let response;
     var tempJsonObj = undefined;
     logger('getJsonAndSave', `Start download: ${url}`)
-    const doFetch = () => axios.get(url, { headers, responseType: 'arraybuffer', timeout: timeoutMs });
+    const doFetch = () => axiosGetWithKeepAliveRetry(url, {
+      headers,
+      responseType: 'arraybuffer',
+      timeout: timeoutMs,
+      httpAgent: sharedHttpAgent,
+      httpsAgent: sharedHttpsAgent,
+      ...(isLoopback ? { proxy: false as const } : {}),
+    });
     response = await (rateLimitFn ? rateLimitFn(doFetch) : doFetch()).catch(async (error) => {
       if (error.response && error.response.status === 304) {
         logger('getJsonAndSave', 'API: ' + url + ' Bestdori is require client to using Cached data.')
@@ -317,16 +376,20 @@ export async function getJsonAndSave(
       }
     })
     if (tempJsonObj !== undefined) return tempJsonObj
-    const fileBuffer = Buffer.from(response.data, 'binary');
+    const fileBuffer = Buffer.isBuffer(response.data) ? response.data : Buffer.from(response.data);
     const fileContent = fileBuffer.toString('utf-8');
     const jsonObject = JSON.parse(fileContent);
 
     if (directory && fileName) {
-      await fs.promises.writeFile(path.join(directory, fileName), fileContent);
+      const writes: Promise<unknown>[] = [
+        fs.promises.writeFile(path.join(directory, fileName), fileContent),
+      ];
       const newETag = response.headers.etag;
       if (newETag) {
-        await fs.promises.writeFile(path.join(directory, `${fileName}.etag`), newETag);
+        writes.push(fs.promises.writeFile(path.join(directory, `${fileName}.etag`), newETag));
       }
+      await Promise.all(writes);
+      fullSyncTimestamps.set(cacheFilePath, Date.now());
     }
 
     //console.log(`Downloaded JSON data from "${url}"`);
@@ -344,6 +407,146 @@ export async function getJsonAndSave(
 
   pendingApiRequests.set(url, task);
   return task;
+}
+
+export interface IncrementalMergeHooks<T = any> {
+  getSinceTimestamp: (cached: T) => number | null;
+  mergeDelta: (cached: T, delta: any) => { merged: T; changed: boolean } | null;
+  maxIncrementalAgeMs?: number;
+}
+
+const DEFAULT_MAX_INCREMENTAL_AGE_MS = 6 * 60 * 60 * 1000;
+
+function enqueueCachePersist(cacheFilePath: string, content: string): void {
+  const prev = diskWriteQueues.get(cacheFilePath) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      const etagPath = `${cacheFilePath}.etag`;
+      await Promise.all([
+        fs.promises.writeFile(cacheFilePath, content),
+        fs.promises.rm(etagPath, { force: true }).catch(() => {}),
+      ]);
+    })
+    .catch((err) => {
+      logger('getJsonAndSaveIncremental', `Failed to persist incremental cache ${cacheFilePath}: ${err?.message || err}`);
+    })
+    .finally(() => {
+      if (diskWriteQueues.get(cacheFilePath) === next) {
+        diskWriteQueues.delete(cacheFilePath);
+      }
+    });
+  diskWriteQueues.set(cacheFilePath, next);
+}
+
+/**
+ * Incremental `?since=` fetcher for CutoffManager endpoints.
+ * Falls back transparently to full `getJsonAndSave` whenever local cache is absent,
+ * stale beyond `maxIncrementalAgeMs`, or the delta payload cannot be merged cleanly.
+ */
+export async function getJsonAndSaveIncremental<T = any>(
+  url: string,
+  directory: string | undefined,
+  fileName: string | undefined,
+  hooks: IncrementalMergeHooks<T>,
+  opts: {
+    rateLimitFn?: <R>(fn: () => Promise<R>) => Promise<R>;
+    timeoutMs?: number;
+  } = {},
+): Promise<T> {
+  if (!directory || !fileName) {
+    return await getJsonAndSave(url, directory, fileName, 0, false, opts.rateLimitFn, opts.timeoutMs);
+  }
+
+  const existingPending = pendingApiRequests.get(url);
+  if (existingPending) {
+    return existingPending;
+  }
+
+  const cacheFilePath = path.join(directory, fileName);
+  const maxAgeMs = hooks.maxIncrementalAgeMs ?? DEFAULT_MAX_INCREMENTAL_AGE_MS;
+
+  let cached: T | null = null;
+  if (await fileExists(cacheFilePath)) {
+    const lastFull = fullSyncTimestamps.get(cacheFilePath) ?? 0;
+    let isFreshEnough = lastFull > 0 && Date.now() - lastFull <= maxAgeMs;
+    if (!isFreshEnough) {
+      try {
+        const stat = await fs.promises.stat(cacheFilePath);
+        if (Date.now() - stat.mtimeMs <= maxAgeMs) {
+          isFreshEnough = true;
+          fullSyncTimestamps.set(cacheFilePath, stat.mtimeMs);
+        }
+      } catch {
+        isFreshEnough = false;
+      }
+    }
+    if (isFreshEnough) {
+      if (memoryCache.has(cacheFilePath)) {
+        cached = memoryCache.get(cacheFilePath) as T;
+      } else {
+        try {
+          cached = (await loadJson(cacheFilePath)) as T | null;
+          if (cached) memoryCache.set(cacheFilePath, cached);
+        } catch {
+          cached = null;
+        }
+      }
+    }
+  }
+
+  const sinceTs = cached ? hooks.getSinceTimestamp(cached) : null;
+  if (!cached || !sinceTs || !Number.isFinite(sinceTs) || sinceTs <= 0) {
+    return await getJsonAndSave(url, directory, fileName, 0, false, opts.rateLimitFn, opts.timeoutMs);
+  }
+
+  const inFlightAfterCheck = pendingApiRequests.get(url);
+  if (inFlightAfterCheck) {
+    return inFlightAfterCheck;
+  }
+
+  let fallbackToFull = false;
+  let task: Promise<T>;
+  task = (async () => {
+    await Promise.resolve();
+    const sep = url.includes('?') ? '&' : '?';
+    const incUrl = `${url}${sep}since=${Math.floor(sinceTs)}`;
+    const isLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(incUrl);
+    const doFetch = () => axiosGetWithKeepAliveRetry(incUrl, {
+      responseType: 'arraybuffer',
+      timeout: opts.timeoutMs,
+      httpAgent: sharedHttpAgent,
+      httpsAgent: sharedHttpsAgent,
+      ...(isLoopback ? { proxy: false as const } : {}),
+    });
+
+    const response = await (opts.rateLimitFn ? opts.rateLimitFn(doFetch) : doFetch());
+    const fileBuffer = Buffer.isBuffer(response.data) ? response.data : Buffer.from(response.data);
+    const delta = JSON.parse(fileBuffer.toString('utf-8'));
+    const mergeRes = hooks.mergeDelta(cached as T, delta);
+    if (!mergeRes) {
+      fallbackToFull = true;
+      return cached as T;
+    }
+
+    memoryCache.set(cacheFilePath, mergeRes.merged);
+    if (mergeRes.changed) {
+      await createDirIfNonExist(directory);
+      enqueueCachePersist(cacheFilePath, JSON.stringify(mergeRes.merged));
+    }
+    return mergeRes.merged;
+  })().finally(() => {
+    if (pendingApiRequests.get(url) === task) {
+      pendingApiRequests.delete(url);
+    }
+  });
+
+  pendingApiRequests.set(url, task);
+  const res = await task;
+  if (fallbackToFull) {
+    return await getJsonAndSave(url, directory, fileName, 0, false, opts.rateLimitFn, opts.timeoutMs);
+  }
+  return res;
 }
 
 

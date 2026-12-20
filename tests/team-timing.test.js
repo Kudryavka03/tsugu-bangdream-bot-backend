@@ -411,7 +411,7 @@ test('confirmation and disabled editing both return before touching the player o
         }
     } })
     stub('@/database/compositionResultDB', { compositionResultDB: class {} })
-    for (const id of ['@/view/calcResult', '@/view/hitTiming', '@/teamBuilder/dataPrepare', '@/teamBuilder/ptMaximize', '@/teamBuilder/profile', '@/teamBuilder/mainDeck']) stub(id, {})
+    for (const id of ['@/view/calcResult', '@/view/hitTiming', '@/teamBuilder/dataPrepare', '@/teamBuilder/ptMaximize', '@/teamBuilder/scoreRange', '@/teamBuilder/types', '@/teamBuilder/profile', '@/teamBuilder/mainDeck']) stub(id, {})
     const load = t.mock.fn(async () => ({ mainDeck: { cardIds: [1, 2, 3, 4, 5] } }))
     stub('@/teamBuilder/mainDeck', { loadMainDeck: load })
     const prepare = t.mock.fn(async () => regularRun().payload)

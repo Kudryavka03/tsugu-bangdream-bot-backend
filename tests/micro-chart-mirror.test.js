@@ -86,6 +86,8 @@ test('live, saved and legacy micro requests pass mirror only to display, includi
     stub('@/teamBuilder/dataPrepare', { preparePayload: prepare, adaptResult: () => ({ orders: [{}], songList: [{}] }) })
     // PT optimization loads the live catalog, which these routes do not use.
     stub('@/teamBuilder/ptMaximize', {})
+    stub('@/teamBuilder/scoreRange', {})
+    stub('@/teamBuilder/types', {})
     stub('@/teamBuilder/timingPlan', { createTimingPlan: async () => plan, timingPage: async () => ({ ...page }) })
     stub('@/teamBuilder/regularChart', { regularPage: () => ({ ...page, normal: true }) })
     stub('@/teamBuilder/mainDeck', { loadMainDeck: async () => ({}) })

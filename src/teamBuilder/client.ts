@@ -68,17 +68,88 @@ export function teamDeadline(seconds = 180) {
     return performance.now() + Math.min(seconds * 1000, requestTimeout())
 }
 
+export const MAX_TEAM_PAYLOAD_BYTES = 32 * 1024 * 1024
+
+export interface ChartMetaInput {
+    songId: number
+    difficulty: number
+    playLevel: number
+    data: unknown
+}
+
+export interface ChartMetaBatchResponse {
+    schemaVersion: number
+    durationsMillis: number[]
+    charts: Record<string, unknown>
+    unsearchable: string[]
+    errors: Array<{ key: string, message: string }>
+}
+
+function teamServerConfig() {
+    return {
+        base: (process.env.TEAM_SERVER_URL?.trim() || 'http://127.0.0.1:3100').replace(/\/+$/, ''),
+        token: process.env.TEAM_SERVER_TOKEN?.trim(),
+    }
+}
+
+export async function isTeamServerHealthy(): Promise<boolean> {
+    const { base } = teamServerConfig()
+    try {
+        const { status, data } = await axios.get(`${base}/health`, {
+            signal: AbortSignal.timeout(3000),
+            maxRedirects: 0,
+            proxy: false,
+            validateStatus: () => true,
+        })
+        return status === 200 && data?.status === 'ok'
+    } catch {
+        return false
+    }
+}
+
+export async function compileScoreRangeChartMeta(charts: ChartMetaInput[]): Promise<ChartMetaBatchResponse> {
+    const { base, token } = teamServerConfig()
+    const signal = AbortSignal.timeout(Math.min(60_000, requestTimeout()))
+    try {
+        const { status, data } = await axios.post(`${base}/v1/score-range/chart-meta`, { charts }, {
+            signal,
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+            maxRedirects: 0,
+            proxy: false,
+            maxBodyLength: MAX_TEAM_PAYLOAD_BYTES,
+            maxContentLength: MAX_TEAM_PAYLOAD_BYTES,
+            validateStatus: () => true,
+        })
+        if (status === 404) {
+            throw new CalculationError('组队计算服务版本过旧，缺少控分谱面模板接口，请更新并重启 tsugu-team-server。', 502)
+        }
+        if (status === 401 || status === 403) throw new CalculationError('组队计算服务鉴权失败，请检查服务配置', 502)
+        if (status === 413) throw new CalculationError('谱面模板编译请求过大', 413)
+        if (status === 400 || status === 422) {
+            const message = typeof data?.message === 'string' ? data.message.slice(0, 240) : '谱面模板请求无效'
+            throw new CalculationError(`谱面模板编译失败，${message}`, status)
+        }
+        if (status !== 200 || data?.status !== 'ok' || !data.data) {
+            throw new CalculationError(`组队计算服务返回异常（HTTP ${status}）`, 502)
+        }
+        return data.data
+    } catch (error) {
+        if (error instanceof CalculationError) throw error
+        if (signal.aborted) throw new CalculationError('编译控分谱面模板超时，请稍后再试', 504)
+        throw new CalculationError('无法连接组队计算服务，请稍后再试', 503)
+    }
+}
+
 export function requestCalculation(payload: object, mode?: 'maximize', deadline?: number): Promise<OptimizerResult>
 export function requestCalculation(payload: object, mode: 'pt-maximize' | 'pt-evaluate', deadline?: number): Promise<PtResult>
-export function requestCalculation(payload: object, mode: 'score-range'): Promise<ScoreRangeResult[]>
-export function requestCalculation(payload: object, mode: CalculationMode): Promise<unknown>
+export function requestCalculation(payload: object, mode: 'score-range', deadline?: number): Promise<ScoreRangeResult[]>
+export function requestCalculation(payload: object, mode: CalculationMode, deadline?: number): Promise<unknown>
 export async function requestCalculation(payload: object, mode: CalculationMode = 'maximize', deadline?: number): Promise<unknown> {
-    const base = (process.env.TEAM_SERVER_URL?.trim() || 'http://127.0.0.1:3100').replace(/\/+$/, '')
-    const token = process.env.TEAM_SERVER_TOKEN?.trim()
+    const { base, token } = teamServerConfig()
     let timeout = requestTimeout()
     const input = payload as { event?: { eventType?: string }, mainDeck?: MainDeck }
     if ((mode === 'maximize' && !input.mainDeck && (deadline !== undefined || input.event?.eventType === 'medley')) ||
-        (mode === 'pt-maximize' && deadline !== undefined)) {
+        ((mode === 'pt-maximize' || mode === 'score-range') && deadline !== undefined)) {
         timeout = Math.floor((deadline ?? teamDeadline()) - performance.now())
         // The native deadline must fire before the transport gives up, so we
         // can receive the best completed lineup and release the worker slot.
@@ -93,7 +164,8 @@ export async function requestCalculation(payload: object, mode: CalculationMode 
             headers: token ? { Authorization: `Bearer ${token}` } : {},
             maxRedirects: 0,
             proxy: false,
-            maxContentLength: 16 * 1024 * 1024,
+            maxBodyLength: MAX_TEAM_PAYLOAD_BYTES,
+            maxContentLength: MAX_TEAM_PAYLOAD_BYTES,
             validateStatus: () => true,
         })
         if (status === 429) throw new CalculationError('组队计算服务正在处理其他任务，请稍后再试', 429)

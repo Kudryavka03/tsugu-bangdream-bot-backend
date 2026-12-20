@@ -1,10 +1,20 @@
 import { callAPIAndCacheResponse, existLocalCache } from '@/api/getApi';
+import type { IncrementalMergeHooks } from '@/api/downloader';
+import {
+    fetchLatestRawBorders,
+    fetchLatestRawOverview,
+    type LatestRawBorderResponse,
+    type LatestRawOverviewResponse,
+} from '@/api/cutoffManagerData';
 import {
     Bestdoriurl,
+    CutoffManager_Url,
     HHWX_Url,
     StarFx_Url,
     clearDataSourceProblem,
     getCutoffDataSourcePreferenceOrder,
+    getCutoffManagerUrl,
+    isCutoffManagerServer,
     reportDataSourceProblem,
 } from '@/config';
 import { logger } from '@/logger';
@@ -39,12 +49,14 @@ export interface CutoffDataSourceResult<T> {
     sourceName: string;
 }
 
-type CutoffDataKind = 'tracker' | 'eventTop';
+export type CutoffDataKind = 'tracker' | 'eventTop' | 'songTracker' | 'monthlyTracker' | 'trackerTop';
 
-interface CutoffDataSourceDefinition {
+export interface CutoffDataSourceDefinition {
     name: string;
     baseUrl: string;
+    getBaseUrl?: () => string;
     supportedServers?: Server[];
+    supportedServersByKind?: Partial<Record<CutoffDataKind, Server[]>>;
     supportedKinds: CutoffDataKind[];
 }
 
@@ -59,6 +71,14 @@ interface FetchFromCutoffDataSourcesOptions<T> {
     isForceUseCache?: boolean;
     localOnly?: boolean;
     rtLevel?: number;
+    timeoutMs?: number;
+    customRequest?: (
+        url: string,
+        source: CutoffDataSourceDefinition,
+        isForceUseCache: boolean,
+        cacheTime: number,
+        retryCount: number,
+    ) => Promise<T>;
     validate?: (data: T, source: CutoffDataSourceDefinition) => boolean;
     shouldReportProblem?: (data: T, source: CutoffDataSourceDefinition) => boolean;
     selectBetter?: (current: CutoffDataSourceResult<T>, next: CutoffDataSourceResult<T>) => CutoffDataSourceResult<T>;
@@ -66,38 +86,55 @@ interface FetchFromCutoffDataSourcesOptions<T> {
     freshRetryCount?: number;
     endAt?: number;
     getLatestDataTime?: (data: T) => number;
+    incrementalHooks?: IncrementalMergeHooks<T>;
 }
 
 const cutoffDataSources: CutoffDataSourceDefinition[] = [
     {
+        name: 'CutoffManager',
+        baseUrl: CutoffManager_Url,
+        getBaseUrl: getCutoffManagerUrl,
+        supportedServers: [Server.cn],
+        supportedKinds: ['tracker', 'eventTop', 'songTracker', 'monthlyTracker', 'trackerTop'],
+    },
+    {
         name: 'StarFX',
         baseUrl: StarFx_Url,
-        supportedServers: [Server.cn,Server.jp],
+        supportedServers: [Server.cn, Server.jp],
         supportedKinds: ['tracker', 'eventTop'],
     },
     {
         name: 'HHWX',
         baseUrl: HHWX_Url,
-        supportedServers: [Server.cn],
-        supportedKinds: ['tracker'],
+        supportedServersByKind: {
+            tracker: [Server.cn],
+        },
+        supportedKinds: ['tracker', 'songTracker', 'monthlyTracker', 'trackerTop'],
     },
     {
         name: 'Bestdori',
         baseUrl: Bestdoriurl,
         supportedKinds: ['tracker', 'eventTop'],
-    }
+    },
 ];
 
 function isReportableDataSourceError(e: any) {
     return e?.response?.status != 404;
 }
 
-function getSources(kind: CutoffDataKind, server: Server) {
-    const availableSources = cutoffDataSources.filter(source => {
-        const supportsKind = source.supportedKinds.includes(kind);
-        const supportsServer = !source.supportedServers || source.supportedServers.includes(server);
-        return supportsKind && supportsServer;
-    });
+export function getCutoffSources(kind: CutoffDataKind, server: Server): CutoffDataSourceDefinition[] {
+    const availableSources = cutoffDataSources
+        .map(source => ({
+            ...source,
+            baseUrl: source.getBaseUrl ? source.getBaseUrl() : source.baseUrl,
+        }))
+        .filter(source => {
+            if (!source.baseUrl) return false;
+            const supportsKind = source.supportedKinds.includes(kind);
+            const allowedServers = source.supportedServersByKind?.[kind] ?? source.supportedServers;
+            const supportsServer = !allowedServers || allowedServers.includes(server);
+            return supportsKind && supportsServer;
+        });
     const sourceNames = getCutoffDataSourcePreferenceOrder(
         availableSources.map(source => source.name),
     );
@@ -106,23 +143,291 @@ function getSources(kind: CutoffDataKind, server: Server) {
         .filter(Boolean) as CutoffDataSourceDefinition[];
 }
 
+function normalizeTimestampMs(raw: unknown): number {
+    const value = Number(raw) || 0;
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    return value >= 1e9 && value < 1e11 ? value * 1000 : value;
+}
+
 function getLatestTime(list?: { time: number }[]) {
     if (!list || list.length == 0) return 0;
-    return list[list.length - 1].time || 0;
+    let latest = 0;
+    for (let i = 0; i < list.length; i++) {
+        const t = normalizeTimestampMs(list[i]?.time);
+        if (t > latest) latest = t;
+    }
+    return latest;
+}
+
+function hasSongCutoffPoints(data: { result?: boolean; cutoffs?: unknown } | undefined | null): boolean {
+    if (!data || data.result === false) return false;
+    const cutoffs = data.cutoffs;
+    if (Array.isArray(cutoffs)) return cutoffs.length > 0;
+    if (cutoffs && typeof cutoffs === 'object') {
+        return Object.values(cutoffs).some(arr => Array.isArray(arr) && arr.length > 0);
+    }
+    return false;
+}
+
+function getSongCutoffLatestTime(data: { result?: boolean; cutoffs?: unknown } | undefined | null): number {
+    if (!data || data.result === false) return 0;
+    const cutoffs = data.cutoffs;
+    if (Array.isArray(cutoffs)) {
+        return getLatestTime(cutoffs);
+    }
+    if (cutoffs && typeof cutoffs === 'object') {
+        let earliestTrackLatest = Infinity;
+        for (const track of Object.values(cutoffs)) {
+            if (!Array.isArray(track) || track.length === 0) continue;
+            const trackLatest = getLatestTime(track);
+            if (trackLatest > 0 && trackLatest < earliestTrackLatest) {
+                earliestTrackLatest = trackLatest;
+            }
+        }
+        return Number.isFinite(earliestTrackLatest) ? earliestTrackLatest : 0;
+    }
+    return 0;
+}
+
+async function hasLocalCache(url: string): Promise<boolean> {
+    return typeof existLocalCache === 'function' ? await existLocalCache(url) : false;
+}
+
+function mergeIncrementalCutoffList(
+    existing: CutoffPoint[],
+    delta: CutoffPoint[],
+): { merged: CutoffPoint[]; changed: boolean } {
+    if (!delta || delta.length === 0) {
+        return { merged: existing, changed: false };
+    }
+    if (existing.length > 0 && delta.length === 1) {
+        const last = existing[existing.length - 1] as CutoffPoint & { isFinal?: boolean };
+        const inc = delta[0] as CutoffPoint & { isFinal?: boolean };
+        if (
+            normalizeTimestampMs(last.time) === normalizeTimestampMs(inc.time)
+            && Number(last.ep) === Number(inc.ep)
+            && Boolean(last.isFinal) === Boolean(inc.isFinal)
+        ) {
+            return { merged: existing, changed: false };
+        }
+    }
+
+    let minDeltaMin = Infinity;
+    for (let i = 0; i < delta.length; i++) {
+        const m = Math.floor(normalizeTimestampMs(delta[i]?.time) / 60_000);
+        if (m < minDeltaMin) minDeltaMin = m;
+    }
+
+    // Keep untouched prefix strictly before the earliest incoming natural minute
+    let cutIdx = existing.length;
+    while (cutIdx > 0 && Math.floor(normalizeTimestampMs(existing[cutIdx - 1]?.time) / 60_000) >= minDeltaMin) {
+        cutIdx--;
+    }
+
+    const tailCombined = existing.slice(cutIdx).concat(delta)
+        .filter((p): p is CutoffPoint & { isFinal?: boolean } => Boolean(p && Number.isFinite(Number(p.time))))
+        .sort((a, b) => normalizeTimestampMs(a.time) - normalizeTimestampMs(b.time));
+
+    const dedupTail: CutoffPoint[] = [];
+    let i = 0;
+    while (i < tailCombined.length) {
+        const minKey = Math.floor(normalizeTimestampMs(tailCombined[i].time) / 60_000);
+        let j = i + 1;
+        while (j < tailCombined.length && Math.floor(normalizeTimestampMs(tailCombined[j].time) / 60_000) === minKey) {
+            j++;
+        }
+        let bestNormal: (CutoffPoint & { isFinal?: boolean }) | null = null;
+        let bestFinal: (CutoffPoint & { isFinal?: boolean }) | null = null;
+        for (let k = i; k < j; k++) {
+            const cand = tailCombined[k];
+            if (cand.isFinal) {
+                bestFinal = !bestFinal || normalizeTimestampMs(cand.time) >= normalizeTimestampMs(bestFinal.time)
+                    ? cand
+                    : bestFinal;
+            } else {
+                bestNormal = !bestNormal || normalizeTimestampMs(cand.time) >= normalizeTimestampMs(bestNormal.time)
+                    ? cand
+                    : bestNormal;
+            }
+        }
+        if (bestNormal && bestFinal) {
+            if (normalizeTimestampMs(bestNormal.time) <= normalizeTimestampMs(bestFinal.time)) {
+                dedupTail.push(bestNormal, bestFinal);
+            } else {
+                dedupTail.push(bestFinal, bestNormal);
+            }
+        } else if (bestNormal) {
+            dedupTail.push(bestNormal);
+        } else if (bestFinal) {
+            dedupTail.push(bestFinal);
+        }
+        i = j;
+    }
+
+    const merged = cutIdx === 0 ? dedupTail : existing.slice(0, cutIdx).concat(dedupTail);
+    return { merged, changed: true };
+}
+
+function buildFlatCutoffIncrementalHooks(): IncrementalMergeHooks<CutoffTrackerResponse> {
+    return {
+        getSinceTimestamp: cached => {
+            if (!cached || cached.result === false || !Array.isArray(cached.cutoffs) || cached.cutoffs.length === 0) {
+                return null;
+            }
+            const latest = getLatestTime(cached.cutoffs);
+            return latest > 0 ? Math.max(1, latest - 60_000) : null;
+        },
+        mergeDelta: (cached, delta) => {
+            if (!delta || delta.result === false || !Array.isArray(delta.cutoffs)) return null;
+            const prev = Array.isArray(cached.cutoffs) ? cached.cutoffs : [];
+            const res = mergeIncrementalCutoffList(prev, delta.cutoffs);
+            if (!res.changed) return { merged: cached, changed: false };
+            return { merged: { ...cached, result: true, cutoffs: res.merged }, changed: true };
+        },
+    };
+}
+
+function buildSongCutoffIncrementalHooks(): IncrementalMergeHooks<any> {
+    return {
+        getSinceTimestamp: cached => {
+            if (!hasSongCutoffPoints(cached)) return null;
+            const latest = getSongCutoffLatestTime(cached);
+            return latest > 0 ? Math.max(1, latest - 60_000) : null;
+        },
+        mergeDelta: (cached, delta) => {
+            if (!delta || delta.result === false) return null;
+            const prevCutoffs = cached?.cutoffs;
+            const incCutoffs = delta.cutoffs;
+            if (Array.isArray(incCutoffs)) {
+                if (incCutoffs.length === 0) return { merged: cached, changed: false };
+                if (!Array.isArray(prevCutoffs)) return null;
+                const res = mergeIncrementalCutoffList(prevCutoffs, incCutoffs);
+                if (!res.changed) return { merged: cached, changed: false };
+                return { merged: { ...cached, result: true, cutoffs: res.merged }, changed: true };
+            }
+            if (
+                prevCutoffs && typeof prevCutoffs === 'object' && !Array.isArray(prevCutoffs)
+                && incCutoffs && typeof incCutoffs === 'object'
+            ) {
+                let anyChanged = false;
+                const nextMap: Record<string, CutoffPoint[]> = { ...prevCutoffs };
+                for (const [songKey, incArr] of Object.entries(incCutoffs)) {
+                    if (!Array.isArray(incArr) || incArr.length === 0) continue;
+                    const existingArr = Array.isArray(nextMap[songKey]) ? nextMap[songKey] : [];
+                    const res = mergeIncrementalCutoffList(existingArr, incArr as CutoffPoint[]);
+                    if (res.changed) {
+                        nextMap[songKey] = res.merged;
+                        anyChanged = true;
+                    }
+                }
+                if (!anyChanged) return { merged: cached, changed: false };
+                return { merged: { ...cached, result: true, cutoffs: nextMap }, changed: true };
+            }
+            return null;
+        },
+    };
+}
+
+function buildTrackerTopIncrementalHooks(): IncrementalMergeHooks<{ points?: any[]; users?: any[]; result?: boolean; success?: boolean; [key: string]: any }> {
+    return {
+        getSinceTimestamp: cached => {
+            if (!cached || !Array.isArray(cached.points) || cached.points.length === 0 || !Array.isArray(cached.users) || cached.users.length === 0) {
+                return null;
+            }
+            const latest = getLatestTime(cached.points);
+            return latest > 0 ? Math.max(1, latest - 60_000) : null;
+        },
+        mergeDelta: (cached, delta) => {
+            if (!delta || delta.result === false || delta.success === false || !Array.isArray(delta.points)) {
+                return null;
+            }
+            const incPts = delta.points as Array<{ time: number; uid: number; value: number }>;
+            const incUsers = Array.isArray(delta.users) ? delta.users : [];
+            if (incPts.length === 0 && incUsers.length === 0) {
+                return { merged: cached, changed: false };
+            }
+
+            const existingPts = (Array.isArray(cached.points) ? cached.points : []) as Array<{ time: number; uid: number; value: number }>;
+            let nextPts = existingPts;
+            let ptsChanged = false;
+            if (incPts.length > 0) {
+                const incMinutes = new Set<number>();
+                for (let i = 0; i < incPts.length; i++) {
+                    incMinutes.add(Math.floor(normalizeTimestampMs(incPts[i]?.time) / 60_000));
+                }
+                let cutIdx = existingPts.length;
+                let minIncMin = Infinity;
+                for (const m of incMinutes) if (m < minIncMin) minIncMin = m;
+                while (cutIdx > 0 && Math.floor(normalizeTimestampMs(existingPts[cutIdx - 1]?.time) / 60_000) >= minIncMin) {
+                    cutIdx--;
+                }
+                const keptTail = existingPts.slice(cutIdx).filter(
+                    p => !incMinutes.has(Math.floor(normalizeTimestampMs(p?.time) / 60_000)),
+                );
+                const tailMerged = keptTail.concat(incPts).sort((a, b) => normalizeTimestampMs(a.time) - normalizeTimestampMs(b.time));
+                nextPts = cutIdx === 0 ? tailMerged : existingPts.slice(0, cutIdx).concat(tailMerged);
+                ptsChanged = true;
+            }
+
+            const existingUsers = Array.isArray(cached.users) ? cached.users : [];
+            let nextUsers = existingUsers;
+            let usersChanged = false;
+            if (incUsers.length > 0) {
+                const byUid = new Map<number, any>();
+                for (const u of existingUsers) {
+                    if (u && u.uid !== undefined) byUid.set(Number(u.uid), u);
+                }
+                for (const u of incUsers) {
+                    if (u && u.uid !== undefined) {
+                        byUid.set(Number(u.uid), u);
+                        usersChanged = true;
+                    }
+                }
+                if (usersChanged) {
+                    nextUsers = [...byUid.values()];
+                }
+            }
+
+            if (!ptsChanged && !usersChanged) {
+                return { merged: cached, changed: false };
+            }
+            return {
+                merged: { ...cached, points: nextPts, users: nextUsers },
+                changed: true,
+            };
+        },
+    };
 }
 
 async function requestData<T>(source: CutoffDataSourceDefinition, options: FetchFromCutoffDataSourcesOptions<T>, isForceUseCache: boolean, cacheTime: number, retryCount: number) {
+    const isCm = source.name === 'CutoffManager';
+    const url = options.buildUrl(source);
+    const effectiveRetryCount = isCm ? Math.min(retryCount, 1) : retryCount;
+    if (options.customRequest) {
+        return await options.customRequest(url, source, isForceUseCache, cacheTime, effectiveRetryCount);
+    }
+    const timeoutMs = isCm ? Math.min(options.timeoutMs ?? 6000, 6000) : options.timeoutMs;
+    const useIncremental = Boolean(
+        isCm
+        && !isForceUseCache
+        && !options.localOnly
+        && options.incrementalHooks
+        && ((options.rtLevel ?? 1) !== 2 || options.kind === 'monthlyTracker'),
+    );
+    const effectiveRtLevel = useIncremental ? 1 : (options.rtLevel ?? 1);
     return await callAPIAndCacheResponse(
-        options.buildUrl(source),
+        url,
         cacheTime,
-        retryCount,
+        effectiveRetryCount,
         isForceUseCache,
-        options.rtLevel ?? 1,
+        effectiveRtLevel,
+        timeoutMs,
+        useIncremental ? options.incrementalHooks : undefined,
     ) as T;
 }
 
 async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSourcesOptions<T>): Promise<CutoffDataSourceResult<T> | null> {
-    const sources = getSources(options.kind, options.server);
+    const sources = getCutoffSources(options.kind, options.server);
     const sourceNames = sources.map(source => source.name);
     let bestResult: CutoffDataSourceResult<T> | null = null;
     let preferredSourcePassed = false;
@@ -140,11 +445,29 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
         }
     };
 
+    if (!options.localOnly && isEventEnded) {
+        for (const source of sources) {
+            try {
+                if (!await hasLocalCache(options.buildUrl(source))) continue;
+                const cachedData = await requestData(source, options, true, 1 / 0, 1);
+                if ((!options.validate || options.validate(cachedData, source)) && isConfirmedEnded(cachedData)) {
+                    const cachedResult = { data: cachedData, sourceName: source.name };
+                    if (source.name == sources[0]?.name) {
+                        clearDataSourceProblem(source.name);
+                    }
+                    return cachedResult;
+                }
+            } catch {
+                // Continue scanning remaining local caches
+            }
+        }
+    }
+
     for (const source of sources) {
         try {
             // 写入实时点只校验本机已有的各源缓存。普通 forceReadCache 在缺失时仍会联网。
             if (options.localOnly) {
-                if (!await existLocalCache(options.buildUrl(source))) continue;
+                if (!await hasLocalCache(options.buildUrl(source))) continue;
                 const data = await requestData(source, options, true, Infinity, 1);
                 if (!options.validate || options.validate(data, source)) {
                     updateBestResult({ data, sourceName: source.name });
@@ -152,7 +475,7 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
                 continue;
             }
             if (isEventEnded) {
-                const hasCache = await existLocalCache(options.buildUrl(source));
+                const hasCache = await hasLocalCache(options.buildUrl(source));
                 if (hasCache) {
                     const cachedData = await requestData(source, options, true, 1 / 0, 1);
                     if (!options.validate || options.validate(cachedData, source)) {
@@ -291,6 +614,7 @@ export async function getCutoffTrackerData(params: {
     const forceReadCache = params.forceReadCache ?? false;
     const maxStaleMs = params.maxStaleMs ?? 2700000;
     const now = Date.now();
+    const isEnded = typeof params.endAt === 'number' && Number.isFinite(params.endAt) && params.endAt > 0 && now > params.endAt;
 
     return fetchFromCutoffDataSources<CutoffTrackerResponse>({
         kind: 'tracker',
@@ -301,10 +625,16 @@ export async function getCutoffTrackerData(params: {
         isForceUseCache: forceReadCache,
         localOnly: params.localOnly,
         rtLevel: 1,
-        validate: data => data != null && data.result !== false,
+        incrementalHooks: !isEnded ? buildFlatCutoffIncrementalHooks() : undefined,
+        validate: (data, source) => {
+            if (data == null || data.result === false) return false;
+            if (source.name === 'CutoffManager') {
+                return Array.isArray(data.cutoffs) && data.cutoffs.length > 0;
+            }
+            return true;
+        },
         shouldReportProblem: data => {
-            if (!params.validateFreshness) return false;
-            if (params.server != Server.cn) return false;
+            if (!params.validateFreshness || params.server !== Server.cn) return false;
             const latestTime = getLatestTime(data.cutoffs);
             if (!latestTime) return false;
             return now - latestTime >= maxStaleMs;
@@ -341,4 +671,191 @@ export async function getCutoffEventTopData(params: {
         endAt: params.endAt,
         getLatestDataTime: data => getLatestTime(data.points),
     });
+}
+
+export async function getCutoffSongTrackerData(params: {
+    server: Server;
+    eventId: number;
+    tier: number;
+    forceReadCache?: boolean;
+    validateFreshness?: boolean;
+    maxStaleMs?: number;
+    endAt?: number;
+    retryCount?: number;
+    rtLevel?: number;
+    timeoutMs?: number;
+    customRequest?: FetchFromCutoffDataSourcesOptions<any>['customRequest'];
+}): Promise<CutoffDataSourceResult<any> | null> {
+    const forceReadCache = params.forceReadCache ?? false;
+    const maxStaleMs = params.maxStaleMs ?? 45 * 60 * 1000;
+    const now = Date.now();
+    const hasEndAt = typeof params.endAt === 'number' && Number.isFinite(params.endAt) && params.endAt > 0;
+    const isEnded = hasEndAt && now > params.endAt!;
+
+    return fetchFromCutoffDataSources<any>({
+        kind: 'songTracker',
+        server: params.server,
+        buildUrl: source => `${source.baseUrl}/api/bandori/tracker/data?server=${<number>params.server}&event=${params.eventId}&type=song&tier=${params.tier}`,
+        cacheTime: forceReadCache ? Infinity : 0,
+        retryCount: params.retryCount ?? 1,
+        freshRetryCount: params.retryCount ?? 1,
+        isForceUseCache: forceReadCache,
+        rtLevel: params.rtLevel ?? 1,
+        timeoutMs: params.timeoutMs,
+        customRequest: params.customRequest,
+        incrementalHooks: !isEnded ? buildSongCutoffIncrementalHooks() : undefined,
+        validate: data => hasSongCutoffPoints(data),
+        shouldReportProblem: data => {
+            if (!params.validateFreshness || params.server !== Server.cn) return false;
+            const latest = getSongCutoffLatestTime(data);
+            if (!latest) return true;
+            if (isEnded) return latest < params.endAt!;
+            return now - latest >= maxStaleMs;
+        },
+        selectBetter: (current, next) => getSongCutoffLatestTime(next.data) > getSongCutoffLatestTime(current.data) ? next : current,
+        retryFreshWhenProblem: forceReadCache,
+        endAt: params.endAt,
+        getLatestDataTime: data => getSongCutoffLatestTime(data),
+    });
+}
+
+export async function getCutoffMonthlyTrackerData(params: {
+    server: Server;
+    eventId: number;
+    tier: number;
+    forceReadCache?: boolean;
+    endAt?: number;
+    maxStaleMs?: number;
+}): Promise<CutoffDataSourceResult<{ result: boolean; cutoffs: CutoffPoint[] }> | null> {
+    const forceReadCache = params.forceReadCache ?? false;
+    const maxStaleMs = params.maxStaleMs ?? 30 * 60 * 1000;
+    const now = Date.now();
+    const hasEndAt = typeof params.endAt === 'number' && Number.isFinite(params.endAt) && params.endAt > 0;
+    const isEnded = hasEndAt && now > params.endAt!;
+
+    if (!forceReadCache && !isEnded) {
+        const sources = getCutoffSources('monthlyTracker', params.server);
+        for (const source of sources) {
+            const url = `${source.baseUrl}/api/bandori/tracker/data?server=${<number>params.server}&event=${params.eventId}&type=monthly&tier=${params.tier}`;
+            try {
+                if (!await hasLocalCache(url)) continue;
+                const cached = await callAPIAndCacheResponse(url, Infinity, 1, true) as { result?: boolean; cutoffs?: CutoffPoint[] };
+                if (cached?.result && Array.isArray(cached.cutoffs) && cached.cutoffs.length > 0) {
+                    const latestTime = getLatestTime(cached.cutoffs);
+                    if (latestTime > 0 && now - latestTime <= maxStaleMs) {
+                        return { data: { result: true, cutoffs: cached.cutoffs }, sourceName: source.name };
+                    }
+                }
+            } catch {
+                // ignore cache read error and proceed to live fetch
+            }
+        }
+    }
+
+    return fetchFromCutoffDataSources<{ result: boolean; cutoffs: CutoffPoint[] }>({
+        kind: 'monthlyTracker',
+        server: params.server,
+        buildUrl: source => `${source.baseUrl}/api/bandori/tracker/data?server=${<number>params.server}&event=${params.eventId}&type=monthly&tier=${params.tier}`,
+        cacheTime: forceReadCache ? Infinity : 0,
+        retryCount: 3,
+        isForceUseCache: forceReadCache,
+        rtLevel: 2,
+        incrementalHooks: !isEnded ? buildFlatCutoffIncrementalHooks() as IncrementalMergeHooks<{ result: boolean; cutoffs: CutoffPoint[] }> : undefined,
+        validate: data => Boolean(data?.result && Array.isArray(data.cutoffs) && data.cutoffs.length > 0),
+        shouldReportProblem: data => !forceReadCache && (isEnded
+            ? getLatestTime(data.cutoffs) < params.endAt!
+            : now - getLatestTime(data.cutoffs) > maxStaleMs),
+        selectBetter: (current, next) => getLatestTime(next.data.cutoffs) > getLatestTime(current.data.cutoffs) ? next : current,
+        endAt: params.endAt,
+        getLatestDataTime: data => getLatestTime(data.cutoffs),
+    });
+}
+
+export async function getCutoffTrackerTopData(params: {
+    server: Server;
+    eventId: number;
+    type: 'monthly' | 'song' | 'medley';
+    songId?: number;
+    forceReadCache?: boolean;
+    retryCount?: number;
+    rtLevel?: number;
+    timeoutMs?: number;
+    validateFreshness?: boolean;
+    maxStaleMs?: number;
+    endAt?: number;
+    customRequest?: FetchFromCutoffDataSourcesOptions<{ points?: any[]; users?: any[]; result?: boolean; success?: boolean; [key: string]: any }>['customRequest'];
+}): Promise<CutoffDataSourceResult<{ points?: any[]; users?: any[]; result?: boolean; success?: boolean; [key: string]: any }> | null> {
+    const forceReadCache = params.forceReadCache ?? false;
+    const now = Date.now();
+    const maxStaleMs = params.maxStaleMs ?? 30 * 60 * 1000;
+    const hasEndAt = typeof params.endAt === 'number' && Number.isFinite(params.endAt) && params.endAt > 0;
+    const isEnded = hasEndAt && now > params.endAt!;
+
+    return fetchFromCutoffDataSources<{ points?: any[]; users?: any[]; result?: boolean; success?: boolean; [key: string]: any }>({
+        kind: 'trackerTop',
+        server: params.server,
+        buildUrl: source => {
+            if (source.name === 'CutoffManager' && params.type === 'medley') {
+                return `${source.baseUrl}/api/bandori/tracker/topdata?server=${<number>params.server}&event=${params.eventId}&type=song&song=0`;
+            }
+            let url = `${source.baseUrl}/api/bandori/tracker/topdata?server=${<number>params.server}&event=${params.eventId}&type=${params.type}`;
+            if (params.type === 'song' && params.songId != undefined) {
+                url += `&song=${params.songId}`;
+            }
+            return url;
+        },
+        cacheTime: forceReadCache ? Infinity : 0,
+        retryCount: params.retryCount ?? 3,
+        freshRetryCount: params.retryCount ?? 3,
+        isForceUseCache: forceReadCache,
+        rtLevel: params.rtLevel ?? 1,
+        timeoutMs: params.timeoutMs,
+        customRequest: params.customRequest,
+        incrementalHooks: !isEnded ? buildTrackerTopIncrementalHooks() : undefined,
+        validate: data => Boolean(
+            data && data.result !== false && data.success !== false
+            && Array.isArray(data.points) && data.points.length > 0
+            && Array.isArray(data.users) && data.users.length > 0,
+        ),
+        shouldReportProblem: data => {
+            if (!params.validateFreshness || params.server !== Server.cn) return false;
+            const latest = getLatestTime(data.points);
+            if (!latest) return true;
+            if (isEnded) return latest < params.endAt!;
+            return now - latest > maxStaleMs;
+        },
+        selectBetter: (current, next) => getLatestTime(next.data.points) > getLatestTime(current.data.points) ? next : current,
+        retryFreshWhenProblem: forceReadCache,
+        endAt: params.endAt,
+        getLatestDataTime: data => getLatestTime(data.points),
+    });
+}
+
+export async function getCutoffBorderPlayersData(params: {
+    server: Server;
+    type: 'event' | 'song' | 'monthly';
+    eventId?: number;
+    songId?: number;
+    tier?: number;
+    includeRaw?: boolean;
+}): Promise<CutoffDataSourceResult<LatestRawBorderResponse> | null> {
+    if (params.server !== Server.cn || !isCutoffManagerServer(Server.cn)) return null;
+    const live = await fetchLatestRawBorders({
+        server: Server.cn,
+        type: params.type,
+        eventId: params.eventId,
+        songId: params.songId,
+        tier: params.tier,
+        includeRaw: params.includeRaw ?? false,
+    });
+    return live ? { data: live, sourceName: 'CutoffManager' } : null;
+}
+
+export async function getCutoffBorderOverviewData(params: {
+    server: Server;
+    includeRaw?: boolean;
+}): Promise<CutoffDataSourceResult<LatestRawOverviewResponse> | null> {
+    if (params.server !== Server.cn || !isCutoffManagerServer(Server.cn)) return null;
+    const live = await fetchLatestRawOverview(Server.cn, params.includeRaw ?? false);
+    return live ? { data: live, sourceName: 'CutoffManager' } : null;
 }

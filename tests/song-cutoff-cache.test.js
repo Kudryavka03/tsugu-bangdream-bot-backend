@@ -351,3 +351,31 @@ test('a current cache entry for a later song opens the round without spending a 
     await tick(slot + 30000);
     assert.deepEqual(calls(), ['song98', 'song100', 'T20']);
 });
+
+test('ended song cache returns settled snapshots without upstream fetches and refreshes incomplete snapshots past the post-end window', async t => {
+    const endAt = at('14:59:59');
+    const preEnd = at('14:45:00');
+    const settled = at('15:15:00');
+    let now = endAt + 16 * 60 * minute;
+    let calls = 0;
+    let upstream = flat(point(preEnd, 5000));
+    const { cache } = await cacheDirectory(t, async () => {
+        calls++;
+        return upstream;
+    }, () => now);
+
+    // Seed pre-end snapshot
+    assert.deepEqual((await cache.refresh('tier')).data, flat(point(preEnd, 5000)));
+    assert.equal(calls, 1);
+
+    // Past 15h post-end with pre-end snapshot -> refreshes synchronously to fetch settled final point
+    upstream = flat(point(preEnd, 5000), point(settled, 5500));
+    const refreshed = await cache.get('tier', false, endAt);
+    assert.equal(calls, 2);
+    assert.deepEqual(refreshed, upstream);
+
+    // Now that snapshot is settled (>= endAt), subsequent reads never hit upstream even after 24h
+    now += 24 * 60 * minute;
+    assert.deepEqual(await cache.get('tier', false, endAt), upstream);
+    assert.equal(calls, 2);
+});

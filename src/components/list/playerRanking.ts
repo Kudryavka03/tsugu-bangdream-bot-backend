@@ -59,9 +59,9 @@ export async function drawPlayerRankingInList(
     const badgeImage = user.ranking > 0 && user.ranking <= 3
         ? loadAsset(async () => loadImageScoped(badgeUrl, () => downloadFileCache(badgeUrl, !options)))
         : undefined;
-    const headShotImage = user.sid == null ? undefined : loadAsset(async () => {
+    const headShotImage = user.sid == null || user.sid <= 0 ? undefined : loadAsset(async () => {
         const card = new Card(user.sid);
-        if (options && !card.isExist) return undefined;
+        if (!card.isExist) return undefined;
         return drawCardIcon({
             card,
             trainingStatus: options ? Boolean(user.strained) : user.strained != 0,
@@ -102,12 +102,18 @@ export async function drawPlayerRankingInList(
         const pixelSize = textSize * scale;
         const pixelWidth = maxWidth * scale;
         if (options) {
+            const singleLine = String(text ?? '').replace(/[\r\n]+/g, ' ');
             ctx.save();
             ctx.fillStyle = GUIDE_THEME.text;
             ctx.textBaseline = 'alphabetic';
             ctx.textAlign = rightAlign ? 'right' : 'left';
+            ctx.textWrap = false;
             setFontStyle(ctx, pixelSize, 'old');
-            ctx.fillText(text, x * scale, y * scale + pixelSize, pixelWidth);
+            const measured = ctx.measureText(singleLine).width;
+            const fitScale = measured > 0 && pixelWidth > 0 ? Math.min(1, pixelWidth / measured) : 1;
+            ctx.translate(x * scale, y * scale + pixelSize);
+            if (fitScale < 1) ctx.scale(fitScale, 1);
+            ctx.fillText(singleLine, 0, 0);
             ctx.restore();
             return;
         }

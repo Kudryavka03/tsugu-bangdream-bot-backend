@@ -138,11 +138,11 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
         //活动剩余时间
         tempTimeList.push(await drawList({
             key: '活动剩余时间',
-            text: `${changeTimePeriodFormat(cutoff.endAt - time,false)}`
+            text: `${changeTimePeriodFormat(Math.max(0, cutoff.endAt - time), false)}`
         }))
         tempTimeList.push(await drawList({
             key: '更新时间',
-            text: `${changeTimePeriodFormat((new Date().getTime()) - cutoff.latestCutoff.time)}前`
+            text: `${changeTimePeriodFormat(Math.max(0, (new Date().getTime()) - cutoff.latestCutoff.time))}前`
         }))
         list.push(drawListMerge(tempTimeList))
         list.push(line)
@@ -381,11 +381,11 @@ export async function drawCutoffDetailWithCompare(eventId: number, tier: number,
         //活动剩余时间
         tempTimeList.push(await drawList({
             key: '活动剩余时间',
-            text: `${changeTimePeriodFormat(cutoff.endAt - time,false)}`
+            text: `${changeTimePeriodFormat(Math.max(0, cutoff.endAt - time), false)}`
         }))
         tempTimeList.push(await drawList({
             key: '更新时间',
-            text: `${changeTimePeriodFormat((new Date().getTime()) - cutoff.latestCutoff.time)}前`
+            text: `${changeTimePeriodFormat(Math.max(0, (new Date().getTime()) - cutoff.latestCutoff.time))}前`
         }))
         list.push(drawListMerge(tempTimeList))
         list.push(line)

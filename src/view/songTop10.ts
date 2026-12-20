@@ -76,11 +76,11 @@ async function drawSongTopBlock(
         startAt: trackerTop.startAt,
         endAt: trackerTop.endAt,
         eventType: 'song',
-        dataSourceName: 'HHWX',
+        dataSourceName: trackerTop.dataSourceName,
     });
     await songCutoff.initFull({
         cutoffs,
-        dataSourceName: 'HHWX',
+        dataSourceName: trackerTop.dataSourceName,
         dailyIncrementDivisor: 1,
     });
     list.push(...await drawT10CutoffSummary(songCutoff, false));

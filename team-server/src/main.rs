@@ -11,10 +11,12 @@ use axum::{
     Json, Router,
 };
 use bangdream_optimize_web_wasm::WebCalculationPayload;
-use calculation::{Calculation, Mode};
+use calculation::{build_score_range_chart_meta, Calculation, ChartMetaBatchRequest, Mode};
 use serde_json::{json, Value};
 use std::{env, net::SocketAddr, sync::Arc};
 use tokio::sync::Semaphore;
+
+const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone)]
 struct App {
@@ -75,16 +77,20 @@ fn error(code: StatusCode, message: impl ToString) -> Response {
         .into_response()
 }
 
+fn is_authorized(app: &App, request: &Request) -> bool {
+    let Some(expected) = &app.authorization else {
+        return true;
+    };
+    request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .map(|h| h.as_bytes())
+        == Some(expected.as_bytes())
+}
+
 async fn calculate(State(app): State<App>, Path(mode): Path<Mode>, request: Request) -> Response {
-    if let Some(expected) = &app.authorization {
-        if request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .map(|h| h.as_bytes())
-            != Some(expected.as_bytes())
-        {
-            return error(StatusCode::UNAUTHORIZED, "invalid token");
-        }
+    if !is_authorized(&app, &request) {
+        return error(StatusCode::UNAUTHORIZED, "invalid token");
     }
     let Ok(permit) = app.jobs.try_acquire_owned() else {
         return error(StatusCode::TOO_MANY_REQUESTS, "calculator busy");
@@ -92,7 +98,7 @@ async fn calculate(State(app): State<App>, Path(mode): Path<Mode>, request: Requ
     let started = std::time::Instant::now();
     let body = match tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        to_bytes(request.into_body(), 16 * 1024 * 1024),
+        to_bytes(request.into_body(), MAX_BODY_BYTES),
     )
     .await
     {
@@ -100,7 +106,7 @@ async fn calculate(State(app): State<App>, Path(mode): Path<Mode>, request: Requ
         Ok(Err(_)) => {
             return error(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "cannot read payload (16 MiB limit)",
+                "cannot read payload (32 MiB limit)",
             )
         }
         Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "request body timeout"),
@@ -127,6 +133,37 @@ async fn calculate(State(app): State<App>, Path(mode): Path<Mode>, request: Requ
     .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "calculation failed"))
 }
 
+async fn score_range_chart_meta(State(app): State<App>, request: Request) -> Response {
+    if !is_authorized(&app, &request) {
+        return error(StatusCode::UNAUTHORIZED, "invalid token");
+    }
+    let body = match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        to_bytes(request.into_body(), MAX_BODY_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) => {
+            return error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "cannot read payload (32 MiB limit)",
+            )
+        }
+        Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "request body timeout"),
+    };
+    let batch: ChartMetaBatchRequest = match serde_json::from_slice(&body) {
+        Ok(input) => input,
+        Err(err) => return error(StatusCode::BAD_REQUEST, err),
+    };
+    tokio::task::spawn_blocking(move || match build_score_range_chart_meta(batch) {
+        Ok(result) => Json(json!({"status":"ok", "data":result})).into_response(),
+        Err(err) => error(StatusCode::UNPROCESSABLE_ENTITY, err),
+    })
+    .await
+    .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "chart meta build failed"))
+}
+
 fn simd() -> &'static str {
     #[cfg(target_arch = "x86_64")]
     if std::is_x86_feature_detected!("avx2") {
@@ -150,6 +187,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
         Some("--search-worker") => search_worker::worker(Mode::Maximize),
         Some("--pt-search-worker") => search_worker::worker(Mode::PtMaximize),
+        Some("--score-range-worker") => search_worker::worker(Mode::ScoreRange),
         _ => serve(),
     }
 }
@@ -174,6 +212,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     }
     let app = Router::new()
         .route("/health", get(health))
+        .route("/v1/score-range/chart-meta", post(score_range_chart_meta))
         .route("/v1/{mode}/from-data", post(calculate))
         .with_state(App {
             jobs: Arc::new(Semaphore::new(concurrency)),

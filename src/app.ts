@@ -31,6 +31,7 @@ import { cutoffDetailRouter } from '@/routers/cutoffDetail';
 import { cutoffListOfRecentEventRouter } from '@/routers/cutoffListOfEvent';
 import { cutoffAllRouter } from '@/routers/cutoffAll';
 import { cutoffSongRouter } from '@/routers/cutoffSong';
+import { cutoffBorderRouter } from '@/routers/cutoffBorder';
 import { cutoffCacheRouter } from '@/routers/cutoffCache';
 import { currentEventsRouter } from '@/routers/currentEvents';
 import { songChartRouter } from '@/routers/songChart'; 1
@@ -74,6 +75,8 @@ import { warmStampEventIndex } from '@/types/Stamp';
 import { warmSongChart } from '@/view/songChart';
 import { createLegacyTsuguApp } from '@/routers/legacyTsugu';
 import { startSongCutoffSchedule } from '@/api/songCutoffSchedule';
+import { startCutoffManagerKeepAlive } from '@/api/cutoffManagerData';
+import { startScoreRangeChartMetaSchedule } from '@/teamBuilder/scoreRangeCharts';
 
 
 
@@ -128,6 +131,7 @@ const extensionRoutes = {
     '/songAudio': songAudioRouter,
     '/songDiff': songDiffRouter,
     '/cutoffSong': cutoffSongRouter,
+    '/cutoffBorder': cutoffBorderRouter,
     '/cutoffCache': cutoffCacheRouter,
     '/currentEvents': currentEventsRouter,
     '/eventSettlement': createEventSettlementRouter(),
@@ -217,6 +221,8 @@ function measureLag(interval = 350) {
   measureLag();
   if (isMainThread) {
     startSongCutoffSchedule();
+    startCutoffManagerKeepAlive();
+    startScoreRangeChartMetaSchedule();
     void warmSongChart().catch(error => logger('songChart', error));
     startRemoteConfigSync({
       onUpdated: () => reloadLocalConfigFiles(true),

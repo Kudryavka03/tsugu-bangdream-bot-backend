@@ -216,3 +216,48 @@ export function ptRequest(options: PtOptions, server: Server, evaluate: boolean,
     }
     return request
 }
+
+export function autoMultiplier(value: unknown): 0.5 | 0.75 {
+    const normalized = String(value ?? '').trim().replace(/^[x×]/i, '')
+    if (normalized === '0.5' || normalized === '0.50') return 0.5
+    if (normalized === '0.75') return 0.75
+    throw new TeamError('Auto 倍率仅支持 0.5 或 0.75。')
+}
+
+export function scoreRangeArguments(
+    input: string[],
+    options: { eventId?: number, auto?: string, support?: number },
+    source?: string,
+) {
+    if ((source?.match(/(?:^|\s)(?:-a|--auto|--multiplier)(?=\s|=|$)/g)?.length ?? 0) > 1) {
+        throw new TeamError('请只填写一次 Auto 倍率。')
+    }
+    if ((source?.match(/(?:^|\s)(?:-e|--event)(?=\s|=|$)/g)?.length ?? 0) > 1) {
+        throw new TeamError('请只指定一个活动 ID。')
+    }
+    const { args: afterSupport, support } = supportArguments(input, options.support, source)
+    const args: string[] = []
+    let eventId = options.eventId
+    let autoBaseMultiplier = options.auto === undefined ? undefined : autoMultiplier(options.auto)
+    for (let i = 0; i < afterSupport.length; i++) {
+        const token = afterSupport[i]
+        const multMatch = /^(?:auto)?(?:基础)?倍率[=:：]?(.*)$/i.exec(token)
+            ?? /^(?:auto|×|x)[=:：]?(\d+(?:\.\d+)?)$/i.exec(token)
+        if (multMatch) {
+            if (autoBaseMultiplier !== undefined) throw new TeamError('请只填写一次 Auto 倍率。')
+            const raw = multMatch[1] || afterSupport[++i]
+            if (!raw) throw new TeamError('Auto 倍率仅支持 0.5 或 0.75。')
+            autoBaseMultiplier = autoMultiplier(raw)
+            continue
+        }
+        const eventMatch = /^活动(?:id|序号)?[=:：]?(.*)$/i.exec(token)
+        if (eventMatch) {
+            if (eventId !== undefined) throw new TeamError('请只指定一个活动 ID。')
+            const raw = eventMatch[1] || afterSupport[++i]
+            eventId = integer(raw, '活动 ID')
+            continue
+        }
+        args.push(token)
+    }
+    return { args, eventId, autoBaseMultiplier, support }
+}

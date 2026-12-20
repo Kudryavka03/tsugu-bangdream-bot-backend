@@ -213,13 +213,15 @@ function ptResult(result: Row, songs: Row[], evaluate: boolean, supportBand?: nu
     return lines
 }
 
-function rangeResult(data: unknown) {
+function rangeResult(data: unknown, autoBaseMultiplier?: number) {
     requireResult(Array.isArray(data))
-    if (!data.length) return '所选谱面和卡池没有可用的控分方案，请更换曲目、难度或目标 PT。'
-    const lines = [`Auto 控分 · 还需 ${integer(row(data[0]).targetDeltaPt)} PT，请按卡牌顺序从左到右摆放。`]
+    if (!data.length) return '当前活动和卡池没有可用的控分方案，请检查卡池、Auto 倍率或目标 PT。'
+    const lines = [`Auto 控分${autoBaseMultiplier ? `（×${autoBaseMultiplier}）` : ''} · 还需 ${integer(row(data[0]).targetDeltaPt)} PT，请按卡牌顺序从左到右摆放。`]
     for (const [i, value] of data.slice(0, 3).entries()) {
         const plan = row(value)
-        lines.push(`方案 ${i + 1} · ${integer(plan.playCount, 1)} 局 · 共 ${integer(plan.totalFireCost)} 火 · 综合力 ${integer(plan.totalStat)}`,
+        const bonus = typeof plan.pointBonusBasisPoints === 'number' && Number.isSafeInteger(plan.pointBonusBasisPoints) && plan.pointBonusBasisPoints > 0
+            ? ` · 活动 PT 加成 +${plan.pointBonusBasisPoints / 100}%` : ''
+        lines.push(`方案 ${i + 1} · ${integer(plan.playCount, 1)} 局 · 共 ${integer(plan.totalFireCost)} 火 · 综合力 ${integer(plan.totalStat)}${bonus}`,
             `卡牌 ${cards(plan.teamCardIds).join(',')} · 道具 ${equipment(plan.items)}`)
         for (const play of rows(plan.plays)) {
             const cost = fireCosts.get(integer(play.fireMultiplier))
@@ -230,9 +232,9 @@ function rangeResult(data: unknown) {
     return lines.join('\n')
 }
 
-export function formatTeamResult(mode: TeamMode, data: unknown, supportBand?: number): string {
+export function formatTeamResult(mode: TeamMode, data: unknown, supportBand?: number, autoBaseMultiplier?: number): string {
     try {
-        if (mode === 'score-range') return rangeResult(data)
+        if (mode === 'score-range') return rangeResult(data, autoBaseMultiplier)
         const result = row(data)
         const songs = rows(result.songs)
         requireResult(songs.length === (result.eventType === 'medley' ? 3 : 1))

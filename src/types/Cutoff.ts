@@ -464,7 +464,8 @@ export class Cutoff {
                 }
             }
         }
-        // 缺少 03:45 采样点时，用此前一小时内最接近的记录作为近似日界点。
+        const cutoffLastDataDays = this.getDaysOfEvent(this.cutoffs[this.cutoffs.length - 1].time)   // 最后一个数据的天数
+        // 缺少 03:45 采样点时，用此前一小时内最接近的记录作为近似日界点（仅补已经跨日的历史天，避免 02:45~03:44 误标进行中的当天）。
         const approximateDays = new Set<number>()
         const recordedDays = new Set(time.map(timestamp => this.getDaysOfEvent(timestamp)))
         const fallback = new Map<number, { score: number; time: number }>()
@@ -474,7 +475,7 @@ export class Cutoff {
             const minuteOfDay = date.getUTCHours() * 60 + date.getUTCMinutes()
             if (minuteOfDay < 2 * 60 + 45 || minuteOfDay >= 3 * 60 + 45) continue
             const day = this.getDaysOfEvent(timestamp)
-            if (recordedDays.has(day)) continue
+            if (day >= cutoffLastDataDays || recordedDays.has(day)) continue
             const previous = fallback.get(day)
             if (!previous || timestamp > previous.time) fallback.set(day, { score: c.ep, time: timestamp })
         }
@@ -492,7 +493,6 @@ export class Cutoff {
         let dailyIncrementInvaildDays:number[]  = []
         let scoreFinal:number[] = []
         var j = 0   // 临时天数存放
-        var cutoffLastDataDays = this.getDaysOfEvent(this.cutoffs[this.cutoffs.length-1].time)   // 最后一个数据的天数
         // 头处理
         if (score.length == 0){
             for (var i = 0;i<=this.getDaysOfEvent(this.cutoffs[this.cutoffs.length-1].time);i++){

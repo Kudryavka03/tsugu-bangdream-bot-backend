@@ -2,7 +2,7 @@ import { drawCutoffSongsDetail } from '@/view/cutoffSong';
 import { drawCutoffSongAll } from '@/view/cutoffSongAll';
 import { drawSongTop10 } from '@/view/songTop10';
 import { Server, getServerByServerId, isServer } from '@/types/Server';
-import { Event, getLatestSongRankingEventId, hasSongRanking } from '@/types/Event';
+import { Event, getLatestSongRankingEventId, getResolvedEventTimeWindow, hasSongRanking } from '@/types/Event';
 import { Song } from '@/types/Song';
 import { getSongCutoffData, getSongCutoffPoints, songCutoffTiers, type SongCutoffData } from '@/api/songCutoffData';
 import { serverNameFullList } from '@/config';
@@ -93,11 +93,13 @@ export async function commandCutoffSong(
     }
     const serverSongIds = event.getSongIds(mainServer);
     let songIds = serverSongIds.length > 0 ? serverSongIds : event.getSongIds(Server.jp);
+    const resolvedWindow = getResolvedEventTimeWindow(event, mainServer);
+    const eventEndAt = resolvedWindow?.endAt ?? event.endAt[mainServer];
     let trackerData: SongCutoffData | undefined;
     const discoveryTier = normalizedTier === 'all' || normalizedTier <= 10 ? 20 : normalizedTier;
     if (!unsupported && !isMedley && songIds.length === 0 && mainServer === Server.cn &&
         event.startAt[mainServer] != null && event.startAt[mainServer] <= Date.now()) {
-        trackerData = await getSongCutoffData(mainServer, selectedEventId, discoveryTier)
+        trackerData = await getSongCutoffData(mainServer, selectedEventId, discoveryTier, eventEndAt)
             .catch(() => undefined);
         if (trackerData?.cutoffs && !Array.isArray(trackerData.cutoffs)) {
             songIds = Object.keys(trackerData.cutoffs).map(Number).filter(id =>

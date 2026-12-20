@@ -40,14 +40,23 @@ export async function drawCutoffSongAll(
     const pointsFor = (data: SongCutoffData) => getSongCutoffPoints(data, isMedley, songId, allowFlatCutoffs);
     const topHistory = getSongTopHistory(event, mainServer, songId);
     const results = await Promise.allSettled(songOverviewTiers.map(async tier => {
-        const points = tier === 1 ? (await topHistory).t1 : tier === 10 ? (await topHistory).cutoffs
-            : pointsFor(lookup?.tier === tier ? lookup.data : await getSongCutoffData(mainServer, event.eventId, tier));
+        let points;
+        let dataSourceName = 'HHWX';
+        if (tier === 1 || tier === 10) {
+            const history = await topHistory;
+            points = tier === 1 ? history.t1 : history.cutoffs;
+            dataSourceName = history.sourceName ?? 'HHWX';
+        } else {
+            const tierData = lookup?.tier === tier ? lookup.data : await getSongCutoffData(mainServer, event.eventId, tier, endAt);
+            points = pointsFor(tierData);
+            dataSourceName = tierData?.sourceName ?? 'HHWX';
+        }
         if (points.length === 0) return undefined;
 
         const cutoff = new Cutoff(event.eventId, mainServer, tier, {
-            startAt, endAt, eventType: 'song', dataSourceName: 'HHWX',
+            startAt, endAt, eventType: 'song', dataSourceName,
         });
-        await cutoff.initFull({ cutoffs: points, dailyIncrementDivisor: 1 });
+        await cutoff.initFull({ cutoffs: points, dataSourceName, dailyIncrementDivisor: 1 });
         return cutoff;
     }));
     const cutoffs = new Map<number, Cutoff>();

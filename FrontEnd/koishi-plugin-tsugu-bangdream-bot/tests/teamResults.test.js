@@ -168,13 +168,15 @@ test('Auto target plans keep their card order, convert fire multipliers and limi
         ...team, targetDeltaPt: 3100, playCount: 4, totalFireCost: 6,
         plays: [1, 5, 10, 15].map(m => ({ ...song, fireMultiplier: m, count: 1, pt: 100 * m })),
     }
-    const out = formatTeamResult('score-range', [plan, plan, plan, plan])
-    assert.match(out, /还需 3100 PT/)
+    const out = formatTeamResult('score-range', [plan, plan, plan, plan], undefined, 0.75)
+    assert.match(out, /Auto 控分（×0\.75） · 还需 3100 PT/)
     assert.match(out, /卡牌 2,1,3,5,4/)
     assert.match(out, /每局 0 火、100 PT × 1 局/)
     assert.match(out, /每局 3 火、1500 PT × 1 局/)
     assert.equal(out.match(/方案 \d/g).length, 3)
-    assert.match(formatTeamResult('score-range', []), /没有可用/)
+    assert.doesNotMatch(out, /活动 PT 加成/)
+    assert.match(formatTeamResult('score-range', [{ ...plan, pointBonusBasisPoints: 1250 }]), /综合力 302324 · 活动 PT 加成 \+12\.5%/)
+    assert.match(formatTeamResult('score-range', []), /当前活动和卡池没有可用/)
 })
 
 test('malformed payloads never emit an unusable team, NaN or an undefined field', () => {

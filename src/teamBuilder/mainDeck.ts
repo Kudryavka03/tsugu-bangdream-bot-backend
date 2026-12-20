@@ -1,7 +1,7 @@
 import { Player } from '@/types/Player'
 import type { Server } from '@/types/Server'
 import { importMainBand, TeamProfileError } from './profile'
-import { localAreaItemId, playerDetail, type MainDeck } from './types'
+import { kernelAreaItemId, playerDetail, type MainDeck } from './types'
 
 type Profile = Player['profile']
 const unavailable = '暂时无法获取最新状态，请稍后重试。'
@@ -66,7 +66,7 @@ export async function mainDeckPlayer(profile: Profile) {
         if (!Number.isInteger(id) || id < 1 || !Number.isInteger(level) || level < 0) {
             throw new TeamProfileError('区域道具数据不完整，请稍后重试。')
         }
-        if (level > 0) player.areaItem[localAreaItemId(id)] = { level }
+        if (level > 0) player.areaItem[kernelAreaItemId(id)] = { level }
     }
     return player
 }

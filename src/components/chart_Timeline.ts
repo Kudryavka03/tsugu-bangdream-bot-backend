@@ -6,7 +6,7 @@ import { assetsRootPath } from '@/config';
 import { assetErrorImageBuffer } from '@/image/utils';
 import { detachCanvasForChartDestroy, disposeChartButKeepingCanvas } from './utils';
 import { Server } from '@/types/Server';
-import { getDateByServerTimezone } from './list/time';
+import { getDateByServerTimezone, getServerUtcOffset } from './list/time';
 import { GUIDE_THEME } from '@/image/theme';
 
 // 2. 注册 Chart.js 所有组件
@@ -40,9 +40,59 @@ interface drawTimeLineChartOptions {
   data: {
     datasets: any[];
   };
-  server?:Server;
+  server: Server;
   leftYAxis?: TimelineYAxisRange;
   rightYAxis?: RightYAxisOptions;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Build daily tick positions aligned to midnight in the target server's timezone. */
+export function buildTimelineDayTicks(
+  minTs: number,
+  maxTs: number,
+  server: Server,
+  maxTicks = 14,
+): { value: number }[] {
+  if (!Number.isFinite(minTs) || !Number.isFinite(maxTs) || maxTs <= minTs) {
+    return [];
+  }
+  const offsetMs = getServerUtcOffset(server) * 60 * 60 * 1000;
+  const firstDay = Math.ceil((minTs + offsetMs) / DAY_MS);
+  const lastDay = Math.floor((maxTs + offsetMs) / DAY_MS);
+  const totalDays = lastDay - firstDay + 1;
+  if (totalDays <= 0) {
+    return [];
+  }
+  const stepDays = totalDays <= maxTicks ? 1 : Math.ceil(totalDays / Math.min(10, maxTicks));
+  const ticks: { value: number }[] = [];
+  for (let day = firstDay; day <= lastDay; day += stepDays) {
+    ticks.push({ value: day * DAY_MS - offsetMs });
+  }
+  return ticks;
+}
+
+/** Build daily tick positions at exact 24-hour elapsed intervals from 0. */
+export function buildElapsedDayTicks(
+  minTs: number,
+  maxTs: number,
+  maxTicks = 14,
+): { value: number }[] {
+  if (!Number.isFinite(minTs) || !Number.isFinite(maxTs) || maxTs <= minTs) {
+    return [];
+  }
+  const firstDay = Math.max(0, Math.ceil(minTs / DAY_MS));
+  const lastDay = Math.floor(maxTs / DAY_MS);
+  const totalDays = lastDay - firstDay + 1;
+  if (totalDays <= 0) {
+    return [];
+  }
+  const stepDays = totalDays <= maxTicks ? 1 : Math.ceil(totalDays / Math.min(10, maxTicks));
+  const ticks: { value: number }[] = [];
+  for (let day = firstDay; day <= lastDay; day += stepDays) {
+    ticks.push({ value: day * DAY_MS });
+  }
+  return ticks;
 }
 
 export const MAX_CHART_POINTS_PER_DATASET = 1000
@@ -215,7 +265,6 @@ export async function drawTimeLineChart(
   const ctx = canvas.getContext('2d');
   //console.log(start,end)
   // scales options
-  let days = 0
   let xOptions = {}
   if (!setStartToZero){
     xOptions = {
@@ -228,6 +277,10 @@ export async function drawTimeLineChart(
           display: !setStartToZero,
           border: { color: GUIDE_THEME.border },
           grid: { color: GUIDE_THEME.border, drawTicks: false },
+          afterBuildTicks(scale: any) {
+            const ticks = buildTimelineDayTicks(minTs, maxTs, server);
+            if (ticks.length > 0) scale.ticks = ticks;
+          },
           ticks: {
             color: GUIDE_THEME.muted,
             font: { family: GUIDE_THEME.fontFamily, size: 16 },
@@ -252,14 +305,17 @@ export async function drawTimeLineChart(
           display: true,
           border: { color: GUIDE_THEME.border },
           grid: { color: GUIDE_THEME.border, drawTicks: false },
+          afterBuildTicks(scale: any) {
+            const ticks = buildElapsedDayTicks(minTs, maxTs);
+            if (ticks.length > 0) scale.ticks = ticks;
+          },
           ticks: {
             color: GUIDE_THEME.muted,
             font: { family: GUIDE_THEME.fontFamily, size: 16 },
             padding: 10,
             callback(value: any) {
-              const date = new Date(value);
-              const day = date.getUTCDate();
-              return [`Day${day+1}`];
+              const day = Math.floor(Math.max(0, Number(value)) / DAY_MS);
+              return [`Day${day + 1}`];
             },
           },
         }

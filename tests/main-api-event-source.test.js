@@ -266,7 +266,10 @@ test('refresh uses the supplemental CN schedule for 查活动, ycx 1000 and gb 1
     assert.deepEqual(await post('/cutoffSong', { tier: 1000, suggestTier: true }), [
         { type: 'text', text: `错误: 第 ${sourceOnlyId} 期活动没有歌曲数据` },
     ]);
-    assert.deepEqual(songTrackerRequests, [{ eventId: sourceOnlyId, server: cn, tier: 1000 }]);
+    assert.deepEqual(songTrackerRequests, [
+        { eventId: sourceOnlyId, server: cn, tier: 1000 },
+        { eventId: sourceOnlyId, server: cn, tier: 1000 },
+    ]); // CutoffManager -> HHWX fallback when { result: false }
 
     sourceOnlyTrackerAvailable = true;
     songTrackerRequests.length = 0;

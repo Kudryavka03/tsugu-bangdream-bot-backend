@@ -6,19 +6,20 @@ import { middleware } from '@/routers/middleware'
 import { newCalculationId, type TeamRunDB } from '@/database/teamRunDB'
 import { calculateTeamRun, matchesSelection, selectedPayload, teamTextResult, timeSelectedTeams, type TeamRun } from '@/teamBuilder/teamRun'
 import { adaptPtResult, calculatePtTeam, missionSupport, ptMaximizeRequest, requireTeammates, type PtDisplay } from '@/teamBuilder/ptMaximize'
-import { adaptScoreRange } from '@/teamBuilder/scoreRange'
+import { adaptScoreRange, scoreRangeRequest } from '@/teamBuilder/scoreRange'
 import { PlayerDB } from '@/database/playerDB'
 import { compositionResultDB } from '@/database/compositionResultDB'
 import { CalculationError, CalculationOptions, CalculationMode, calculationModes, requestCalculation, teamDeadline, validTeamBudget } from '@/teamBuilder/client'
-import { getPresentEvent } from '@/types/Event'
+import { Event, getPresentEvent } from '@/types/Event'
 import { TeamProfileError } from '@/teamBuilder/profile'
-import { adaptResult, preparePayload } from '@/teamBuilder/dataPrepare'
+import { adaptResult, checkCard, preparePayload } from '@/teamBuilder/dataPrepare'
 import { drawPtResult, drawResult, drawScoreRange } from '@/view/calcResult'
 import { drawHitTiming, microOutputWidth } from '@/view/hitTiming'
 import { createTimingPlan, timingPage, type TimingPlan } from '@/teamBuilder/timingPlan'
 import { regularPage } from '@/teamBuilder/regularChart'
 import { selectMicroSongs, microSongName, type MicroRequest } from '@/teamBuilder/microSongs'
 import type { buildResult, playerDetail } from '@/teamBuilder/types'
+import { ptLiveVariants } from '@/teamBuilder/types'
 import { placementAdvice, timingText } from '@/teamBuilder/timingText'
 import { Song } from '@/types/Song'
 import { authorizeTeamClient } from '@/teamBuilder/authorization'
@@ -336,6 +337,7 @@ router.post('/:mode', [
     ...commonChecks, ...displayChecks,
     param('mode').isIn([...calculationModes]),
     body('image').optional().isBoolean().toBoolean(),
+    body('budgetSeconds').optional().custom(validTeamBudget).withMessage('计算时限应为 20 至 300 之间的整数秒。'),
     body('request').optional().isObject(),
     body('songs').optional().isArray({ min: 1, max: 16 }),
     body('songs.*.songId').isInt({ min: 1 }).toInt(),
@@ -347,6 +349,31 @@ router.post('/:mode', [
         const timed = mode === 'maximize' && hitTiming
         const ptImageRequested = mode !== 'maximize' && req.body.image
         if (timed || ptImageRequested) await checkBinding(playerId, mainServer, req.body.binding)
+        if (mode === 'score-range') {
+            const player = await playerDB.getPlayer(playerId)
+            player.currentEvent = eventId || player.currentEvent || getPresentEvent(mainServer)?.eventId
+            if (!player.currentEvent) throw new TeamProfileError('请指定活动序号')
+            const event = new Event(player.currentEvent)
+            if (!event.isExist) throw new CalculationError('活动不存在')
+            if (!ptLiveVariants.has(event.eventType)) throw new CalculationError(`活动 ${player.currentEvent} 不支持该计算模式`)
+            const cardError = checkCard(player, event.eventType, true)
+            if (cardError) throw new CalculationError(cardError)
+            const rangeReq = scoreRangeRequest(event.eventType, mainServer, request, req.body.supportBand)
+            const payload = await preparePayload(player, mainServer, {}, mode, songs, event)
+            const result = await requestCalculation(
+                { ...payload, request: rangeReq.kernel },
+                mode,
+                teamDeadline(req.body.budgetSeconds ?? 180),
+            )
+            if (ptImageRequested) {
+                const display = adaptScoreRange(payload, rangeReq.display, result, req.body.supportBand)
+                const items = listToBase64Old(await drawScoreRange(display, req.body.useEasyBG ?? true, req.body.compress ?? true))
+                res.json({ status: 'ok', data: { items } })
+                return
+            }
+            res.json({ status: 'ok', data: result })
+            return
+        }
         const selection = songs
             ? await playerDB.getPlayer(playerId)
             : await playerDB.updCurrentEvent(playerId, mainServer, eventId)
@@ -365,29 +392,43 @@ router.post('/:mode', [
 
         const eventType = payload.event.eventType
         const { supportBand } = req.body
-        const params = {
-            liveVariant: eventType === 'medley' ? 'medley' : 'solo',
-            ...request,
-            ...(mode !== 'maximize' && { missionSupportPtBonus: missionSupport(eventType, supportBand, request.missionSupportPtBonus) }),
-            eventType,
-            songs: payload.player.eventSongs[player.currentEvent],
-        }
-        if (mode === 'pt-maximize' && params.liveVariant === 'cooperative') requireTeammates(params.cooperative)
-        if (ptImageRequested && mode === 'score-range') {
-            const result = await requestCalculation({ ...payload, request: params }, mode)
-            const display = adaptScoreRange(payload, params, result, supportBand)
-            const items = listToBase64Old(await drawScoreRange(display, req.body.useEasyBG ?? true, req.body.compress ?? true))
-            res.json({ status: 'ok', data: { items } })
-            return
-        }
+        const deadline = req.body.budgetSeconds !== undefined
+            ? teamDeadline(req.body.budgetSeconds)
+            : (mode === 'pt-maximize' ? teamDeadline(180) : undefined)
+        const params = mode === 'pt-maximize'
+            ? ptMaximizeRequest(
+                eventType,
+                payload.player.eventSongs[player.currentEvent],
+                request,
+                supportBand,
+                {
+                    liveVariant: eventType === 'medley'
+                        ? 'medley'
+                        : request.cooperative !== undefined
+                            ? 'cooperative'
+                            : request.versus !== undefined
+                                ? 'versus'
+                                : request.festival !== undefined
+                                    ? 'festival'
+                                    : 'solo',
+                    minimumPersonalStat: undefined,
+                },
+            )
+            : {
+                liveVariant: eventType === 'medley' ? 'medley' : 'solo',
+                ...request,
+                ...(mode !== 'maximize' && { missionSupportPtBonus: missionSupport(eventType, supportBand, request.missionSupportPtBonus) }),
+                eventType,
+                songs: payload.player.eventSongs[player.currentEvent],
+            }
         if (ptImageRequested) {
             const display = mode === 'pt-evaluate'
                 ? adaptPtResult(payload, params.liveVariant, await requestCalculation({ ...payload, request: params }, mode), supportBand, params)
-                : (await calculatePtTeam(payload, params, { supportBand })).display
+                : (await calculatePtTeam(payload, params, { deadline, supportBand })).display
             res.json({ status: 'ok', data: { items: await ptImage(display, req.body) } })
             return
         }
-        const data = await requestCalculation({ ...payload, request: params }, mode)
+        const data = await requestCalculation({ ...payload, request: params }, mode, deadline)
         res.json({ status: 'ok', data })
     } catch (error) {
         if (error instanceof TeamProfileError || error instanceof CalculationError) {

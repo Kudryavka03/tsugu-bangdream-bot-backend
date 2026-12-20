@@ -271,7 +271,7 @@ export async function drawCutoffEventTopChart(
         colorNumber++
     }
     var data = { datasets: datasets }
-    return await drawTimeLineChart({ data, start: CutoffEventTop.startAt, end: CutoffEventTop.endAt, setStartToZero, leftYAxis }, true,w,h)
+    return await drawTimeLineChart({ data, start: CutoffEventTop.startAt, end: CutoffEventTop.endAt, setStartToZero, server, leftYAxis }, true,w,h)
 }
 // 歌榜仅展示各档位实测分数相对 T1 的占比。
 export async function drawCutoffChartSongAll(cutoffList: Cutoff[], t1: number | undefined) {

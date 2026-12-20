@@ -24,8 +24,8 @@ const areaItemSlots = [
     [21, 22, 23, 24, 25, 77, 87, 94, 100],  // Studio back right
     [26, 27, 28, 29, 30, 78, 88, 95, 102],  // Poster
     [31, 32, 33, 34, 35, 79, 89, 96, 103],  // Flyer
-    [56, 57, 58, 60, 61, 62],               // Recommended menu
-    [66, 67, 69, 70, 71],                   // Center space
+    [56, 57, 58, 60, 59, 72],               // Recommended menu
+    [66, 67, 69, 70, 68],                   // Center space
     [80, 81, 82]                           // Magazine rack
 ] as const
 

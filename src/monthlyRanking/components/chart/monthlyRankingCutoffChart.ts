@@ -57,6 +57,7 @@ export async function drawMonthlyRankingCutoffChart(cutoffList: MonthlyRankingCu
 
     const all: Array<Canvas | Image> = [stackImage(list)];
     const data = { datasets };
+    const cutoffServer = cutoffList[0].server ?? server;
     if (setStartToZero) {
         let longestTime = 0;
         for (let i = 0; i < cutoffList.length; i++) {
@@ -69,7 +70,8 @@ export async function drawMonthlyRankingCutoffChart(cutoffList: MonthlyRankingCu
             data,
             start: new Date(0),
             end: new Date(longestTime),
-            setStartToZero
+            setStartToZero,
+            server: cutoffServer,
         }) as Canvas);
         return stackImage(all);
     }
@@ -78,12 +80,17 @@ export async function drawMonthlyRankingCutoffChart(cutoffList: MonthlyRankingCu
         data,
         start: new Date(cutoffList[0].startAt),
         end: new Date(cutoffList[0].endAt),
-        setStartToZero
+        setStartToZero,
+        server: cutoffServer,
     }) as Canvas);
     return stackImage(all);
 }
 
-export async function drawMonthlyRankingCutoffTopChart(monthlyRankingCutoffTop: MonthlyRankingCutoffTop, setStartToZero = false) {
+export async function drawMonthlyRankingCutoffTopChart(
+    monthlyRankingCutoffTop: MonthlyRankingCutoffTop,
+    setStartToZero = false,
+    server: Server = monthlyRankingCutoffTop?.server ?? Server.jp,
+) {
     const datasets = [];
     if (monthlyRankingCutoffTop == undefined) {
         return new Canvas(1, 1);
@@ -110,7 +117,8 @@ export async function drawMonthlyRankingCutoffTopChart(monthlyRankingCutoffTop: 
         data,
         start: new Date(monthlyRankingCutoffTop.startAt),
         end: new Date(monthlyRankingCutoffTop.endAt),
-        setStartToZero
+        setStartToZero,
+        server,
     }, true);
 }
 
@@ -141,7 +149,7 @@ export async function drawMonthlyRankingCutOffTopSingleChart(monthlyRankingCutof
     colorNumber++
 
     var data = { datasets: datasets }
-    return await drawTimeLineChart({ data, start: new Date(monthlyRankingCutoffTop.startAt), end: new Date(monthlyRankingCutoffTop.endAt), setStartToZero }, true)
+    return await drawTimeLineChart({ data, start: new Date(monthlyRankingCutoffTop.startAt), end: new Date(monthlyRankingCutoffTop.endAt), setStartToZero, server: server ?? monthlyRankingCutoffTop.server }, true)
 }
 
 

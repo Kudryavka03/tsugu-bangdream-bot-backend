@@ -1,4 +1,4 @@
-import { BestdoriapiPath, Bestdoriurl, StarFx_Url, configPath } from '@/config'
+import { BestdoriapiPath, Bestdoriurl, StarFx_Url, configPath, gameDataFixPath } from '@/config'
 import { callAPIAndCacheResponse } from '@/api/getApi'
 import { EventCatalog, mergeEventCatalog } from '@/api/eventCatalog'
 import { readExcelFileForOther, readJSON } from '@/types/utils'
@@ -61,6 +61,7 @@ export function setOtherFix(data) {
         logger('setOtherFix','setOtherFix try to set an null value,abort.')
         return
     } 
+    if (data.cardsCNfix !== undefined) cardsCNfix = data.cardsCNfix
     areaItemFix = data.areaItemFix
     skillCNfix = data.skillCNfix
     eventCharacterParameterBonusFix = data.eventCharacterParameterBonusFix
@@ -118,9 +119,7 @@ function applyLocalConfigOverlays() {
     }
     if (mainAPI['areaItems']) {
         for (const key in areaItemFix) {
-            if (mainAPI['areaItems'][key] == undefined) {
-                mainAPI['areaItems'][key] = areaItemFix[key]
-            }
+            mainAPI['areaItems'][key] = areaItemFix[key]
         }
     }
 
@@ -244,7 +243,7 @@ async function refreshEventCatalog(useCache: boolean): Promise<void> {
 
 async function loadMainAPI(useCache: boolean = false) {
     if (!isMainThread){
-        if(eventCharacterParameterBonusFix) eventCharacterParameterBonusFix = await readJSON(path.join(configPath, 'eventCharacterParameterBonusFix.json'))
+        if(eventCharacterParameterBonusFix) eventCharacterParameterBonusFix = await readJSON(path.join(gameDataFixPath, 'eventCharacterParameterBonusFix.json'))
         
         return
     } 
@@ -264,10 +263,10 @@ async function loadMainAPI(useCache: boolean = false) {
     await Promise.all(promiseAll);
 
     if (useCache) {
-        cardsCNfix = await readJSON(path.join(configPath, 'cardsCNfix.json'))
-        skillCNfix = await readJSON(path.join(configPath, 'skillsCNfix.json'))
-        areaItemFix = await readJSON(path.join(configPath, 'areaItemFix.json'))
-        eventCharacterParameterBonusFix = await readJSON(path.join(configPath, 'eventCharacterParameterBonusFix.json'))
+        cardsCNfix = await readJSON(path.join(gameDataFixPath, 'cardsCNfix.json'))
+        skillCNfix = await readJSON(path.join(gameDataFixPath, 'skillsCNfix.json'))
+        areaItemFix = await readJSON(path.join(gameDataFixPath, 'areaItemFix.json'))
+        eventCharacterParameterBonusFix = await readJSON(path.join(gameDataFixPath, 'eventCharacterParameterBonusFix.json'))
     }
 
     await reloadLocalConfigFiles(true);

@@ -55,7 +55,7 @@ stub('@/api/getApi', {
 const { cutoffCacheRouter } = require('@/routers/cutoffCache');
 const { Cutoff, loadCutoff } = require('@/types/Cutoff');
 const { getCutoffCacheTemp, readCutoffData, pruneCutoffPoints } = require('@/types/CutoffPoints');
-const { HHWX_Url, StarFx_Url } = require('@/config');
+const { CutoffManager_Url, HHWX_Url, StarFx_Url } = require('@/config');
 const {
     addSubscriptCache, readSubscriptCacheStatusTotal, subscriptCacheTtlSeconds,
     loadSubscriptCacheList, saveSubscriptCacheList,
@@ -109,7 +109,7 @@ test('append requires direct loopback or a configured token and validates number
     }
     assert.equal((await request('latest', { ...active, tier: 999 })).status, 400);
     assert.deepEqual((await request('latest', { ...active, eventId: 102 })).body, { status: 'success', data: null });
-    assert.equal(fetchCount, before + 1); // Only the authenticated T50000 push starts a refresh.
+    assert.equal(fetchCount, before + 2); // Only the authenticated T50000 push starts a refresh (empty CutoffManager falls back to StarFX).
 });
 
 test('a first CN append accepts once, checks local tails and refreshes once without changing source JSON', async () => {
@@ -130,16 +130,16 @@ test('a first CN append accepts once, checks local tails and refreshes once with
     }
     assert.deepEqual(readSubscriptCacheStatusTotal(), []);
     assert.deepEqual((await request('latest', active)).body, { status: 'success', data: { time: sample.time, pt: sample.pt } });
-    assert.equal(fetchCount, start + 1);
+    assert.equal(fetchCount, start + 2);
     upstream = () => raw;
     const cutoff = new Cutoff(active.eventId, cn, active.tier);
     await cutoff.initFull();
     assert.deepEqual(cutoff.cutoffs, [recorded, { time: sample.time, ep: sample.pt }]);
     assert.deepEqual(cutoff.latestCutoff, cutoff.cutoffs.at(-1));
     assert.deepEqual(raw.cutoffs, [recorded]);
-    assert.equal(fetchCount, start + 1);
+    assert.equal(fetchCount, start + 2);
     assert.deepEqual((await request('latest', active)).body, { status: 'success', data: { time: sample.time, pt: sample.pt } });
-    assert.equal(fetchCount, start + 1);
+    assert.equal(fetchCount, start + 2);
 
     upstream = () => ({ result: true, cutoffs: [] });
     const fallback = loadCutoff(active.eventId, cn, active.tier);
@@ -173,17 +173,17 @@ test('CN accepts unchanged PT at newer times but an exact replay cannot extend t
     clock = tail.time + 3 * minute - 1;
     assert.deepEqual((await request('append', tail)).body.data, { appended: false });
     assert.deepEqual((await request('latest', tail)).body.data, { time: tail.time, pt: tail.pt });
-    assert.equal(fetchCount, before + 1);
+    assert.equal(fetchCount, before + 2);
     clock++;
     assert.equal((await request('latest', tail)).body.data, null);
-    assert.equal(fetchCount, before + 2);
+    assert.equal(fetchCount, before + 4);
 });
 
 test('CN pushes are visible before the background request completes; only missing minutes are merged', { timeout: 5000 }, async () => {
     assert.equal(subscriptCacheTtlSeconds, 300);
     const tier = 40000;
     const point = { ...sample, tier };
-    const url = StarFx_Url + '/api/tracker/data?server=3&event=100&tier=40000';
+    const url = CutoffManager_Url + '/api/tracker/data?server=3&event=100&tier=40000';
     upstream = () => ({ result: true, cutoffs: [recorded] });
     await addSubscriptCache(cn, active.eventId, tier, true);
     assert.equal(readSubscriptCacheStatusTotal()[0].id, 'S3E100T40000D300');
@@ -307,7 +307,7 @@ test('manual refresh bypasses both caches and only a successful fetch renews the
     const remote = { time: clock, ep: 210 };
     upstream = () => ({ result: true, cutoffs: [remote] });
     assert.equal((await request('latest', point)).body.data.pt, remote.ep);
-    assert.equal(fetchCount, before + 4);
+    assert.equal(fetchCount, before + 5);
     assert.equal(subscription.prevUpdate, now + minute);
 });
 
@@ -372,7 +372,7 @@ test('an overlapping CN event loses its temp cache the instant the next event st
     clock = boundary;
     assert.equal(getCutoffCacheTemp(key), undefined);
     assert.deepEqual((await readCutoffData(key, false)).data.cutoffs, []);
-    assert.equal(fetchCount, before + 1);
+    assert.equal(fetchCount, before + 2);
     assert.equal((await request('append', { ...point, time: clock, pt: 151 })).status, 400);
 });
 

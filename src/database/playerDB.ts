@@ -4,7 +4,7 @@ import { TeamRunDB } from './teamRunDB'
 import { Server } from '@/types/Server';
 import { Event, getPresentEvent } from '@/types/Event';
 import { Song, defaultSongMetaSkill } from '@/types/Song';
-import { eventTypeList, kernelAreaItemId, localAreaItemId, playerDetail, ptLiveVariants } from '@/teamBuilder/types';
+import { eventTypeList, kernelAreaItemId, legacyAreaItemId, localAreaItemId, playerDetail, ptLiveVariants } from '@/teamBuilder/types';
 import { TeamProfileError, type TeamProfileUpdate } from '@/teamBuilder/profile';
 
 function teamEvent(eventId: number) {
@@ -135,11 +135,11 @@ export class PlayerDB {
       changes[`characterBouns.${characterId}`] = { potential, characterTask }
     }
     for (const { id, level } of areaItems) {
-      const local = localAreaItemId(id)
-      changes[`areaItem.${local}`] = { level }
-      // Otherwise a stale alias could undo a reset when init() merges duplicate levels.
-      const native = kernelAreaItemId(local)
-      if (local !== native) aliases[`areaItem.${native}`] = ''
+      const canonical = kernelAreaItemId(id)
+      changes[`areaItem.${canonical}`] = { level }
+      // Clean up legacy local alias IDs so stale entries do not linger when profiles migrate.
+      const legacy = legacyAreaItemId(canonical)
+      if (legacy !== undefined && legacy !== canonical) aliases[`areaItem.${legacy}`] = ''
     }
     if (Object.keys(changes).length) {
       const update = Object.keys(aliases).length ? { $set: changes, $unset: aliases } : { $set: changes }

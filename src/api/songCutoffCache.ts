@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs';
 import { dirname } from 'path';
 import { LRUCacheAny } from '@/LRUCache';
+import { POST_END_BACKGROUND_REFRESH_WINDOW_MS } from '@/api/cutoffDataSource';
 import { resolveCachePath } from '@/api/utils';
 import type { SongCutoffData, SongCutoffPoint } from '@/api/songCutoffData';
 import { logger } from '@/logger';
@@ -26,12 +27,13 @@ function normalizePoints(raw: unknown, latestAllowed: number): SongCutoffPoint[]
 
 function parseResponse(raw: unknown, now: number): { data?: Snapshot; empty: boolean } {
     if (!raw || typeof raw !== 'object') return { empty: false };
-    const { result, cutoffs } = raw as SongCutoffData;
+    const { result, cutoffs, sourceName } = raw as SongCutoffData;
+    const sourceMeta = typeof sourceName === 'string' && sourceName ? { sourceName } : {};
     if (result === false) return { empty: true };
     const latestAllowed = now + 5 * minute;
     if (Array.isArray(cutoffs)) {
         const points = normalizePoints(cutoffs, latestAllowed);
-        return points.length ? { data: { result: true, cutoffs: points }, empty: false } : { empty: cutoffs.length === 0 };
+        return points.length ? { data: { result: true, cutoffs: points, ...sourceMeta }, empty: false } : { empty: cutoffs.length === 0 };
     }
     if (!cutoffs || typeof cutoffs !== 'object') return { empty: false };
     const tracks = Object.entries(cutoffs);
@@ -43,7 +45,7 @@ function parseResponse(raw: unknown, now: number): { data?: Snapshot; empty: boo
         if (points.length) valid.set(String(songId), points);
     }
     return valid.size
-        ? { data: { result: true, cutoffs: Object.fromEntries(valid) }, empty: false }
+        ? { data: { result: true, cutoffs: Object.fromEntries(valid), ...sourceMeta }, empty: false }
         : { empty: tracks.every(([, track]) => Array.isArray(track) && track.length === 0) };
 }
 
@@ -71,9 +73,16 @@ function mergeSnapshot(previous: Snapshot | undefined, incoming: Snapshot): Snap
     if (!previous) return incoming;
     const before = previous.cutoffs;
     const after = incoming.cutoffs;
+    const sourceName = incoming.sourceName ?? previous.sourceName;
+    const sourceMeta = typeof sourceName === 'string' && sourceName ? { sourceName } : {};
     if (Array.isArray(before) && Array.isArray(after)) {
         const cutoffs = mergeTrack(before, after);
-        return cutoffs === before ? previous : { result: true, cutoffs };
+        if (cutoffs === before) {
+            return incoming.sourceName && incoming.sourceName !== previous.sourceName
+                ? { result: true, cutoffs: before, ...sourceMeta }
+                : previous;
+        }
+        return { result: true, cutoffs, ...sourceMeta };
     }
     if (!Array.isArray(before) && !Array.isArray(after)) {
         const cutoffs = { ...before };
@@ -82,7 +91,12 @@ function mergeSnapshot(previous: Snapshot | undefined, incoming: Snapshot): Snap
             cutoffs[id] = mergeTrack(before[id], points);
             changed ||= cutoffs[id] !== before[id];
         }
-        return changed ? { result: true, cutoffs } : previous;
+        if (!changed) {
+            return incoming.sourceName && incoming.sourceName !== previous.sourceName
+                ? { result: true, cutoffs: before, ...sourceMeta }
+                : previous;
+        }
+        return { result: true, cutoffs, ...sourceMeta };
     }
     // Only a single named song can inherit or receive data from a flat response.
     if (Array.isArray(after) && !Array.isArray(before)) {
@@ -90,13 +104,18 @@ function mergeSnapshot(previous: Snapshot | undefined, incoming: Snapshot): Snap
         if (tracks.length !== 1) return previous;
         const [id, oldTrack] = tracks[0];
         const points = mergeTrack(oldTrack, after);
-        return points === oldTrack ? previous : { result: true, cutoffs: { [id]: points } };
+        if (points === oldTrack) {
+            return incoming.sourceName && incoming.sourceName !== previous.sourceName
+                ? { result: true, cutoffs: before, ...sourceMeta }
+                : previous;
+        }
+        return { result: true, cutoffs: { [id]: points }, ...sourceMeta };
     }
     if (Array.isArray(before) && !Array.isArray(after)) {
         const tracks = Object.entries(after);
         if (tracks.length === 1) {
             const [id, newTrack] = tracks[0];
-            return { result: true, cutoffs: { [id]: mergeTrack(before, newTrack) } };
+            return { result: true, cutoffs: { [id]: mergeTrack(before, newTrack) }, ...sourceMeta };
         }
     }
     return incoming;
@@ -114,6 +133,7 @@ export class SongTrackerCache<T, Empty = undefined> {
         private readonly emptyValue: Empty,
         private readonly now: () => number = Date.now,
         private readonly filePath: (url: string) => string = url => resolveCachePath(url).fullPath,
+        private readonly latestTime?: (data: T) => number,
     ) {}
 
     private load(url: string): Promise<CacheEntry<T>> {
@@ -165,10 +185,27 @@ export class SongTrackerCache<T, Empty = undefined> {
         return data ?? (this.now() < (retryAt ?? 0) ? this.emptyValue : undefined);
     }
 
-    async get(url: string, scheduled: boolean): Promise<T | Empty> {
+    async get(url: string, scheduled: boolean, endAt?: number): Promise<T | Empty> {
         const { data, checkedAt, retryAt } = await this.load(url);
         const now = this.now();
+        const hasEndAt = typeof endAt === 'number' && Number.isFinite(endAt) && endAt > 0;
+        const isEnded = hasEndAt && now > endAt;
         if (data) {
+            if (isEnded && this.latestTime) {
+                if (this.latestTime(data) >= endAt) return data;
+                if (now >= (retryAt ?? 0)) {
+                    if (now - endAt <= POST_END_BACKGROUND_REFRESH_WINDOW_MS) {
+                        void this.refresh(url).catch(() => {});
+                        return data;
+                    }
+                    try {
+                        return (await this.refresh(url)).data ?? data;
+                    } catch {
+                        return data;
+                    }
+                }
+                return data;
+            }
             if (!scheduled && now >= (retryAt ?? 0) && now - checkedAt >= historicalTtl) {
                 void this.refresh(url).catch(() => {});
             }
@@ -227,6 +264,17 @@ export class SongTrackerCache<T, Empty = undefined> {
 
 export class SongCutoffCache extends SongTrackerCache<Snapshot, SongCutoffData> {
     constructor(fetch: (url: string) => Promise<unknown>, now?: () => number, filePath?: (url: string) => string) {
-        super(fetch, parseResponse, mergeSnapshot, { result: false }, now, filePath);
+        super(
+            fetch,
+            parseResponse,
+            mergeSnapshot,
+            { result: false },
+            now,
+            filePath,
+            data => {
+                const times = songCutoffSampleTimes(data);
+                return times.length ? Math.min(...times) : 0;
+            },
+        );
     }
 }

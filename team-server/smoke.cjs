@@ -83,6 +83,38 @@ async function main() {
     } })
     assert.deepEqual(evaluation.team.evaluation.averagePt, pt.team.evaluation.averagePt)
 
+    const chart = single.charts[0]
+    const playLevel = single.songs[String(chart.songId)].difficulty[String(chart.difficulty)].playLevel
+    const metaResponse = await fetch(base + '/v1/score-range/chart-meta', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+        headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+        body: JSON.stringify({ charts: [{ songId: chart.songId, difficulty: chart.difficulty, playLevel, data: chart.data }] }),
+    })
+    const metaBody = await metaResponse.json()
+    assert.equal(metaResponse.status, 200, metaBody.message)
+    assert.equal(metaBody.status, 'ok')
+    const scoreRangeChartMeta = {
+        schemaVersion: metaBody.data.schemaVersion,
+        durationsMillis: metaBody.data.durationsMillis,
+        charts: metaBody.data.charts,
+    }
+    const rangeBase = {
+        ...single,
+        charts: [],
+        scoreRangeChartMeta,
+        nowMillis: Date.now(),
+    }
+    const range75 = await post('score-range', {
+        ...rangeBase,
+        request: { eventType: single.event.eventType, currentPt: 0, targetTotalPt: 1000, autoBaseMultiplier: 0.75, maxResults: 3 },
+    })
+    assert.ok(Array.isArray(range75))
+    const range50 = await post('score-range', {
+        ...rangeBase,
+        request: { eventType: single.event.eventType, currentPt: 0, targetTotalPt: 1000, autoBaseMultiplier: 0.5, maxResults: 3 },
+    })
+    assert.ok(Array.isArray(range50))
+
     const medley = fixture('medley-24')
     medley.options = { solverPreference: 'auto' }
     medley.player.cardList = Object.fromEntries(Object.entries(medley.player.cardList).slice(0, 15))

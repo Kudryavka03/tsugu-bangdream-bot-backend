@@ -37,7 +37,7 @@ export async function drawMonthlyRankingCutoffEventTop(monthlyRankingId: number,
                     return drawPlayerRankingInList(user, color, mainServer, 800);
                 })
             ),
-            drawMonthlyRankingCutoffTopChart(monthlyRankingCutoffTop, false),
+            drawMonthlyRankingCutoffTopChart(monthlyRankingCutoffTop, false, mainServer),
         ]);
 
         const list: Array<Image | Canvas> = [];

@@ -1,7 +1,13 @@
-import { callAPIAndCacheResponse } from '@/api/getApi';
-import { getSongTrackerResponse, isScheduledSongEvent } from '@/api/songCutoffData';
+import { getCutoffTrackerTopData } from '@/api/cutoffDataSource';
+import {
+    getSongTrackerResponse,
+    isScheduledSongEvent,
+    isSongCutoffCacheEnabled,
+    resolveSongEventEndAt,
+} from '@/api/songCutoffData';
 import { SongTrackerCache } from '@/api/songCutoffCache';
 import { HHWX_Url } from '@/config';
+import { getMonthlyRankingTimeRange } from '@/types/monthlyRankingPeriod';
 import { Server } from '@/types/Server';
 
 export type TrackerTopDataType = 'monthly' | 'song' |'medley';
@@ -27,10 +33,11 @@ export interface TrackerTopDataResponse {
     users?: TrackerTopDataUser[];
     result?: boolean;
     success?: boolean;
+    sourceName?: string;
     [key: string]: any;
 }
 
-type SongTopData = Required<Pick<TrackerTopDataResponse, 'points' | 'users'>>;
+type SongTopData = Required<Pick<TrackerTopDataResponse, 'points' | 'users'>> & { sourceName?: string };
 
 function songTopSnapshots(points: TrackerTopDataPoint[]): Map<number, TrackerTopDataPoint[]> {
     const snapshots = new Map<number, TrackerTopDataPoint[]>();
@@ -59,7 +66,8 @@ function parseSongTopData(raw: unknown, now: number): { data?: SongTopData; empt
     }
     if (!samples.size) return { empty: value.points.length === 0 };
     const points = [...samples.values()].sort((a, b) => a.time - b.time || a.uid - b.uid);
-    return { data: { points, users: value.users.filter(user => Number(user?.uid) > 0) }, empty: false };
+    const sourceMeta = typeof value.sourceName === 'string' && value.sourceName ? { sourceName: value.sourceName } : {};
+    return { data: { points, users: value.users.filter(user => Number(user?.uid) > 0), ...sourceMeta }, empty: false };
 }
 
 function mergeSongTopData(previous: SongTopData | undefined, incoming: SongTopData): SongTopData {
@@ -83,10 +91,14 @@ function mergeSongTopData(previous: SongTopData | undefined, incoming: SongTopDa
         users.set(uid, user);
         usersChanged = true;
     }
-    if (!pointsChanged && !usersChanged) return previous;
+    const sourceName = incoming.sourceName ?? previous.sourceName;
+    const sourceChanged = Boolean(incoming.sourceName && incoming.sourceName !== previous.sourceName);
+    if (!pointsChanged && !usersChanged && !sourceChanged) return previous;
+    const sourceMeta = typeof sourceName === 'string' && sourceName ? { sourceName } : {};
     return {
         points: pointsChanged ? [...snapshots].sort(([a], [b]) => a - b).flatMap(([, points]) => points) : previous.points,
         users: usersChanged ? [...users.values()] : previous.users,
+        ...sourceMeta,
     };
 }
 
@@ -119,16 +131,79 @@ export function changedSongTopSample(before: TrackerTopDataResponse | undefined,
 }
 
 export function createSongTopCache(fetch: (url: string) => Promise<unknown>, now?: () => number, filePath?: (url: string) => string) {
-    return new SongTrackerCache(fetch, parseSongTopData, mergeSongTopData, undefined, now, filePath);
+    return new SongTrackerCache(
+        fetch,
+        parseSongTopData,
+        mergeSongTopData,
+        undefined,
+        now,
+        filePath,
+        data => data.points.at(-1)?.time ?? 0,
+    );
+}
+
+function parseTrackerTopDataUrl(url: string): TrackerTopDataParams | null {
+    try {
+        const parsed = new URL(url);
+        const server = Number(parsed.searchParams.get('server'));
+        const eventId = Number(parsed.searchParams.get('event'));
+        const type = parsed.searchParams.get('type') as TrackerTopDataType | null;
+        const songRaw = parsed.searchParams.get('song');
+        if (!Number.isInteger(server) || !Number.isInteger(eventId) || !type) return null;
+        return {
+            server: server as Server,
+            eventId,
+            type,
+            songId: songRaw !== null && songRaw !== '' ? Number(songRaw) : undefined,
+        };
+    } catch {
+        return null;
+    }
+}
+
+async function fetchSongTopFromSources(params: TrackerTopDataParams): Promise<TrackerTopDataResponse | null> {
+    const endAt = params.endAt ?? resolveSongEventEndAt(params.server, params.eventId);
+    const res = await getCutoffTrackerTopData({
+        server: params.server,
+        eventId: params.eventId,
+        type: params.type,
+        songId: params.songId,
+        retryCount: 1,
+        rtLevel: 1,
+        timeoutMs: 10_000,
+        validateFreshness: true,
+        maxStaleMs: 45 * 60 * 1000,
+        endAt,
+        customRequest: async (targetUrl, source, isForceUseCache, cacheTime, effectiveRetryCount) => {
+            try {
+                return await getSongTrackerResponse(
+                    targetUrl,
+                    source.name === 'CutoffManager' ? 1 : effectiveRetryCount,
+                    1,
+                    source.name === 'CutoffManager' ? 6000 : 10_000,
+                    isForceUseCache,
+                    cacheTime,
+                ) as TrackerTopDataResponse;
+            } catch (error) {
+                if (error?.response?.status === 400) return { result: false };
+                throw error;
+            }
+        },
+    });
+    return res ? { ...res.data, sourceName: res.sourceName } : null;
 }
 
 const songTopCache = createSongTopCache(async url => {
-    try {
-        return await getSongTrackerResponse(url, 1, 1, 10_000);
-    } catch (error) {
-        if (error?.response?.status === 400) return { result: false };
-        throw error;
+    const params = parseTrackerTopDataUrl(url);
+    if (!params) {
+        try {
+            return await getSongTrackerResponse(url, 1, 1, 10_000);
+        } catch (error) {
+            if (error?.response?.status === 400) return { result: false };
+            throw error;
+        }
     }
+    return await fetchSongTopFromSources(params) ?? { result: false };
 });
 
 type TrackerTopDataParams = {
@@ -136,6 +211,7 @@ type TrackerTopDataParams = {
     eventId: number;
     type: TrackerTopDataType;
     songId?: number;
+    endAt?: number;
 };
 
 export function buildTrackerTopDataUrl(params: TrackerTopDataParams): string {
@@ -160,19 +236,29 @@ export function refreshSongTopData(server: Server, eventId: number, songId?: num
  * continue loading the remaining songs in a multi-song event.
  */
 export async function getTrackerTopData(params: TrackerTopDataParams): Promise<TrackerTopDataResponse | null> {
-    const url = buildTrackerTopDataUrl(params);
-    try {
-        if (params.type === 'song') return await songTopCache.get(url, isScheduledSongEvent(params.server, params.eventId)) ?? null;
-        const data = await callAPIAndCacheResponse(url, 0, 3, false, 1) as TrackerTopDataResponse;
-
-        if (!data || data.result === false || data.success === false || !Array.isArray(data.points) || !Array.isArray(data.users)) {
-            return null;
+    if (params.type === 'song') {
+        if (isSongCutoffCacheEnabled(params.server)) {
+            const endAt = params.endAt ?? resolveSongEventEndAt(params.server, params.eventId);
+            return await songTopCache.get(
+                buildTrackerTopDataUrl(params),
+                isScheduledSongEvent(params.server, params.eventId),
+                endAt,
+            ) ?? null;
         }
-        return data;
+        return await fetchSongTopFromSources(params);
     }
-    catch (e) {
-        const status = (e as any)?.response?.status;
-        if (status === 400 || status === 404) return null;
-        throw e;
+    if (params.type === 'medley') {
+        return await fetchSongTopFromSources(params);
     }
+    const range = params.type === 'monthly' ? getMonthlyRankingTimeRange(params.server, params.eventId) : undefined;
+    const res = await getCutoffTrackerTopData({
+        server: params.server,
+        eventId: params.eventId,
+        type: params.type,
+        songId: params.songId,
+        validateFreshness: params.type === 'monthly',
+        maxStaleMs: 30 * 60 * 1000,
+        endAt: params.endAt ?? range?.endAt,
+    });
+    return res ? { ...res.data, sourceName: res.sourceName } : null;
 }
