@@ -7,3 +7,6 @@
 [submodule "bangdream-predict"]
 	path = bangdream-predict
 	url = https://github.com/yyf-0404/bangdream-predict
+[submodule "skia-canvas-tsugu"]
+	path = skia-canvas-tsugu
+	url = https://github.com/Kudryavka03/skia-canvas-tsugu.git
