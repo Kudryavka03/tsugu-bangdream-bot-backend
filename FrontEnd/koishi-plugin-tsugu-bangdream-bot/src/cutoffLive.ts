@@ -1,29 +1,37 @@
-import { join } from 'node:path'
 import { Logger, Schema, type Context } from 'koishi'
-import { HhwxRealtime } from './api/hhwxRealtime'
+import {
+  CutoffManagerRealtime,
+  DEFAULT_CUTOFF_WATCH_URL,
+  extractCutoffPointsFromLatestRaw,
+  isLoopbackUrl,
+  resolveCutoffManagerEndpoints,
+  type CutoffManagerEndpoints,
+  type CutoffPoint,
+} from './api/cutoffManagerRealtime'
 import { createTsuguHttpPool, getTsuguHttpClient } from './api/tsuguHttp'
 import { Server, tierListOfServer } from './config'
-import { CutoffSession } from './cutoffSession'
-import { startCutoffDashboard } from './cutoffDashboard'
+import { isServer } from './types/Server'
+
+export { DEFAULT_CUTOFF_WATCH_URL }
 
 export interface CutoffLiveConfig {
-  cutoffDashboardPort?: number
-  cutoffWriteToken?: string
+  cutoffWatchUrl?: string
 }
 
 export const cutoffLiveConfigSchema = Schema.object({
-  cutoffDashboardPort: Schema.natural().max(65535).default(32224)
-    .description('本机管理首页端口。默认 http://127.0.0.1:32224/ ，可设置 HHWX 登录凭据、活动 ID 和心跳。填 0 关闭首页。'),
-  cutoffWriteToken: Schema.string().role('secret')
-    .description('写入自建后端档线缓存的口令，与后端 CUTOFF_WRITE_TOKEN 一致。未设口令仅向本机后端写入。不要填 HHWX 登录凭据。'),
+  cutoffWatchUrl: Schema.string().default(DEFAULT_CUTOFF_WATCH_URL)
+    .description('CutoffManager 盯线地址，默认 http://localhost:8791（通过 /api/ws 接收实时档线推送）。留空则关闭 WebSocket 推送，仅按轮询查询后端。'),
 }).description('实时档线与盯线')
 
 type Config = CutoffLiveConfig & { backendUrl: string }
 type EventWindow = { eventId: number, startAt: number, endAt: number }
 type Schedule = { server: number, current: EventWindow | null, next: EventWindow | null }
 type Reading = { time: number, pt: number }
-type Point = Reading & { server: number, eventId: number, tier: number }
+
 const syncInterval = 30 * 60_000
+const scheduleTickInterval = 60_000
+const wsFreshnessMs = 300_000
+const latestRawTimeoutMs = 6_000
 const logger = new Logger('tsugu-cutoff')
 const positive = (value: number) => Number.isSafeInteger(value) && value > 0
 
@@ -39,62 +47,99 @@ function active(row: Schedule | undefined, now: number) {
   return [row?.next, row?.current].find(e => e && e.startAt <= now && now < e.endAt) ?? null
 }
 
+function readingKey(server: number, eventId: number, tier: number) {
+  return `${server}:${eventId}:${tier}`
+}
+
 export class CutoffLive {
-  readonly session: CutoffSession
   private schedule: Schedule[] = []
-  private fetchedAt = 0
   private fetchAfter = 0
   private fetching?: Promise<void>
+  private syncing?: Promise<void>
   private scheduleError = ''
-  private listeners = new Set<(point: Point) => void>()
-  private readings = new Map<number, Point>()
-  private writes = new Map<number, Promise<void>>()
-  private transport: HhwxRealtime
-  private connection = '等待登录'
-  private target: number | null = null
-  private lastWrite = 0
-  private writeError = ''
+  private listeners = new Set<(point: CutoffPoint) => void>()
+  private readings = new Map<string, CutoffPoint>()
+  private transport: CutoffManagerRealtime
+  private readonly endpoints: CutoffManagerEndpoints | null
   private readonly backend: string
-  private readonly allowWrite: boolean
   private readonly controller = new AbortController()
   private timer?: NodeJS.Timeout
+  private connectedOnce = false
+  private warnedDisconnect = false
 
-  constructor(private readonly config: Config, filename: string,
-    private readonly pool: Pick<ReturnType<typeof createTsuguHttpPool>, 'run'>) {
-    this.backend = config.backendUrl.replace(/\/+$/, '')
-    this.session = new CutoffSession(filename)
-    this.allowWrite = Boolean(config.cutoffWriteToken) ||
-      ['localhost', '127.0.0.1', '[::1]'].includes(new URL(this.backend).hostname)
-    this.transport = new HhwxRealtime(points => this.receive(points), state => { this.connection = state })
+  constructor(
+    config: Config,
+    private readonly pool: Pick<ReturnType<typeof createTsuguHttpPool>, 'run'>,
+  ) {
+    this.backend = (config.backendUrl ?? '').trim().replace(/\/+$/, '')
+    const rawWatchUrl = config.cutoffWatchUrl === undefined ? DEFAULT_CUTOFF_WATCH_URL : config.cutoffWatchUrl
+    this.endpoints = resolveCutoffManagerEndpoints(rawWatchUrl)
+    if (rawWatchUrl?.trim() && !this.endpoints) {
+      logger.warn('盯线地址无效，已跳过 WebSocket 推送：%s', rawWatchUrl)
+    }
+    this.transport = new CutoffManagerRealtime(
+      points => this.receive(points),
+      {
+        onOpen: () => void this.syncLatestSnapshots(),
+        onState: state => this.handleState(state),
+      },
+    )
   }
 
-  async start() {
-    await this.session.load()
+  start() {
     if (this.controller.signal.aborted) return
-    this.timer = setInterval(() => this.tick(), 15_000)
-    this.tick()
+    this.timer = setInterval(() => void this.ensureSchedule(), scheduleTickInterval)
+    this.timer.unref?.()
+    void this.ensureSchedule()
+    if (this.endpoints) {
+      this.transport.connect(this.endpoints.wsUrl)
+    }
   }
 
   stop() {
-    clearInterval(this.timer)
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = undefined
+    }
     this.controller.abort()
     this.listeners.clear()
     this.transport.stop()
   }
 
-  private tick() {
-    void this.ensureSchedule()
-    void this.session.autoRefresh().then(() => this.reconcile())
-    this.reconcile()
+  private handleState(state: string) {
+    if (this.controller.signal.aborted || state === '已停止') return
+    if (state === '已连接') {
+      logger.info(this.connectedOnce ? 'CutoffManager 盯线 WebSocket 已重连：%s' : 'CutoffManager 盯线 WebSocket 已连接：%s', this.endpoints?.wsUrl)
+      this.connectedOnce = true
+      this.warnedDisconnect = false
+      return
+    }
+    if (!this.warnedDisconnect) {
+      this.warnedDisconnect = true
+      logger.warn('CutoffManager 盯线 WebSocket %s', state)
+    }
   }
 
   private event(server: number) {
     return active(this.schedule.find(row => row.server === server), Date.now())
   }
 
+  private pruneReadings() {
+    const allowed = new Set<string>()
+    for (const row of this.schedule) {
+      if (row.current) allowed.add(`${row.server}:${row.current.eventId}`)
+      if (row.next) allowed.add(`${row.server}:${row.next.eventId}`)
+    }
+    for (const [key, point] of this.readings) {
+      if (!allowed.has(`${point.server}:${point.eventId}`)) {
+        this.readings.delete(key)
+      }
+    }
+  }
+
   private async ensureSchedule() {
     if (this.fetching) return this.fetching
-    if (Date.now() < this.fetchAfter || this.controller.signal.aborted) return
+    if (!this.backend || Date.now() < this.fetchAfter || this.controller.signal.aborted) return
     const startedAt = Date.now()
     this.fetching = this.pool.run(async () => {
       try {
@@ -103,14 +148,14 @@ export class CutoffLive {
         })
         if (data?.status !== 'success' || !isSchedule(data.data)) throw new Error()
         this.schedule = data.data
-        this.fetchedAt = Date.now()
         this.fetchAfter = startedAt + syncInterval
         this.scheduleError = ''
+        this.pruneReadings()
       } catch {
         this.scheduleError = '活动时间同步失败，请检查 Tsugu 后端，1 分钟后重试'
-        this.fetchAfter = startedAt + 60_000
+        this.fetchAfter = startedAt + scheduleTickInterval
       }
-    }).finally(() => { this.fetching = undefined; this.reconcile() })
+    }).finally(() => { this.fetching = undefined })
     return this.fetching
   }
 
@@ -120,124 +165,141 @@ export class CutoffLive {
     return this.event(server)
   }
 
-  onPoint(listener: (point: Point) => void) {
+  onPoint(listener: (point: CutoffPoint) => void) {
     this.listeners.add(listener)
     return () => { this.listeners.delete(listener) }
+  }
+
+  private async fetchLatestRaw(server: number, eventId: number, tier?: number): Promise<CutoffPoint[]> {
+    if (!this.endpoints || this.controller.signal.aborted) return []
+    const params = new URLSearchParams({
+      server: String(server),
+      type: 'event',
+      event: String(eventId),
+    })
+    if (tier !== undefined) params.set('tier', String(tier))
+    const url = `${this.endpoints.httpBaseUrl}/api/bandori/latest/raw?${params.toString()}`
+    const response = await this.pool.run(() => getTsuguHttpClient().get(url, {
+      timeout: latestRawTimeoutMs,
+      signal: this.controller.signal,
+      validateStatus: code => code === 200 || code === 404,
+      ...(isLoopbackUrl(this.endpoints!.httpBaseUrl) ? { proxy: false as const } : {}),
+    }))
+    if (response.status !== 200) return []
+    return extractCutoffPointsFromLatestRaw(response.data)
+  }
+
+  private syncLatestSnapshots() {
+    if (this.syncing) return this.syncing
+    if (!this.endpoints || this.controller.signal.aborted) return
+    this.syncing = (async () => {
+      if (this.backend) {
+        try {
+          await this.ensureSchedule()
+        } catch {}
+      }
+      if (this.controller.signal.aborted) return
+      const tasks: Promise<void>[] = []
+      for (const server of [0, 1, 2, 3, 4]) {
+        const current = this.event(server)
+        if (!current) continue
+        tasks.push((async () => {
+          try {
+            const points = await this.fetchLatestRaw(server, current.eventId)
+            if (points.length) this.receive(points)
+          } catch {}
+        })())
+      }
+      await Promise.all(tasks)
+    })().finally(() => { this.syncing = undefined })
+    return this.syncing
   }
 
   async latest(server: number, eventId: number, tier: number): Promise<Reading | null> {
     const current = await this.currentEvent(server)
     if (current?.eventId !== eventId) return null
-    const point = server === Server.cn ? this.readings.get(tier) : undefined
-    const live = point?.eventId === eventId && point.time >= current.startAt ? point : null
-    if (live && Date.now() - live.time < 300_000) return live
+
+    const now = Date.now()
+    const key = readingKey(server, eventId, tier)
+    const cached = this.readings.get(key)
+    const live = cached
+      && cached.eventId === eventId
+      && cached.time >= current.startAt
+      && cached.time <= now
+      && cached.time < current.endAt
+      ? cached
+      : null
+    if (live && now - live.time < wsFreshnessMs) {
+      return { time: live.time, pt: live.pt }
+    }
+
+    if (this.endpoints) {
+      try {
+        const points = await this.fetchLatestRaw(server, eventId, tier)
+        const matched = points.find(p => p.server === server && p.eventId === eventId && p.tier === tier)
+        if (matched) {
+          const checkNow = Date.now()
+          if (matched.time >= current.startAt && matched.time <= checkNow && matched.time < current.endAt) {
+            if (!live || matched.time > live.time || (matched.time === live.time && matched.pt > live.pt)) {
+              this.readings.set(key, matched)
+              return { time: matched.time, pt: matched.pt }
+            }
+            return { time: live.time, pt: live.pt }
+          }
+        }
+      } catch {}
+    }
+
+    if (!this.backend) {
+      return live ? { time: live.time, pt: live.pt } : null
+    }
+
     const { data } = await this.pool.run(() => getTsuguHttpClient().post(this.backend + '/cutoffCache/latest',
       { mainServer: server, eventId, tier }, { timeout: 15_000, signal: this.controller.signal }))
     if (data?.status !== 'success') throw new Error('读取档线缓存失败')
     const value = data.data
     if (!value || !positive(value.pt) || !positive(value.time) || value.time < current.startAt
-      || value.time > Date.now() || value.time >= current.endAt || (live && value.time <= live.time)) return live
+      || value.time > Date.now() || value.time >= current.endAt || (live && value.time <= live.time)) {
+      return live ? { time: live.time, pt: live.pt } : null
+    }
     return { time: value.time, pt: value.pt }
   }
 
-  async change(action: 'settings' | 'refresh' | 'clear', input: object) {
-    try {
-      if (action === 'refresh') await this.session.refresh()
-      else await this.session.configure(input, action === 'clear')
-    } finally {
-      this.tick()
-    }
-  }
-
-  private reconcile() {
+  private receive(points: CutoffPoint[]) {
     if (this.controller.signal.aborted) return
-    const { enabled, autoEvent, eventId, expiresAt, heartbeatSeconds } = this.session.status
-    const selected = autoEvent ? this.event(Server.cn)?.eventId ?? null : eventId
-    const target = enabled ? selected : null
-    if (target !== this.target || !expiresAt) {
-      this.readings.clear()
-      this.lastWrite = 0
-      this.writeError = ''
-    }
-    this.target = target
-    const token = this.session.activeToken
-    if (token && target) {
-      this.transport.connect(target, token, heartbeatSeconds)
-    } else {
-      this.transport.stop()
-      this.connection = !enabled ? '已暂停' : !token ? (expiresAt ? '登录已过期' : '等待登录')
-        : !this.schedule.length ? '等待活动时间' : '国服休活中'
-    }
-  }
-
-  private receive(points: Point[]) {
-    const current = this.event(Server.cn)
+    const now = Date.now()
+    const hasSchedule = this.schedule.length > 0
     for (const point of points) {
       const { server, eventId, time, pt, tier } = point
-      if (server !== Server.cn || eventId !== this.target || time > Date.now() || !tierListOfServer.cn.includes(tier)) continue
-      const previous = this.readings.get(tier)
-      const newer = !previous || (time > previous.time && pt >= previous.pt)
-      if (newer) this.readings.set(tier, point)
-      // 手选非当期活动只供查看，不能触发当期提醒或写入后端。
-      if (!current || current.eventId !== eventId || time < current.startAt || time >= current.endAt) continue
-      // 只对本地读数和盯线提醒去重，写入时每次都转发原始采样。
-      if (this.allowWrite) this.enqueueWrite(point)
-      if (newer) {
-        for (const listener of this.listeners) listener(point)
+      if (!isServer(server) || !positive(eventId) || !positive(time) || !positive(pt) || time > now) continue
+      const tiers = tierListOfServer[Server[server]]
+      if (!tiers?.includes(tier)) continue
+
+      const current = this.event(server)
+      if (hasSchedule && (!current || current.eventId !== eventId || time < current.startAt || time >= current.endAt)) {
+        continue
       }
-    }
-  }
 
-  private enqueueWrite(point: Point) {
-    const { tier } = point
-    const pending = (this.writes.get(tier) ?? Promise.resolve())
-      .then(() => this.write(point))
-      .finally(() => { if (this.writes.get(tier) === pending) this.writes.delete(tier) })
-    this.writes.set(tier, pending)
-  }
-
-  private async write({ server, eventId, tier, time, pt }: Point) {
-    if (this.controller.signal.aborted || !this.session.activeToken || this.target !== eventId || this.event(server)?.eventId !== eventId) return
-    try {
-      const token = this.config.cutoffWriteToken
-      const response = await this.pool.run(() => getTsuguHttpClient().post(this.backend + '/cutoffCache/append',
-        { mainServer: server, eventId, tier, time, pt }, {
-          headers: token ? { Authorization: 'Bearer ' + token } : undefined,
-          maxRedirects: 0, timeout: 10_000, signal: this.controller.signal, validateStatus: code => code === 200 || code === 409,
-        }))
-      if (this.target !== eventId || response.status === 409) return
-      if (response.data?.status !== 'success') throw new Error()
-      this.lastWrite = Date.now()
-      this.writeError = ''
-    } catch {
-      this.writeError = '写入失败，请检查后端地址和写入口令'
-    }
-  }
-
-  status() {
-    const now = Date.now()
-    return {
-      ...this.session.status, connection: this.connection, target: this.target, activity: this.transport.activity,
-      events: this.schedule.map(row => ({ server: row.server, current: active(row, now) })),
-      fetchedAt: this.fetchedAt, scheduleError: this.scheduleError,
-      readings: [...this.readings.values()].sort((a, b) => a.tier - b.tier),
-      lastWrite: this.lastWrite, writeError: this.allowWrite ? this.writeError : '未配置远程写入口令，仅在插件内接收',
+      const key = readingKey(server, eventId, tier)
+      const previous = this.readings.get(key)
+      const newer = !previous || time > previous.time || (time === previous.time && pt > previous.pt)
+      if (newer) {
+        this.readings.set(key, point)
+      }
+      if (current && current.eventId === eventId && time >= current.startAt && time < current.endAt && newer) {
+        for (const listener of this.listeners) {
+          try {
+            listener(point)
+          } catch {}
+        }
+      }
     }
   }
 }
 
 export function registerCutoffLive(ctx: Context, config: Config, pool: ReturnType<typeof createTsuguHttpPool>) {
-  const live = new CutoffLive(config, join(ctx.baseDir || process.cwd(), 'data/tsugu-cutoff/session.json'), pool)
-  let dashboard: ReturnType<typeof startCutoffDashboard>
-  let disposed = false
-  ctx.on?.('ready', async () => {
-    await live.start()
-    if (!disposed && config.cutoffDashboardPort) dashboard = startCutoffDashboard(config.cutoffDashboardPort, live, logger)
-  })
-  ctx.on?.('dispose', () => {
-    disposed = true
-    dashboard?.close()
-    live.stop()
-  })
+  const live = new CutoffLive(config, pool)
+  ctx.on?.('ready', () => { live.start() })
+  ctx.on?.('dispose', () => { live.stop() })
   return live
 }

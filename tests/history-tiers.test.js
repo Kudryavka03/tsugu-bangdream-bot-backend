@@ -15,14 +15,21 @@ const event = {
     eventType: 'challenge', characters: [{ characterId: 1 }], attributes: [],
     startAt: [100, null, null, null, null], endAt: [200, null, null, null, null],
 };
+const activeEvent = {
+    eventType: 'challenge', characters: [{ characterId: 1 }], attributes: [],
+    startAt: [100, null, null, 100, null], endAt: [200, null, null, 200, null],
+};
 stub('@/types/_Main', { __esModule: true, default: {
-    events: { 317: event, 318: { ...event, endAt: [null, null, null, null, null] } },
+    events: { 309: activeEvent, 317: event, 318: { ...event, endAt: [null, null, null, null, null] } },
     characters: { 1: { bandId: 1 } },
 } });
 stub('@/WorkerPool', { piscina: null });
 // Simulate the same plain error for invalid requests and supported tiers with missing data.
 const noData = async () => ['错误: 档线不存在'];
-stub('@/view/cutoffListOfRecentEvent', { drawCutoffListOfRecentEvent: noData });
+stub('@/view/cutoffListOfRecentEvent', {
+    drawCutoffListOfRecentEvent: async (eventId, tier) =>
+        eventId === 309 && tier === 1000 ? [Buffer.from('history:309:1000')] : noData(),
+});
 stub('@/view/monthlyRankingCutoffListOfRecentEvent', {
     drawMonthlyRankingCutoffListOfRecentEvent: async (id, tier) =>
         tier === 10 ? ['错误: 日服 月榜暂无历史档线数据'] : noData(),
@@ -104,4 +111,15 @@ test('legacy history routes retain the original JSON even when both suggestion f
     assert.deepEqual(await post(monthly, { tier: 400, monthlyRankingId: 19 }), original);
     assert.deepEqual(await post(monthly, { tier: 10, monthlyRankingId: 19 }),
         [{ type: 'string', string: '错误: 日服 月榜暂无历史档线数据' }]);
+});
+
+test('historical activity route recovers swapped eventId and tier except T10', async t => {
+    const post = await setup(t);
+    const swapped = await post(activity, { mainServer: 3, tier: 309, eventId: 1000 });
+    assert.equal(swapped.type, 'image');
+    assert.equal(swapped.data.toString(), 'history:309:1000');
+
+    const topNotSwapped = await post(activity, { mainServer: 3, tier: 309, eventId: 10 });
+    assert.equal(topNotSwapped.type, 'image');
+    assert.equal(topNotSwapped.data.toString(), 'error');
 });

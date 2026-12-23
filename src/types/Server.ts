@@ -1,6 +1,7 @@
+import * as path from 'path'
 import { downloadFileCache } from '@/api/downloadFileCache'
 import { Image } from 'skia-canvas'
-import { globalDefaultServer, serverNameFullList } from '@/config'
+import { assetsRootPath, globalDefaultServer, serverNameFullList } from '@/config'
 import { globalServerPriority, Bestdoriurl } from '@/config'
 import { loadImageFromPath, loadSizedSvgImage } from '@/image/utils';
 
@@ -38,7 +39,7 @@ export function getServerByName(name: string): Server {
 
 export async function getIcon(server: Server, targetWidth = 100): Promise<Image> {
     if (server == Server.tw) {
-        return loadImageFromPath('./assets/tw.png')
+        return loadImageFromPath(path.join(assetsRootPath, 'tw.png'))
     }
     const svgUrl = `${Bestdoriurl}/res/icon/${Server[server]}.svg`
     return loadSizedSvgImage(svgUrl, targetWidth, () => downloadFileCache(svgUrl))

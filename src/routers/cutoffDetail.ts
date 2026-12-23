@@ -42,6 +42,84 @@ router.post(
     }
 );
 
+function isPositiveInt(value: number): boolean {
+    return Number.isSafeInteger(value) && value > 0;
+}
+
+function hasImageResult(result: Array<Buffer | string>): boolean {
+    return Array.isArray(result) && result.some(item => Buffer.isBuffer(item));
+}
+
+function canRenderCutoffDetail(
+    mainServer: Server,
+    candEventId: number,
+    candTier: number,
+    compare?: string,
+    options: CutoffEventTopOptions = {},
+    allowCompareT10 = false,
+): boolean {
+    if (!isPositiveInt(candEventId) || !isPositiveInt(candTier)) return false;
+    if (!new Event(candEventId).isExist) return false;
+    if (options.memorial || options.latestPlayerData) {
+        if (candTier !== 10) return false;
+        if (options.latestPlayerData) {
+            const currentEventId = getDefaultCutoffEventId(mainServer);
+            if (currentEventId === undefined || candEventId !== currentEventId) return false;
+        }
+        return true;
+    }
+    if (candTier === 10) {
+        return allowCompareT10 || !compare;
+    }
+    const server = compare ? mainServer : checkCutoffEventIfNeedFallbackToUpperServer(candEventId, mainServer);
+    const tiers = tierListOfServer[Server[server]];
+    return Boolean(tiers?.includes(candTier));
+}
+
+async function renderCutoffDetail(
+    mainServer: Server,
+    candEventId: number,
+    candTier: number,
+    compress: boolean,
+    compare?: string,
+    options: CutoffEventTopOptions = {},
+): Promise<Array<Buffer | string>> {
+    if (candTier === 10) {
+        return drawCutoffEventTop(candEventId, mainServer, compress, options);
+    }
+    if (compare) {
+        return await drawCutoffDetailWithCompare(candEventId, candTier, mainServer, compress, compare);
+    }
+    return await drawCutoffDetail(candEventId, candTier, mainServer, compress);
+}
+
+async function trySwappedCutoffDetail(
+    mainServer: Server,
+    rawTier: number,
+    explicitEventId: number | undefined,
+    compress: boolean,
+    compare?: string,
+    options: CutoffEventTopOptions = {},
+): Promise<Array<Buffer | string> | null> {
+    if (
+        explicitEventId === undefined
+        || !isPositiveInt(explicitEventId)
+        || !isPositiveInt(rawTier)
+        || rawTier === explicitEventId
+    ) {
+        return null;
+    }
+    if (!canRenderCutoffDetail(mainServer, rawTier, explicitEventId, compare, options, false)) {
+        return null;
+    }
+    try {
+        const result = await renderCutoffDetail(mainServer, rawTier, explicitEventId, compress, compare, options);
+        return hasImageResult(result) ? result : null;
+    } catch {
+        return null;
+    }
+}
+
 export async function commandCutoffDetail(
     mainServer: Server,
     tier: number,
@@ -51,41 +129,49 @@ export async function commandCutoffDetail(
     options: CutoffEventTopOptions = {},
     suggest?: SuggestTier,
 ): Promise<Array<Buffer | string>> {
-    if (!tier && !suggest) {
+    const rawTier = Number(tier);
+    const explicitEventId = eventId !== undefined && eventId !== null && Number(eventId) !== 0
+        ? Number(eventId)
+        : undefined;
+
+    if (!rawTier && !suggest) {
         return ['请输入排名']
     }
-    if (Number(tier) !== 10 && (options.memorial || options.latestPlayerData)) {
+    if (rawTier !== 10 && (options.memorial || options.latestPlayerData)) {
+        const swapped = await trySwappedCutoffDetail(mainServer, rawTier, explicitEventId, compress, compare, options);
+        if (swapped) return swapped;
         return ['错误：纪念模式和最新玩家资料仅支持 ycx 10'];
     }
+    let resolvedEventId: number | undefined;
     if (options.latestPlayerData) {
         const currentEventId = getDefaultCutoffEventId(mainServer);
-        if (currentEventId === undefined || (eventId && Number(eventId) !== currentEventId)) {
+        if (currentEventId === undefined || (explicitEventId && explicitEventId !== currentEventId)) {
             return ['错误：最新玩家资料仅支持本期 ycx 10'];
         }
-        eventId = currentEventId;
+        resolvedEventId = currentEventId;
+    } else {
+        resolvedEventId = explicitEventId ?? getDefaultCutoffEventId(mainServer);
+        if (!resolvedEventId) return ['错误：没有可查询的活动'];
     }
-    if (!eventId) {
-        eventId = getDefaultCutoffEventId(mainServer);
-        if (!eventId) return ['错误：没有可查询的活动'];
-    }
-    if (tier == 10) {
-        return drawCutoffEventTop(Number(eventId), mainServer, compress, options);
-    }
-    if (suggest) {
-        // Comparisons use the requested server and cannot use the separate T10 view.
-        tier = Number(tier);
-        const server = compare ? mainServer : checkCutoffEventIfNeedFallbackToUpperServer(eventId, mainServer);
-        const tiers = tierListOfServer[Server[server]];
-        if (!tiers.includes(tier)) {
-            if (!new Event(eventId).isExist) return ['错误: 活动不存在'];
-            return suggest(tier, compare ? tiers : [10, ...tiers], `${serverNameFullList[server]}活动`);
+
+    const origCanRender = canRenderCutoffDetail(mainServer, resolvedEventId, rawTier, compare, options, true);
+    if (!origCanRender) {
+        const swapped = await trySwappedCutoffDetail(mainServer, rawTier, explicitEventId, compress, compare, options);
+        if (swapped) return swapped;
+        if (rawTier === 10) {
+            return drawCutoffEventTop(resolvedEventId, mainServer, compress, options);
+        }
+        if (suggest) {
+            // Comparisons use the requested server and cannot use the separate T10 view.
+            const server = compare ? mainServer : checkCutoffEventIfNeedFallbackToUpperServer(resolvedEventId, mainServer);
+            const tiers = tierListOfServer[Server[server]];
+            if (!tiers.includes(rawTier)) {
+                if (!new Event(resolvedEventId).isExist) return ['错误: 活动不存在'];
+                return suggest(rawTier, compare ? tiers : [10, ...tiers], `${serverNameFullList[server]}活动`);
+            }
         }
     }
-    if (compare){
-        return await drawCutoffDetailWithCompare(eventId, tier, mainServer, compress,compare)
-    }
-    return await drawCutoffDetail(eventId, tier, mainServer, compress)
-
+    return await renderCutoffDetail(mainServer, resolvedEventId, rawTier, compress, compare, options);
 }
 
 export { router as cutoffDetailRouter }

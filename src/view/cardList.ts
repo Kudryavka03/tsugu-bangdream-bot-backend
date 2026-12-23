@@ -7,7 +7,7 @@ import { drawCardIconInto } from "@/components/card"
 import { drawDatablockHorizontal } from '@/components/dataBlock';
 import { drawTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
-import { drawCrispImage } from '@/image/resample'
+import { drawCrispImage, runWithCrispResample } from '@/image/resample'
 import { Server } from '@/types/Server'
 import { globalDefaultServer } from '@/config';
 
@@ -49,7 +49,7 @@ export async function drawCardList(matches: FuzzySearchResult, displayedServerLi
     const render = (checkpoint?: QueryListCheckpoint) => runWithRenderScope(() =>
         tempCardList.length === 1
             ? drawCardDetail(tempCardList[0].cardId, displayedServerList, useEasyBG, compress)
-            : renderCardGrid(tempCardList, compress, after_training, checkpoint, prioritizeQuery)
+            : runWithCrispResample(() => renderCardGrid(tempCardList, compress, after_training, checkpoint, prioritizeQuery))
     );
     return prioritizeQuery ? scheduleQueryList(tempCardList.length, render) : render();
 }

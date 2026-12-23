@@ -10,6 +10,7 @@ import { globalDefaultServer } from '@/config';
 import { drawCharacterHalfBlock } from '@/components/dataBlock/characterHalf'
 import { drawList } from '@/components/list'
 import { drawCharacterDetail } from './characterDetail'
+import { runWithRenderScope } from '@/image/renderScope'
 
 const maxWidth = 1370
 
@@ -42,6 +43,7 @@ export async function drawCharacterList(matches: FuzzySearchResult, displayedSer
     if (tempCharacterList.length == 1) {
         return (await drawCharacterDetail(tempCharacterList[0].characterId, displayedServerList, compress))
     }
+    return runWithRenderScope(async () => {
     const characterImageList: Canvas[] = []
     const characterImageListPromise = []
     for (let i = 0; i < tempCharacterList.length; i++) {
@@ -71,4 +73,5 @@ export async function drawCharacterList(matches: FuzzySearchResult, displayedSer
         compress: compress,
     })
     return [buffer];
+    }, { crisp: true });
 }

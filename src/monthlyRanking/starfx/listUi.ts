@@ -3,6 +3,7 @@
  */
 import { drawList as drawListAsync, line } from '@/components/list';
 import { drawDottedLine } from '@/image/dottedLine';
+import { drawChild } from '@/image/resample';
 import { Canvas, Image } from 'skia-canvas';
 import { inheritSurfaceDecorations } from '@/image/surfaceShadow';
 
@@ -47,7 +48,7 @@ export function drawListMerge(
             maxHeight = element.height;
         }
     }
-    const canvas = new Canvas(totalWidth, maxHeight);
+    const canvas = new Canvas(Math.round(totalWidth), Math.round(maxHeight));
     const ctx = canvas.getContext('2d');
     let x = 0;
     const divider: Canvas = drawDottedLine({
@@ -68,10 +69,10 @@ export function drawListMerge(
             if (align == 'top') y = 0;
             else if (align == 'bottom') y = maxHeight - element.height;
             else y = (maxHeight - element.height) / 2;
-            ctx.drawImage(element, x, y);
+            drawChild(ctx, element, x, y);
             inheritSurfaceDecorations(canvas, element, x, y);
             if (drawLine && i > 0) {
-                ctx.drawImage(divider, x - 5, 0);
+                drawChild(ctx, divider, x - 5, 0);
             }
         }
         x += finalWidthList[i];

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Logger, Universal, type Context, type Session } from 'koishi';
 import { reminderKey, reminderTarget, sendReminder, type ReminderTarget } from './reminder';
 import { Server, serverNameFullList, tierListOfServer } from './config';
+import { parseTierInput } from './commands/tierAlias';
 
 interface EventWindow {
     eventId: number;
@@ -212,8 +213,8 @@ export function registerCutoffWatch(
     async function resolve(session: Session, tierText: string, serverName?: string) {
         const recipient = reminderTarget(session);
         if (!recipient) return '未能识别盯线提醒的发送对象。';
-        const tier = Number(/^t?(\d+)$/i.exec(tierText)?.[1]);
-        if (!Number.isSafeInteger(tier) || tier <= 0) return '请输入档位数字，例如 1000 或 T1000。';
+        const tier = parseTierInput(tierText);
+        if (tier === undefined) return '请输入档位数字，例如 1000、T1000、1b 或 1k。';
         const server = await resolveServer(session, serverName);
         const tiers = tierListOfServer[Server[server]];
         if (!tiers) return '服务器名未能匹配任何服务器。';

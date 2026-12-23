@@ -8,7 +8,12 @@ import { formatNumber } from '@/types/utils';
 import { assetsRootPath, Bestdoriurl } from "@/config"
 import { assetErrorImage, loadImageFromPath, loadSizedSvgImage } from '@/image/utils'
 import { loadImageScoped } from '@/image/renderScope'
+import { resampleLanczosToImage } from '@/image/resample'
+import { LRUCacheAny } from '@/LRUCache'
 import { logger } from '@/logger';
+
+const bandLogoSizedCache = new LRUCacheAny(64);
+const bandLogoSizedPending = new Map<string, Promise<Image>>();
 
 export const AVE_MUJICA_BAND_ID = 46;
 export const AVE_MUJICA_ICON_PATH = path.join(assetsRootPath, 'res', 'icon', 'band_46.png');
@@ -66,9 +71,55 @@ export class Band {
     async getIcon(targetWidth = 100): Promise<Image> {
         return getBandIcon(this.bandId, targetWidth)
     }
-    async getLogo(): Promise<Image> {
+    async getLogo(targetWidth?: number, targetHeight?: number): Promise<Image> {
         const url = `${Bestdoriurl}/assets/jp/band/logo/${formatNumber(this.bandId, 3)}_rip/logoL.png`
-        return loadImageScoped(url, () => downloadFileCache(url))
+        if (targetWidth == null && targetHeight == null) {
+            return loadImageScoped(url, () => downloadFileCache(url))
+        }
+        const reqKey = targetWidth != null && targetHeight != null
+            ? `${this.bandId}:${Math.max(1, Math.round(targetWidth))}x${Math.max(1, Math.round(targetHeight))}`
+            : targetWidth != null
+                ? `${this.bandId}:w${Math.max(1, Math.round(targetWidth))}`
+                : `${this.bandId}:h${Math.max(1, Math.round(targetHeight!))}`
+        const cachedDirect = bandLogoSizedCache.get(reqKey) as Image | null
+        if (cachedDirect) return cachedDirect
+        const inflightDirect = bandLogoSizedPending.get(reqKey)
+        if (inflightDirect) return inflightDirect
+
+        const task = (async () => {
+            const rawLogo = await loadImageScoped(url, () => downloadFileCache(url))
+            if (rawLogo === (await assetErrorImage) || rawLogo.width <= 1 || rawLogo.height <= 1) {
+                return rawLogo
+            }
+            let outW: number
+            let outH: number
+            if (targetWidth != null && targetHeight != null) {
+                outW = Math.max(1, Math.round(targetWidth))
+                outH = Math.max(1, Math.round(targetHeight))
+            } else if (targetWidth != null) {
+                outW = Math.max(1, Math.round(targetWidth))
+                outH = Math.max(1, Math.round(rawLogo.height * outW / rawLogo.width))
+            } else {
+                outH = Math.max(1, Math.round(targetHeight!))
+                outW = Math.max(1, Math.round(rawLogo.width * outH / rawLogo.height))
+            }
+            const dimKey = `${this.bandId}:${outW}x${outH}`
+            const cachedByDim = bandLogoSizedCache.get(dimKey) as Image | null
+            if (cachedByDim) {
+                bandLogoSizedCache.set(reqKey, cachedByDim)
+                return cachedByDim
+            }
+            const resized = resampleLanczosToImage(rawLogo, outW, outH)
+            bandLogoSizedCache.set(dimKey, resized)
+            if (reqKey !== dimKey) {
+                bandLogoSizedCache.set(reqKey, resized)
+            }
+            return resized
+        })().finally(() => {
+            bandLogoSizedPending.delete(reqKey)
+        })
+        bandLogoSizedPending.set(reqKey, task)
+        return task
     }
 }
 

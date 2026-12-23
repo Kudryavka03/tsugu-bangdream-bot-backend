@@ -131,5 +131,5 @@ export async function drawMonthlyRankingList(
             const buffer = await outputFinalBuffer({ imageList: all, useEasyBG, compress });
             return [buffer];
         }
-    });
+    }, { crisp: true });
 }

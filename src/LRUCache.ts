@@ -115,6 +115,16 @@ export class LRUCacheAny{
     delete(key: string|number) {
         this.cache.delete(key);
     }
+    deleteWhere(predicate: (key: string | number) => boolean): number {
+        let deleted = 0;
+        for (const key of Array.from(this.cache.keys())) {
+            if (predicate(key)) {
+                this.cache.delete(key);
+                deleted++;
+            }
+        }
+        return deleted;
+    }
     clear() {
         this.cache.clear();
     }

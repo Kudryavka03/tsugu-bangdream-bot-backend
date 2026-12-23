@@ -15,14 +15,15 @@ export async function drawDegree(
     const needFrame = needExtra && Boolean(degree.rank[server] && degree.rank[server] != 'none')
     const needIcon = needExtra && degree.degreeType[server] != "try_clear"
 
-    const scale = targetHeight / 50;
+    const targetH = Math.max(1, Math.round(targetHeight));
+    const scale = targetH / 50;
     const [degreeImage, frame, icon] = await Promise.all([
         degree.getDegreeImage(server, scale),
         needFrame ? degree.getDegreeFrame(server) : Promise.resolve(null),
         needIcon ? degree.getDegreeIcon(server) : Promise.resolve(null),
     ])
 
-    const canvas = new Canvas(Math.max(1, Math.round(230 * scale)), targetHeight);
+    const canvas = new Canvas(Math.max(1, Math.round(230 * scale)), targetH);
     const ctx = canvas.getContext('2d');
     for (const layer of [degreeImage, frame, icon]) {
         if (layer instanceof Image) {

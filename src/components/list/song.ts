@@ -158,7 +158,7 @@ export async function drawSongInListForQuerySongInto(
         await drawDifficulityListInListWithNotesInto(ctx, x + rowWidth, y + 75 / 2, song, 50, 10)
     } else {
         const difficultyImage = await drawDifficulityImage(difficulty, song.difficulty[difficulty].playLevel, 45, true, song.notes?.[difficulty])
-        ctx.drawImage(difficultyImage, x + rowWidth - difficultyImage.width, y + 75 / 2 - difficultyImage.height / 2)
+        ctx.drawImage(difficultyImage, Math.round(x + rowWidth - difficultyImage.width), Math.round(y + 75 / 2 - difficultyImage.height / 2))
     }
 }
 
@@ -206,7 +206,7 @@ export async function drawSongInListInto(
         await drawDifficulityListInListWithNotesInto(ctx, x + rowWidth, y + 75 / 2, song, 50, 10)
     } else {
         const difficultyImage = await drawDifficulityImage(difficulty, song.difficulty[difficulty].playLevel, 45, true, song.notes?.[difficulty])
-        ctx.drawImage(difficultyImage, x + rowWidth - difficultyImage.width, y + 75 / 2 - difficultyImage.height / 2)
+        ctx.drawImage(difficultyImage, Math.round(x + rowWidth - difficultyImage.width), Math.round(y + 75 / 2 - difficultyImage.height / 2))
     }
 }
 

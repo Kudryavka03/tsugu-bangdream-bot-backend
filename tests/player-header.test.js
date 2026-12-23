@@ -61,6 +61,8 @@ async function render(entries) {
     if (entries !== undefined) profile.userProfileDegreeMap = { entries }
     const header = await drawPlayerDetailBlockWithIllust({ server: 3, profile })
     assert.ok(header instanceof Canvas && header.height > 1000)
+    assert.equal(Number.isInteger(header.width), true)
+    assert.equal(Number.isInteger(header.height), true)
     return header.height
 }
 

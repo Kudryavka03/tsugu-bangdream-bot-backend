@@ -163,7 +163,7 @@ test('httpKeepWarm switch in Config controls warm-up on Koishi ready', async (t)
     httpKeepWarm: false,
     plateListenerHost: '127.0.0.1',
     plateListenerPort: 0,
-    cutoffDashboardPort: 0,
+    cutoffWatchUrl: '',
   }))
 
   for (const fn of readyCallbacks) await fn()

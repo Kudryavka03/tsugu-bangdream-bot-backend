@@ -24,4 +24,4 @@ article/pythonSrc/eventReport.exe
 !/tests/
 /tests/*
 !/tests/cutoffLive.test.js
-!/tests/hhwxRealtime.test.js
+!/tests/cutoffManagerRealtime.test.js

@@ -58,11 +58,23 @@ export class CacheOptions {
         const { cutoffs, dataSourceName } = this.cutoffObj;
         return { sourceName: dataSourceName, data: { result: true, cutoffs: cutoffs.map(p => ({ ...p })) } };
     }
-    async fetchNewData(){
+    async fetchNewData(options?: { forceFullRefresh?: boolean }){
+        const forceFullRefresh = Boolean(options?.forceFullRefresh);
         const cutoff = new Cutoff(this.eventId,this.server,this.tier)
         // 预热只用上游结果续期，不能把临时推送或上次预热的快照存回自己。
-        await cutoff.initFull(undefined, this.server, readUpstreamCutoffData)
+        const reader = forceFullRefresh
+            ? (key: Parameters<typeof readUpstreamCutoffData>[0], forceReadCache: boolean) =>
+                readUpstreamCutoffData(key, forceReadCache, true)
+            : readUpstreamCutoffData;
+        await cutoff.initFull(undefined, this.server, reader)
         if (this.server !== Server.cn && this.cutoffObj.isInitfull) this.cutoffObj.applyCachedPoints()
+        if (forceFullRefresh) {
+            if (cutoff.isInitfull && cutoff.cutoffs?.length > 0) {
+                this.cutoffObj = cutoff
+                this.prevUpdate = Date.now()
+            }
+            return;
+        }
         if (cutoff.isInitfull && (!this.cutoffObj.isInitfull ||
             cutoff.latestCutoff.time > this.cutoffObj.latestCutoff.time ||
             (cutoff.latestCutoff.time === this.cutoffObj.latestCutoff.time &&
@@ -184,6 +196,35 @@ async function updateSubscriptCache(): Promise<void> {
     }
 
 }
+export async function forceRefreshCnSubscriptCaches(
+    filter?: { eventId?: number },
+): Promise<{ total: number; refreshed: number; failed: number }> {
+    const targets: CacheOptions[] = [];
+    subscriptCacheMap.forEach((item) => {
+        if (item.server !== Server.cn) return;
+        if (item.removeFlags || checkEventEndOrNot(item.server, item.eventId)) return;
+        if (filter?.eventId !== undefined && item.eventId !== filter.eventId) return;
+        targets.push(item);
+    });
+    let refreshed = 0;
+    let failed = 0;
+    await Promise.all(targets.map(async (item) => {
+        try {
+            const previousObj = item.cutoffObj;
+            await item.fetchNewData({ forceFullRefresh: true });
+            if (item.cutoffObj !== previousObj && item.cutoffObj.isInitfull && item.cutoffObj.cutoffs?.length > 0) {
+                refreshed++;
+            } else {
+                failed++;
+            }
+        } catch (error) {
+            failed++;
+            console.error(`强制刷新预热档线失败：S${item.server}E${item.eventId}T${item.tier}`, error);
+        }
+    }));
+    return { total: targets.length, refreshed, failed };
+}
+
 export function hasSubscriptCache(server:Server,eventId:number,tier:number):boolean{
     return !!getSubscription(server, eventId, tier);
 }

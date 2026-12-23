@@ -49,12 +49,16 @@ function paragraph(text: string, size: number, maxWidth: number, color: string =
 }
 
 function align(child: Canvas, width: number, side: 'center' | 'right' = 'center', padding = 0) {
-    const scale = Math.min(1, (width - 2 * padding) / child.width)
-    const box = new Canvas(width, child.height)
+    const boxWidth = Math.max(1, Math.round(width))
+    const boxHeight = Math.max(1, Math.round(child.height))
+    const scale = Math.min(1, (boxWidth - 2 * padding) / child.width)
+    const box = new Canvas(boxWidth, boxHeight)
     const ctx = box.getContext('2d')
-    const spare = width - child.width * scale
-    ctx.translate(side === 'right' ? spare : spare / 2, (child.height - child.height * scale) / 2)
-    ctx.scale(scale, scale)
+    const spare = boxWidth - child.width * scale
+    const tx = side === 'right' ? spare : spare / 2
+    const ty = (boxHeight - child.height * scale) / 2
+    ctx.translate(scale === 1 ? Math.round(tx) : tx, scale === 1 ? Math.round(ty) : ty)
+    if (scale !== 1) ctx.scale(scale, scale)
     ctx.drawCanvas(child, 0, 0)
     return box
 }
@@ -101,8 +105,9 @@ function skillOrder(slots: number[], size: number) {
         const image = line(text, size)
         // Centre the ink, rather than including the font's uneven side bearings.
         const ink = ctx.measureText(text).lines[0]
-        const cell = new Canvas(advance, image.height)
-        cell.getContext('2d').drawCanvas(image, (advance - ink.width) / 2 - ink.x, 0)
+        const cellW = Math.max(1, Math.ceil(advance))
+        const cell = new Canvas(cellW, image.height)
+        cell.getContext('2d').drawCanvas(image, Math.round((cellW - ink.width) / 2 - ink.x), 0)
         return cell
     }
     const separator = glyph('>', ctx.measureText('>').width)
@@ -181,23 +186,24 @@ function icons(images: Image[], size: number) {
     return column(lines, gap, true)
 }
 
-async function teamBand(members: cardInfo[], server: number) {
+async function teamBand(members: cardInfo[], server: number, outputScale: number) {
     const ids = [...new Set(members.map(m => m.card.bandId))]
     const size = ids.length === 1 ? 86 : 48
-    const symbols = await Promise.all(ids.map(id => getBandIcon(id, size)))
+    const symbols = await Promise.all(ids.map(id => getBandIcon(id, Math.round(size * outputScale))))
     const names = ids.length === 1 ? new Band(ids[0]).bandName : undefined
     const label = names ? names[server] || names[0] : '混合乐队'
     return column([icons(symbols, size), paragraph(label, 30, track - cellGap)], 10, true)
 }
 
-async function equipment({ team }: MicroSummary): Promise<Field[]> {
+async function equipment({ team }: MicroSummary, outputScale: number): Promise<Field[]> {
     const band = team.item[AreaItemType.band]
     const ids = band ? band.split(',').map(Number) : []
     const attribute = team.item[AreaItemType.attribute]
+    const svgSize = Math.round(52 * outputScale)
     const [logo, bands, attributes] = await Promise.all([
         ids.length === 1 && band !== '1000' ? new Band(ids[0]).getLogo() : undefined,
-        ids.length > 1 ? Promise.all(ids.map(id => getBandIcon(id, 52))) : [],
-        !attribute || attribute === '~all' ? [] : Promise.all(attribute.split(',').map(a => new Attribute(a).getIcon(52))),
+        ids.length > 1 ? Promise.all(ids.map(id => getBandIcon(id, svgSize))) : [],
+        !attribute || attribute === '~all' ? [] : Promise.all(attribute.split(',').map(a => new Attribute(a).getIcon(svgSize))),
     ])
     const bandItem = logo ? resizeImage({ image: logo, widthMax: Math.min(track - cellGap, 110 * logo.width / logo.height) })
         : bands.length ? icons(bands, 52) : line(band ? '全部乐队' : '未装备', 38)
@@ -268,12 +274,13 @@ function summaryHeading(title: Canvas, data: MicroSummary, width: number) {
 }
 
 export async function drawMicroSummary(data: MicroSummary, hasCharge = false, hasFever = false): Promise<Canvas> {
+    const outputScale = Math.max(1, data.width / microDesignWidth)
     return runWithRenderScope(async () => {
         const i = data.page.song - 1
         const members = data.team.orders[i].recommendedTeamCardIds.map(id => data.team.team[i].find(m => m.card.cardId === id))
         const [title, song, band, items, panels] = await Promise.all([
             drawTitle(data.page.normal ? '正常击打' : '击打优化', data.page.calculationId ? '详情' : '计算'),
-            songHeader(data), teamBand(members, data.mainServer), equipment(data),
+            songHeader(data), teamBand(members, data.mainServer, outputScale), equipment(data, outputScale),
             Promise.all(members.map(member => memberPanel(member, data))),
         ])
         const overview = drawListMerge([song, stats(data)], contentWidth, false, 'center',
@@ -317,5 +324,5 @@ export async function drawMicroSummary(data: MicroSummary, hasCharge = false, ha
         ctx.scale(scale, scale)
         drawDecoratedImage(ctx, group, 0, gutter)
         return canvas
-    })
+    }, { outputScale })
 }

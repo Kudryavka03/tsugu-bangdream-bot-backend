@@ -95,7 +95,8 @@ function header(ctx, layout, meta, cover, images, chart, difficulty, accent) {
     let x = 236;
     function badge(text, color, ink = '#10101b') {
         ctx.font = 'bold 31px ChartText, sans-serif';
-        const width = Math.ceil(ctx.measureText(text).width) + 46;
+        const rawW = typeof ctx.measureTextWidth === 'function' ? ctx.measureTextWidth(text) : ctx.measureText(text).width;
+        const width = Math.ceil(rawW) + 46;
         ctx.fillStyle = color;
         ctx.beginPath();
         ctx.roundRect(x, 121, width, 56, 14);

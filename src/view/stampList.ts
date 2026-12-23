@@ -283,7 +283,9 @@ function drawCenteredFitText(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.textWrap = false;
-    const width = ctx.measureText(text).width;
+    const width = typeof (ctx as any).measureTextWidth === 'function'
+        ? (ctx as any).measureTextWidth(text)
+        : ctx.measureText(text).width;
     const scaleX = width > maxWidth && width > 0 ? maxWidth / width : 1;
     ctx.translate(cx, cy);
     if (scaleX < 1) {
@@ -643,5 +645,5 @@ export async function drawStampList(
             output.unshift('表情列表过长，已经拆分输出');
         }
         return output;
-    });
+    }, { crisp: true });
 }

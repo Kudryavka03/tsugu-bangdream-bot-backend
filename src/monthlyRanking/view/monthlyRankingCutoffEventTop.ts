@@ -16,6 +16,7 @@ import { drawList, drawListMerge, STARFX_PRESET_COLORS as presetColorList } from
 import { drawRoundedRectWithText } from "@/image/drawRect";
 import { MonthlyRanking } from "@/types/MonthlyRanking";
 import { getTopRatingDuringTime, getRatingByPlayer, getAverageTime } from "@/monthlyRanking/starfx/topRateHelpers";
+import { formatSleepDuration, parseTopRateSleepMinutes } from '@/types/topRateSleep';
 import { runWithRenderScope } from '@/image/renderScope';
 
 export async function drawMonthlyRankingCutoffEventTop(monthlyRankingId: number, mainServer: Server, compress: boolean): Promise<Array<Buffer | string>> {
@@ -243,7 +244,12 @@ export async function drawMonthlyRankingTopRateDetail(monthlyRankingId: number, 
 }
 
 //睡眠时间监测
-export async function drawMonthlyRankingTopSleepStat(monthlyRankingId: number, playerId: number, tier: number, mainServer: Server, time: number, compress: boolean) {
+export async function drawMonthlyRankingTopSleepStat(monthlyRankingId: number, playerId: number, tier: number, mainServer: Server, time: number | undefined, compress: boolean) {
+    const parsedSleep = parseTopRateSleepMinutes(time);
+    if (parsedSleep.ok === false) {
+        return [parsedSleep.error];
+    }
+    const limitTime = parsedSleep.minutes * 60 * 1000;
     var monthlyRanking = new MonthlyRanking(monthlyRankingId);
     var monthlyRankingCutoffTop = new MonthlyRankingCutoffTop(monthlyRankingId, mainServer);
     await monthlyRankingCutoffTop.initFull(0);
@@ -292,7 +298,6 @@ export async function drawMonthlyRankingTopSleepStat(monthlyRankingId: number, p
     const sleepWidths = [200, 560, 240]
     list.push(drawListMerge([await drawList({ key: '日期' }), await drawList({ key: '休息时段' }), await drawList({ key: '休息时长' })], widthMax, false, "top", sleepWidths));
     const sleep: { start: number; end: number }[] = []
-    const limitTime = (time || 25) * 60 * 1000;
     let tmpTime = -1;
     let tmpValue = 0;
     for (let i = playerRating.length - 1; i >= 0; i--) {
@@ -355,7 +360,7 @@ export async function drawMonthlyRankingTopSleepStat(monthlyRankingId: number, p
     }
     //折线图
     list.push(await drawMonthlyRankingCutOffTopSingleChart(monthlyRankingCutoffTop, false, playerId, mainServer))
-    all.push(await drawDatablock({ list, topLeftText: `休息时间统计` }))
+    all.push(await drawDatablock({ list, topLeftText: `休息时间统计（阈值 ${formatSleepDuration(limitTime)}）` }))
 
     all.push(await drawMonthlyRankingDatablock(monthlyRanking, [mainServer]));
     var buffer = await outputFinalBuffer({ imageList: all, useEasyBG: true, compress: compress })

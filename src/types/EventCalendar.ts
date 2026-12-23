@@ -213,9 +213,10 @@ export function parseCalendarMonthInput(
             : { ok: false, error: '错误: 计算后的月份超出有效范围 (2015~2100)' };
     }
 
-    const ymSepMatch = /^(\d{4})\s*[-./年]\s*(\d{1,2})\s*月?$/.exec(raw);
+    const ymSepMatch = /^(\d{4}|\d{2})\s*[-./．。年]\s*(\d{1,2})\s*月?$/.exec(raw);
     if (ymSepMatch) {
-        const year = Number(ymSepMatch[1]);
+        const yearToken = ymSepMatch[1];
+        const year = yearToken.length === 2 ? 2000 + Number(yearToken) : Number(yearToken);
         const month = Number(ymSepMatch[2]);
         if (!isValidYearMonth(year, month)) {
             return { ok: false, error: '错误: 月份格式无效，年份须在 2015~2100 且月份在 1~12 之间' };
@@ -243,7 +244,26 @@ export function parseCalendarMonthInput(
         return { ok: true, year, month };
     }
 
-    return { ok: false, error: `错误: 无法识别月份参数「${raw}」，支持 12、12月、2026-12、2026.12、+1、下月 等格式` };
+    return { ok: false, error: `错误: 无法识别月份参数「${raw}」，支持 12、12月、2026-12、2026.12、26.12、+1、下月 等格式` };
+}
+
+export const CALENDAR_EVENT_TYPE_LABELS: Readonly<Record<string, string>> = {
+    story: '一般活动',
+    versus: '对邦',
+    live_try: '试炼EX',
+    challenge: '挑战CP',
+    mission_live: '任务LIVE',
+    festival: '团队FES',
+    medley: '组曲',
+};
+
+export function resolveCalendarEventTypeLabel(eventType?: string | null): string {
+    const clean = typeof eventType === 'string' ? eventType.trim() : '';
+    if (!clean) return '';
+    if (Object.prototype.hasOwnProperty.call(CALENDAR_EVENT_TYPE_LABELS, clean)) {
+        return CALENDAR_EVENT_TYPE_LABELS[clean];
+    }
+    return clean;
 }
 
 /** Convert a timestamp to the UTC midnight epoch representing that date in the target server's timezone. */
@@ -363,7 +383,7 @@ export function collectCalendarEvents(
             const durationDays = Math.max(1, Math.round((endDayUtc - startDayUtc) / DAY_MS) + 1);
             officialEvents.push({
                 eventId,
-                eventType: ev.eventType ?? 'story',
+                eventType: ev.eventType || 'story',
                 eventName: Array.isArray(ev.eventName) ? ev.eventName : [],
                 attributes: Array.isArray(ev.attributes) ? ev.attributes : [],
                 characters: Array.isArray(ev.characters) ? ev.characters : [],
@@ -394,7 +414,7 @@ export function collectCalendarEvents(
 
         predictedEvents.push({
             eventId,
-            eventType: ev.eventType ?? 'story',
+            eventType: ev.eventType || 'story',
             eventName: Array.isArray(ev.eventName) ? ev.eventName : [],
             attributes: Array.isArray(ev.attributes) ? ev.attributes : [],
             characters: Array.isArray(ev.characters) ? ev.characters : [],

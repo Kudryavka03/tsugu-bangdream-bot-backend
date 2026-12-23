@@ -19,10 +19,12 @@ import { outputFinalBuffer } from '@/image/output'
 import { Event } from '@/types/Event';
 import { Gacha } from '@/types/Gacha';
 import { globalDefaultServer, queryCardIdResWithServer, serverNameFullList } from '@/config';
+import { runWithRenderScope } from '@/image/renderScope';
 import * as fs from 'fs';
 
 
 async function drawCardDetail(cardId: number, displayedServerList: Server[] = globalDefaultServer, useEasyBG: boolean, compress: boolean): Promise<Array<string | Buffer>> {
+    return runWithRenderScope(async () => {
     if (cardId == 947){
         let list = []
         list.push(await fs.readFileSync('947.jpeg'))
@@ -304,6 +306,7 @@ async function drawCardDetail(cardId: number, displayedServerList: Server[] = gl
     })
 
     return [buffer]
+    });
 }
 
 export {

@@ -24,7 +24,7 @@ export async function drawSdcharaInList(card: Card): Promise<Canvas> {
     return drawList({
         key: '演出缩略图',
         content: sdcharaImageList,
-        lineHeight: rowHeight,
+        lineHeight: height,
         textSize: height,
         spacing: 0
     })

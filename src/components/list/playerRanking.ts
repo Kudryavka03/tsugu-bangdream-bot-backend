@@ -109,7 +109,9 @@ export async function drawPlayerRankingInList(
             ctx.textAlign = rightAlign ? 'right' : 'left';
             ctx.textWrap = false;
             setFontStyle(ctx, pixelSize, 'old');
-            const measured = ctx.measureText(singleLine).width;
+            const measured = typeof (ctx as any).measureTextWidth === 'function'
+                ? (ctx as any).measureTextWidth(singleLine)
+                : ctx.measureText(singleLine).width;
             const fitScale = measured > 0 && pixelWidth > 0 ? Math.min(1, pixelWidth / measured) : 1;
             ctx.translate(x * scale, y * scale + pixelSize);
             if (fitScale < 1) ctx.scale(fitScale, 1);

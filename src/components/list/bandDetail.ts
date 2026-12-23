@@ -9,8 +9,22 @@ import * as path from 'path'
 import { loadImageFromPath } from '@/image/utils';
 import { downloadFileCache } from '@/api/downloadFileCache';
 import { drawRoundedRectWithText } from '@/image/drawRect';
-import { drawCrispImage } from '@/image/resample';
+import { drawChild, drawCrispImage, resampleLanczosToImage } from '@/image/resample';
 import { GUIDE_THEME } from '@/image/theme';
+import { LRUCacheAny } from '@/LRUCache';
+
+const sizedBandAssetCache = new LRUCacheAny(64);
+function getCachedLanczosAsset(keyPrefix: string, source: Image, width: number, height: number): Image {
+    const outW = Math.max(1, Math.round(width));
+    const outH = Math.max(1, Math.round(height));
+    if (source.width <= 1 || source.height <= 1) return source;
+    const cacheKey = `${keyPrefix}:${outW}x${outH}`;
+    const cached = sizedBandAssetCache.get(cacheKey) as Image | null;
+    if (cached) return cached;
+    const resized = resampleLanczosToImage(source, outW, outH);
+    sizedBandAssetCache.set(cacheKey, resized);
+    return resized;
+}
 
 
 interface drawBandDetailsInListOptions {
@@ -19,13 +33,13 @@ interface drawBandDetailsInListOptions {
 //画乐队详情（单画布直绘）
 async function drawBandDetailsInList(BandDetailsInListOptions: drawBandDetailsInListOptions, key?: string) {
     const keys = Object.keys(BandDetailsInListOptions);
-    const iconCache = await Promise.all(
-        keys.map((id) => new Band(parseInt(id)).getLogo())
-    );
-
     const cellWidth = 152;
-    const cellHeight = 100;
-    const logoWidth = 110;
+    const cellHeight = 112;
+    const logoWidth = 130;
+    const valueOffsetY = 62;
+    const iconCache = await Promise.all(
+        keys.map((id) => new Band(parseInt(id)).getLogo(logoWidth))
+    );
     const colsPerRow = 5; // 760 / 152 = 5
     const rowCount = Math.max(1, Math.ceil(keys.length / colsPerRow));
     const gridHeight = keys.length === 0 ? 0 : rowCount * cellHeight;
@@ -50,7 +64,7 @@ async function drawBandDetailsInList(BandDetailsInListOptions: drawBandDetailsIn
     ctx.textBaseline = 'alphabetic';
     setFontStyle(ctx, 40, 'old');
     ctx.fillStyle = GUIDE_THEME.text;
-    const textBaselineOffset = 50 + 40 / 2 + 40 / 3;
+    const textBaselineOffset = valueOffsetY + 40 / 2 + 40 / 3;
 
     for (let idx = 0; idx < keys.length; idx++) {
         const content = BandDetailsInListOptions[keys[idx]];
@@ -61,8 +75,9 @@ async function drawBandDetailsInList(BandDetailsInListOptions: drawBandDetailsIn
 
         const icon = iconCache[idx];
         if (icon) {
-            const logoHeight = icon.height * logoWidth / icon.width;
-            drawCrispImage(ctx, icon, cellX + (cellWidth - logoWidth) / 2, cellY, logoWidth, logoHeight);
+            const drawX = Math.round(cellX + (cellWidth - icon.width) / 2);
+            const drawY = Math.round(cellY);
+            drawCrispImage(ctx, icon, drawX, drawY, icon.width, icon.height);
         }
 
         if (content && content.length === 1 && typeof content[0] === 'string') {
@@ -79,7 +94,7 @@ async function drawBandDetailsInList(BandDetailsInListOptions: drawBandDetailsIn
             maxWidth: cellWidth,
             lineHeight: 40,
         });
-        ctx.drawImage(tempBandRankText, cellX + (cellWidth - tempBandRankText.width) / 2, cellY + 50);
+        drawChild(ctx, tempBandRankText, cellX + (cellWidth - tempBandRankText.width) / 2, cellY + valueOffsetY);
     }
 
     return canvas;
@@ -114,9 +129,12 @@ export async function drawPlayerStageChallengeRankInList(player: Player, key?: s
     const stageChallengeAchievementConditionsMap = player.profile.stageChallengeAchievementConditionsMap.entries;
 
     const BandDetails = {};
+    const cachedStar = starList.normal
+        ? getCachedLanczosAsset('stage_star_normal', starList.normal, 40, 40)
+        : starList.normal;
     for (const band in mainAPI['bands']) {
         const level = stageChallengeAchievementConditionsMap?.[bandIDlist[band]] || 0;
-        BandDetails[band] = [starList.normal, level.toString()];
+        BandDetails[band] = [cachedStar, level.toString()];
     }
     return drawBandDetailsInList(BandDetails, key);
 }
@@ -175,13 +193,15 @@ export async function drawPlayerDeckTotalRatingInList(player: Player, key?: stri
                 const scale = width / 150;
                 const canvas = new Canvas(width, height)
                 const ctx = canvas.getContext('2d')
-                const rankWidth = Math.round(baseRankImg.width * scale);
-                const rankHeight = Math.round(baseRankImg.height * scale);
-                drawCrispImage(ctx, baseRankImg, Math.round((width - rankWidth) / 2), 0, rankWidth, rankHeight);
+                const rankWidth = Math.max(1, Math.round(baseRankImg.width * scale));
+                const rankHeight = Math.max(1, Math.round(baseRankImg.height * scale));
+                const sizedBaseRank = getCachedLanczosAsset(`rank_${rankId}`, baseRankImg, rankWidth, rankHeight);
+                drawCrispImage(ctx, sizedBaseRank, Math.round((width - rankWidth) / 2), 0, rankWidth, rankHeight);
                 if (levelImg) {
-                    const levelHeight = Math.round(50 * scale);
-                    const levelWidth = Math.round(levelImg.width * levelHeight / levelImg.height);
-                    drawCrispImage(ctx, levelImg, Math.round((width + rankWidth) / 2 + 2 * scale - levelWidth),
+                    const levelHeight = Math.max(1, Math.round(50 * scale));
+                    const levelWidth = Math.max(1, Math.round(levelImg.width * levelHeight / levelImg.height));
+                    const sizedLevel = getCachedLanczosAsset(`rank_${levelRankId}_${level}`, levelImg, levelWidth, levelHeight);
+                    drawCrispImage(ctx, sizedLevel, Math.round((width + rankWidth) / 2 + 2 * scale - levelWidth),
                         Math.round(45 * scale), levelWidth, levelHeight);
                 }
                 return [i, [canvas]]

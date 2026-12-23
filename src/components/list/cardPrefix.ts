@@ -29,8 +29,8 @@ export async function drawCardPrefixInList(card: Card, displayedServerList: Serv
 
     //bandLogo
     const band = new Band(card.bandId)
-    const bandLogo = await band.getLogo()
-    drawCrispImage(ctx, bandLogo, 30, 25, 240, Math.round(bandLogo.height * 240 / bandLogo.width))
+    const bandLogo = await band.getLogo(240)
+    drawCrispImage(ctx, bandLogo, 30, 25, bandLogo.width, bandLogo.height)
 
     //prefix
     const server = getServerByPriority(card.releasedAt, displayedServerList)

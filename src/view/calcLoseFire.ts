@@ -12,6 +12,7 @@ import { Canvas } from 'skia-canvas'
 import { serverNameFullList } from '@/config'
 import { formatSeconds } from '@/components/list/time'
 import { drawRoundedImage } from '@/image/surfaceShadow'
+import { drawChild } from '@/image/resample'
 
 const LIST_WIDTH = 800
 const SONG_ROW_WIDTH = 760
@@ -101,11 +102,11 @@ async function drawSongRow(song: Song, difficulty: number, mainServer: Server) {
     })
     const difficultyImage = await drawDifficulity(difficulty, song.difficulty[difficulty].playLevel, 58, true, song.notes[difficulty])
 
-    ctx.drawImage(idImage, 0, 2)
+    drawChild(ctx, idImage, 0, 2)
     drawRoundedImage(ctx, jacket, 52, 6, 74, 74, { radius: 8 })
-    ctx.drawImage(titleImage, 140, 6)
-    ctx.drawImage(detailImage, 140, 48)
-    ctx.drawImage(difficultyImage, SONG_ROW_WIDTH - difficultyImage.width - 10, (SONG_ROW_HEIGHT - difficultyImage.height) / 2)
+    drawChild(ctx, titleImage, 140, 6)
+    drawChild(ctx, detailImage, 140, 48)
+    drawChild(ctx, difficultyImage, SONG_ROW_WIDTH - difficultyImage.width - 10, (SONG_ROW_HEIGHT - difficultyImage.height) / 2)
 
     return canvas
 }

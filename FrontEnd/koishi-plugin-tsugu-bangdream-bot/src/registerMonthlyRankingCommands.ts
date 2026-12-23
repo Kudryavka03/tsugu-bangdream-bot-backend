@@ -8,7 +8,9 @@ import * as monthlyRankingCutoffListOfRecent_1 from "./commands/monthlyRankingCu
 import * as monthlyRankingTop10_1 from "./commands/monthlyRankingTop10";
 import * as topRateDetail_1 from "./commands/topRateDetail";
 import { joinActivityTimeRangeArgs, resolveActivityTimeWindow, splitActivityTimeRange } from "./commands/topRateWindow";
+import { parseMonthlySleepArgs } from "./commands/topRateSleepTime";
 import { parseMonthlyRankingMonthToken, parseMonthlyRankingTargetArgs } from "./commands/monthlyRankingPeriod";
+import { parseTierInput } from "./commands/tierAlias";
 import { Server } from './types/Server';
 import { qqButtonsEnabled, replyWithActions } from './qqCards';
 
@@ -187,21 +189,30 @@ export function registerMonthlyRankingCommands(
         .alias('月榜查睡眠')
         .alias('月榜查停摆')
         .option('count', '-c <count:number> 无作用')
+        .option('time', '-t <time:string> 指定睡眠/停摆判定时长，默认25分钟（如 30、30m、1.5h）')
         .option('monthlyRankingId', '-e <id:string> 指定月榜ID或月份')
-        .usage('输入玩家 ID 或 t1..t10，可选月榜ID/月份和服务器。')
+        .usage('输入玩家 ID 或 t1..t10，可选睡眠时间阈值（默认25分钟，支持 30、30m、1.5h 等或 -t）、月榜ID/月份和服务器。')
         .example('m查睡眠 t1')
-        .example('月榜查停摆 t2 2026.12 cn')
+        .example('m查睡眠 t1 30')
+        .example('月榜查睡眠 t2 2026.12 1h cn')
+        .example('月榜查停摆 t2 2026.12 cn -t 45')
         .action(async ({ session, options }, playerId, ...args) => {
             if (!playerId) return '请确认输入玩家ID或者排名格式正确';
             const pt = parseMonthlyPlayerOrTier(playerId);
             if (!pt.ok) return pt.error;
-            const targetArgs = options.monthlyRankingId && !args.length ? [String(options.monthlyRankingId)] : args;
-            const target = await resolveMonthlyTopRateArgs(session, targetArgs, false);
+            const parsedArgs = parseMonthlySleepArgs(options, args);
+            if (!parsedArgs.ok) return parsedArgs.error;
+            const tsuguUserData = await observeUserTsugu(session);
+            const target = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, parsedArgs.targetToken, parsedArgs.serverName);
             if (!target.ok) return target.error;
             const list = await topRateDetail_1.commandTopRateDetail(
                 config, options.count, pt.playerId, pt.tier, target.mainServer, 3, 0,
                 undefined, undefined, {},
-                { targetType: 'monthly', monthlyRankingId: target.monthlyRankingId ?? options.monthlyRankingId },
+                {
+                    targetType: 'monthly',
+                    monthlyRankingId: target.monthlyRankingId,
+                    ...(parsedArgs.sleepMinutes !== undefined ? { sleepMinutes: parsedArgs.sleepMinutes } : {}),
+                },
             );
             return utils_1.paresMessageList(list);
         });
@@ -238,19 +249,18 @@ export function registerMonthlyRankingCommands(
         });
 
     registerCommand("mycx [tier:string] [monthlyRankingId:string] [serverName:string]", "查询指定档位的月榜预测线", cmdConfig)
-        .usage(`查询指定档位的月榜预测线, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有月榜ID或月份的话, 活动为当前月榜\n支持传入月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
+        .usage(`查询指定档位的月榜预测线。档位支持数字及 s/b/k/w 简写（如 1s、1b、1k）。如果没有服务器名的话, 服务器为用户的默认服务器。如果没有月榜ID或月份的话, 活动为当前月榜\n支持传入月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
         .example('mycx 1000 :返回默认服务器当前月榜1000档位的档线与预测线')
-        .example('mycx 100 2026.9 jp :返回日服2026年9月月榜100档位的档线与预测线')
+        .example('mycx 1b 2026.9 jp :返回日服2026年9月月榜100档位的档线与预测线')
         .example('mycx 10 2026.9 :返回默认服务器2026年9月月榜T10')
         .action(async ({ session }, tierText, monthlyRankingId, serverName) => {
             const isAll = tierText?.toLowerCase() === 'all';
-            const tier = Number(tierText?.replace(/^t/i, ''));
-            const missingTier = !isAll && !/^t?-?\d+$/i.test(tierText);
-            if (missingTier && !qqButtonsEnabled(session, config)) return '请指定月榜档位，例如「mycx 1000」或「mycxall」。';
+            const parsedTier = isAll ? undefined : parseTierInput(tierText, { allowNonPositive: true });
+            const missingTier = !isAll && parsedTier === undefined;
+            if (missingTier && !qqButtonsEnabled(session, config)) return '请指定月榜档位，例如「mycx 1000」「mycx 1k」或「mycxall」。';
             if (missingTier && (serverName != null || (tierText && parseMonthlyRankingMonthToken(tierText).kind === 'not_month' && monthlyRankingId != null))) {
                 return '请填写档位和可选的月份、服务器，例如「mycx 1000 2026.9 cn」。';
             }
-            if (!missingTier && !isAll && !Number.isSafeInteger(tier)) return '请输入有效的月榜档位。';
             const tsuguUserData = await observeUserTsugu(session);
             const parsed = missingTier
                 ? await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, tierText, monthlyRankingId)
@@ -268,11 +278,11 @@ export function registerMonthlyRankingCommands(
             if (isAll) {
                 return utils_1.paresMessageList(await monthlyRankingCutoffAll_1.commandMonthlyRankingCutoffAll(config, parsed.mainServer, parsed.monthlyRankingId, session));
             }
-            if (Number(tier) === 10) {
+            if (parsedTier === 10) {
                 const list = await monthlyRankingTop10_1.commandMonthlyRankingTop10(config, parsed.mainServer, parsed.monthlyRankingId, session);
                 return utils_1.paresMessageList(list);
             }
-            const list = await monthlyRankingCutoffDetail_1.commandMonthlyRankingCutoffDetail(config, parsed.mainServer, tier, parsed.monthlyRankingId, session);
+            const list = await monthlyRankingCutoffDetail_1.commandMonthlyRankingCutoffDetail(config, parsed.mainServer, parsedTier, parsed.monthlyRankingId, session);
             return utils_1.paresMessageList(list);
         });
 
@@ -308,13 +318,17 @@ export function registerMonthlyRankingCommands(
             return utils_1.paresMessageList(list);
         });
 
-    registerCommand("mlsycx <tier:integer> [monthlyRankingId:string] [serverName:string]", "查询月榜历史档线对比", cmdConfig)
-        .usage(`查询指定档位的预测线, 与最近的月榜档线数据对比\n支持传入月榜ID或月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
+    registerCommand("mlsycx <tier:string> [monthlyRankingId:string] [serverName:string]", "查询月榜历史档线对比", cmdConfig)
+        .usage(`查询指定档位的预测线, 与最近的月榜档线数据对比。档位支持数字及 s/b/k/w 简写（如 1s、1b、1k）。\n支持传入月榜ID或月份（如 2026.9、2026.09、2609、202609）\n${monthlyTierHelp}`)
         .example('mlsycx 1000 2026.9 :返回2026年9月及近期1000档位月榜对比')
-        .example('mlsycx 100 2026.9 jp :返回日服2026年9月及近期100档位月榜对比')
-        .action(async ({ session }, tier, monthlyRankingId, serverName) => {
-            if (tier == undefined) {
+        .example('mlsycx 1b 2026.9 jp :返回日服2026年9月及近期100档位月榜对比')
+        .action(async ({ session }, tierText, monthlyRankingId, serverName) => {
+            if (tierText == undefined) {
                 return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help mlsycx`;
+            }
+            const tier = parseTierInput(tierText, { allowNonPositive: true });
+            if (tier === undefined) {
+                return '错误: 请填写有效的月榜档位，例如 1000、1b、1k、2s';
             }
             const tsuguUserData = await observeUserTsugu(session);
             const parsed = await parseMonthlyRankingTargetArgs(config, tsuguUserData.mainServer, monthlyRankingId, serverName);

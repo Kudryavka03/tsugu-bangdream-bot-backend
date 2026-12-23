@@ -78,10 +78,18 @@ export async function drawTextInWorker({
     return canvas;
 } 
 */
+export function measureCtxTextWidth(ctx: CanvasRenderingContext2D, text: string): number {
+    const fastFn = (ctx as any).measureTextWidth;
+    if (typeof fastFn === 'function') {
+        return fastFn.call(ctx, text);
+    }
+    return ctx.measureText(text).width;
+}
+
 const drawTextMeasureTextCache = new LRUCacheNumber(5000);
 function measureTextUncached(text: string, textSize: number, font: "FangZhengHeiTi" | "old" | "default" = "old"): number {
     const ctx = getFontCanvasCtxFromPool(setFontStyleArgs(textSize, font));
-    return ctx.measureText(text).width;
+    return measureCtxTextWidth(ctx, text);
 }
 export function drawTextMeasureText(text:string,textSize:number,font?: "FangZhengHeiTi" | "old" | "default") {
     const resolvedFont = font ?? "old";
@@ -105,16 +113,16 @@ function drawTextWithWrapper(
 ): Canvas {
     if (forceSingleLine) {
         var width = maxWidth = drawTextMeasureText(text, textSize, font);
-        var canvas = new Canvas(Math.max(1, width), lineHeight);
+        var canvas = new Canvas(Math.max(1, Math.ceil(width)), Math.max(1, Math.round(lineHeight)));
     } else {
         var wrappedTextData = wrapFn({ text, maxWidth, lineHeight, textSize, font });
         if (wrappedTextData.numberOfLines == 0) {
-            var canvas = new Canvas(1, lineHeight);
+            var canvas = new Canvas(1, Math.max(1, Math.round(lineHeight)));
         } else if (wrappedTextData.numberOfLines == 1) {
             var width = maxWidth = drawTextMeasureText(wrappedTextData.wrappedText[0], textSize, font);
-            canvas = new Canvas(Math.max(1, width), lineHeight);
+            canvas = new Canvas(Math.max(1, Math.ceil(width)), Math.max(1, Math.round(lineHeight)));
         } else {
-            var canvas = new Canvas(Math.max(1, maxWidth), lineHeight * wrappedTextData.numberOfLines);
+            var canvas = new Canvas(Math.max(1, Math.ceil(maxWidth)), Math.max(1, Math.round(lineHeight * wrappedTextData.numberOfLines)));
         }
     }
 
@@ -376,7 +384,7 @@ const measureCache = new LRUCacheNumber(5000);
 function cachedMeasureText(ctx, text,textSize, font) {                             // 缓存Measure+
     const key = `${textSize}:${font}:${text}`;
     if (measureCache.has(key)) return measureCache.get(key);
-    const w = ctx.measureText(text).width;
+    const w = measureCtxTextWidth(ctx, text);
     measureCache.set(key, w);
     return w;
 }
@@ -509,7 +517,7 @@ function warpTextWithImages({
                     let right = temptext.length - 1;
                     while (left <= right) {
                         const mid = (left + right) >> 1;
-                        const substrWidth = ctx.measureText(temptext.slice(0, mid)).width;
+                        const substrWidth = measureCtxTextWidth(ctx, temptext.slice(0, mid));
                         if (substrWidth <= remainingWidth) {
                             splitIndex = mid;
                             left = mid + 1;

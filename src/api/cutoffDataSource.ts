@@ -1,5 +1,6 @@
 import { callAPIAndCacheResponse, existLocalCache } from '@/api/getApi';
-import type { IncrementalMergeHooks } from '@/api/downloader';
+import { needsCnFullRefreshForUrl, type IncrementalMergeHooks } from '@/api/downloader';
+import { resolveCachePath } from '@/api/utils';
 import {
     fetchLatestRawBorders,
     fetchLatestRawOverview,
@@ -69,6 +70,7 @@ interface FetchFromCutoffDataSourcesOptions<T> {
     cacheTime?: number;
     retryCount?: number;
     isForceUseCache?: boolean;
+    forceFullRefresh?: boolean;
     localOnly?: boolean;
     rtLevel?: number;
     timeoutMs?: number;
@@ -404,24 +406,28 @@ async function requestData<T>(source: CutoffDataSourceDefinition, options: Fetch
     const isCm = source.name === 'CutoffManager';
     const url = options.buildUrl(source);
     const effectiveRetryCount = isCm ? Math.min(retryCount, 1) : retryCount;
+    const forceFull = Boolean(options.forceFullRefresh);
+    const effectiveForceUseCache = forceFull ? false : isForceUseCache;
+    const effectiveCacheTime = forceFull ? 0 : cacheTime;
     const useIncremental = Boolean(
-        isCm
-        && !isForceUseCache
+        !forceFull
+        && isCm
+        && !effectiveForceUseCache
         && !options.localOnly
         && options.incrementalHooks
         && ((options.rtLevel ?? 1) !== 2 || options.kind === 'monthlyTracker'),
     );
     const activeIncrementalHooks = useIncremental ? options.incrementalHooks : undefined;
     if (options.customRequest) {
-        return await options.customRequest(url, source, isForceUseCache, cacheTime, effectiveRetryCount, activeIncrementalHooks);
+        return await options.customRequest(url, source, effectiveForceUseCache, effectiveCacheTime, effectiveRetryCount, activeIncrementalHooks);
     }
     const timeoutMs = isCm ? Math.min(options.timeoutMs ?? 6000, 6000) : options.timeoutMs;
-    const effectiveRtLevel = useIncremental ? 1 : (options.rtLevel ?? 1);
+    const effectiveRtLevel = forceFull ? 2 : (useIncremental ? 1 : (options.rtLevel ?? 1));
     return await callAPIAndCacheResponse(
         url,
-        cacheTime,
+        effectiveCacheTime,
         effectiveRetryCount,
-        isForceUseCache,
+        effectiveForceUseCache,
         effectiveRtLevel,
         timeoutMs,
         activeIncrementalHooks,
@@ -447,7 +453,7 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
         }
     };
 
-    if (!options.localOnly && isEventEnded) {
+    if (!options.localOnly && !options.forceFullRefresh && isEventEnded) {
         for (const source of sources) {
             try {
                 if (!await hasLocalCache(options.buildUrl(source))) continue;
@@ -476,7 +482,7 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
                 }
                 continue;
             }
-            if (isEventEnded) {
+            if (isEventEnded && !options.forceFullRefresh) {
                 const hasCache = await hasLocalCache(options.buildUrl(source));
                 if (hasCache) {
                     const cachedData = await requestData(source, options, true, 1 / 0, 1);
@@ -607,6 +613,7 @@ export async function getCutoffTrackerData(params: {
     eventId: number;
     tier: number;
     forceReadCache?: boolean;
+    forceFullRefresh?: boolean;
     localOnly?: boolean;
     validateFreshness?: boolean;
     maxStaleMs?: number;
@@ -625,6 +632,7 @@ export async function getCutoffTrackerData(params: {
         cacheTime: forceReadCache ? 1 / 0 : 0,
         retryCount: 3,
         isForceUseCache: forceReadCache,
+        forceFullRefresh: params.forceFullRefresh,
         localOnly: params.localOnly,
         rtLevel: 1,
         incrementalHooks: !isEnded ? buildFlatCutoffIncrementalHooks() : undefined,
@@ -653,6 +661,7 @@ export async function getCutoffEventTopData(params: {
     eventId: number;
     interval: number;
     forceReadCache?: boolean;
+    forceFullRefresh?: boolean;
     validateFreshness?: boolean;
     endAt?: number;
     maxEndLagMs?: number;
@@ -668,6 +677,7 @@ export async function getCutoffEventTopData(params: {
         cacheTime: forceReadCache ? 1 / 0 : 0,
         retryCount: forceReadCache ? 1 : 3,
         isForceUseCache: forceReadCache,
+        forceFullRefresh: params.forceFullRefresh,
         rtLevel: 1,
         incrementalHooks: !isEnded && params.interval <= 0
             ? buildTrackerTopIncrementalHooks() as IncrementalMergeHooks<CutoffEventTopResponse>
@@ -685,6 +695,7 @@ export async function getCutoffSongTrackerData(params: {
     eventId: number;
     tier: number;
     forceReadCache?: boolean;
+    forceFullRefresh?: boolean;
     validateFreshness?: boolean;
     maxStaleMs?: number;
     endAt?: number;
@@ -707,7 +718,8 @@ export async function getCutoffSongTrackerData(params: {
         retryCount: params.retryCount ?? 1,
         freshRetryCount: params.retryCount ?? 1,
         isForceUseCache: forceReadCache,
-        rtLevel: params.rtLevel ?? 1,
+        forceFullRefresh: params.forceFullRefresh,
+        rtLevel: params.forceFullRefresh ? 2 : (params.rtLevel ?? 1),
         timeoutMs: params.timeoutMs,
         customRequest: params.customRequest,
         incrementalHooks: !isEnded ? buildSongCutoffIncrementalHooks() : undefined,
@@ -731,6 +743,7 @@ export async function getCutoffMonthlyTrackerData(params: {
     eventId: number;
     tier: number;
     forceReadCache?: boolean;
+    forceFullRefresh?: boolean;
     endAt?: number;
     maxStaleMs?: number;
 }): Promise<CutoffDataSourceResult<{ result: boolean; cutoffs: CutoffPoint[] }> | null> {
@@ -740,11 +753,13 @@ export async function getCutoffMonthlyTrackerData(params: {
     const hasEndAt = typeof params.endAt === 'number' && Number.isFinite(params.endAt) && params.endAt > 0;
     const isEnded = hasEndAt && now > params.endAt!;
 
-    if (!forceReadCache && !isEnded) {
+    if (!forceReadCache && !isEnded && !params.forceFullRefresh) {
         const sources = getCutoffSources('monthlyTracker', params.server);
         for (const source of sources) {
             const url = `${source.baseUrl}/api/bandori/tracker/data?server=${<number>params.server}&event=${params.eventId}&type=monthly&tier=${params.tier}`;
             try {
+                const cacheFilePath = resolveCachePath(url).fullPath;
+                if (needsCnFullRefreshForUrl(url, cacheFilePath)) continue;
                 if (!await hasLocalCache(url)) continue;
                 const cached = await callAPIAndCacheResponse(url, Infinity, 1, true) as { result?: boolean; cutoffs?: CutoffPoint[] };
                 if (cached?.result && Array.isArray(cached.cutoffs) && cached.cutoffs.length > 0) {
@@ -766,6 +781,7 @@ export async function getCutoffMonthlyTrackerData(params: {
         cacheTime: forceReadCache ? Infinity : 0,
         retryCount: 3,
         isForceUseCache: forceReadCache,
+        forceFullRefresh: params.forceFullRefresh,
         rtLevel: 2,
         incrementalHooks: !isEnded ? buildFlatCutoffIncrementalHooks() as IncrementalMergeHooks<{ result: boolean; cutoffs: CutoffPoint[] }> : undefined,
         validate: data => Boolean(data?.result && Array.isArray(data.cutoffs) && data.cutoffs.length > 0),
@@ -784,6 +800,7 @@ export async function getCutoffTrackerTopData(params: {
     type: 'monthly' | 'song' | 'medley';
     songId?: number;
     forceReadCache?: boolean;
+    forceFullRefresh?: boolean;
     retryCount?: number;
     rtLevel?: number;
     timeoutMs?: number;
@@ -815,7 +832,8 @@ export async function getCutoffTrackerTopData(params: {
         retryCount: params.retryCount ?? 3,
         freshRetryCount: params.retryCount ?? 3,
         isForceUseCache: forceReadCache,
-        rtLevel: params.rtLevel ?? 1,
+        forceFullRefresh: params.forceFullRefresh,
+        rtLevel: params.forceFullRefresh ? 2 : (params.rtLevel ?? 1),
         timeoutMs: params.timeoutMs,
         customRequest: params.customRequest,
         incrementalHooks: !isEnded ? buildTrackerTopIncrementalHooks() : undefined,

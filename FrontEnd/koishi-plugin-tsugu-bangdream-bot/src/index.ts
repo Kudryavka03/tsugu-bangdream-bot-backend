@@ -15,6 +15,15 @@ import { parseNoteCountInput } from "./commands/searchSongByNotes";
 import { feverSearchOption, parseFeverSearch } from "./commands/feverSearch";
 import * as searchGacha_1 from "./commands/searchGacha";
 import * as cutoffDetail_1 from "./commands/cutoffDetail";
+import {
+    formatNoSpaceCutoffCommand,
+    isCompareTierSupportedByServer,
+    isTierSupportedByAllServers,
+    isTierSupportedByServer,
+    normalizeCompareTiers,
+    parseNoSpaceCutoffShortcut,
+    parseTierInput,
+} from "./commands/tierAlias";
 import * as cutoffSong_1 from "./commands/cutoffSong";
 import * as cutoffCache_1 from "./commands/cutoffCache";
 import { registerCutoffWatch } from "./cutoffWatch";
@@ -45,6 +54,7 @@ import * as remoteDB_1 from "./api/remoteDB";
 import * as fuzzySearch_1 from "./api/fuzzySearch";
 import * as topRateDetail_1 from "./commands/topRateDetail";
 import { joinActivityTimeRangeArgs, resolveActivityTimeWindow, splitActivityTimeRange } from './commands/topRateWindow';
+import { parseEventSleepArgs } from './commands/topRateSleepTime';
 import { registerMonthlyRankingCommands } from "./registerMonthlyRankingCommands";
 import { registerEventSettlementCommands } from "./commands/eventSettlement";
 import { registerTeamBuilderCommands, teamBuilderKeywords } from './commands/teamBuilder';
@@ -58,13 +68,57 @@ import { BandoriStationClient } from "./api/bandoriStation";
 import { createTsuguHttpPool, tsuguHttpDefaults, type TsuguHttpConfig } from "./api/tsuguHttp";
 import { StationRoomCache } from "./types/Room";
 
+const TIER_WORD_VARIANTS = ['档线', '挡线', '档位', '挡位'] as const;
+function expandTierWordVariants(names: readonly string[]): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (value: string) => {
+        if (!seen.has(value)) {
+            seen.add(value);
+            out.push(value);
+        }
+    };
+    for (const name of names) {
+        add(name);
+        if (/(?:档线|挡线|档位|挡位)/.test(name)) {
+            for (const variant of TIER_WORD_VARIANTS) {
+                add(name.replace(/(?:档线|挡线|档位|挡位)/g, variant));
+            }
+        }
+    }
+    return out;
+}
 const songDiffAliases = ['songsdiffs', 'songsdiff', 'songdiffs', 'musicdiff'];
-const cutoffCacheAliases = ['添加档线缓存', '添加预热档线', '订阅档线', '缓存档线', '档线缓存', '添加预热', '添加订阅'];
-const cutoffWatchAliases = ['监听档线', '档线监听'];
-const cutoffKeywords = [
-    '预热档线', ...cutoffCacheAliases, '删除档线', '删除预热档线', '移除档线', '移除预热档线',
-    '档线缓存状态', '查看档线缓存', '预热档线列表', '盯线', ...cutoffWatchAliases, '取消盯线',
-].sort((a, b) => b.length - a.length);
+const cutoffCacheAliases = expandTierWordVariants(['预热档线', '添加档线缓存', '添加预热档线', '订阅档线', '缓存档线', '档线缓存', '添加预热', '添加订阅']).filter(name => name !== '预热档线');
+const cutoffCacheDeleteAliases = expandTierWordVariants(['删除档线', '删除预热档线', '移除档线', '移除预热档线']).filter(name => name !== '删除档线');
+const cutoffCacheStatusAliases = expandTierWordVariants(['档线缓存状态', '查看档线缓存', '预热档线列表']).filter(name => name !== '档线缓存状态');
+const cutoffCacheRefreshAliases = expandTierWordVariants([
+    '刷新档线缓存',
+    '强制刷新档线缓存',
+    '强刷档线缓存',
+    '刷新国服档线缓存',
+    '强制刷新国服档线缓存',
+    '刷新缓存',
+    '强制刷新缓存',
+    '强刷缓存',
+    '刷新国服缓存',
+    '强制刷新国服缓存',
+]).filter(name => name !== '刷新档线缓存');
+const cutoffWatchAliases = expandTierWordVariants(['监听档线', '档线监听']);
+const cutoffKeywords = expandTierWordVariants([
+    '预热档线', ...cutoffCacheAliases, '删除档线', ...cutoffCacheDeleteAliases,
+    '档线缓存状态', ...cutoffCacheStatusAliases,
+    '刷新档线缓存', ...cutoffCacheRefreshAliases,
+    '盯线', ...cutoffWatchAliases, '取消盯线',
+]).sort((a, b) => b.length - a.length);
+const cutoffBorderAliases = expandTierWordVariants(['查档线', '查活动档线', '查广告位', '查活动广告位', '档线玩家', '最新档线', 'cdw', 'cdx']).filter(name => name !== '查档线');
+const songBorderAliases = expandTierWordVariants(['查歌榜档线', '查曲榜档线', '查歌榜广告位', '查曲榜广告位']).filter(name => name !== '查歌榜档线');
+const monthlyBorderAliases = expandTierWordVariants(['查月榜档线', '查月榜广告位']).filter(name => name !== '查月榜档线');
+const borderNoSpaceKeywords = expandTierWordVariants([
+    '查活动广告位', '查活动档线', '查歌榜广告位', '查歌榜档线',
+    '查曲榜广告位', '查曲榜档线', '查月榜广告位', '查月榜档线',
+    '查广告位', '查档线', '档线玩家', '最新档线', 'cdw', 'cdx',
+]).sort((a, b) => b.length - a.length);
 const scatterAliases = ['查分数图', '散点图', '分数图'];
 const activityFromOption = '--from <time:string> 开始时间（服务器时间，例如 15:00、11.21 或 "11.21 15:00"）';
 const activityToOption = '--to <time:string> 结束时间（服务器时间，仅填日期时统计至该日结束）';
@@ -264,6 +318,34 @@ export function apply(ctx: Context, config: Config) {
             return (await getLocalUserData(session));
         }
     }
+    async function resolveNoSpaceMainServer(session) {
+        if (config.RemoteDBSwitch && session?.platform && session?.userId) {
+            try {
+                const remoteResult = await httpPool.run(() =>
+                    remoteDB_1.getRemoteDBUserData(config.RemoteDBUrl, session.platform, session.userId)
+                );
+                if (remoteResult?.status === 'success' && isServer(remoteResult.data?.mainServer)) {
+                    return remoteResult.data.mainServer;
+                }
+            } catch {
+                // noSpace 模式下静默回退，不向群聊发送远端数据库错误。
+            }
+        }
+        if (typeof session?.observeUser === 'function') {
+            try {
+                const localResult = await session.observeUser(['tsugu']);
+                if (isServer(localResult?.tsugu?.mainServer)) {
+                    return localResult.tsugu.mainServer;
+                }
+            } catch {
+                // ignore
+            }
+        }
+        if (isServer(session?.user?.tsugu?.mainServer)) {
+            return session.user.tsugu.mainServer;
+        }
+        return config_1.globalDefaultServer[0];
+    }
     const watches = registerCutoffWatch(ctx, cutoffLive, async (session, serverName) => serverName
         ? fuzzySearch_1.serverNameFuzzySearchResult(config, serverName)
         : (await observeUserTsugu(session)).mainServer);
@@ -280,11 +362,11 @@ export function apply(ctx: Context, config: Config) {
         return next();
     });
     // 使得打指令不需要加空格
-    ctx.middleware((session, next) => {
+    ctx.middleware(async (session, next) => {
         if (config.noSpace) {
             // 优先匹配以查卡开头的较长命令。
-            const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡名', '查卡', '查角色名', '查角色', '查语音', 'cyy', '查活动表情', '活动表情', '查表情', '查贴纸', 'cbq', '活动日历', '查日历', '查日程', '查活动名', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '月榜查散点图', '月榜散点图', '月榜分数图', '月榜前十车速', '月榜车速', '月榜分速表', '月榜分速图', '月榜查变动', '月榜查稼动', '月榜查睡眠', '月榜查停摆', '月榜查岗', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲名', '下载歌曲', '听歌曲', '听歌', '查曲', '查谱面', '查岗', 'm查散点图', 'm散点图', 'm查分数图', 'm分数图', 'm查岗', 'm前十车速', 'm分速表', 'm分速图', 'm查变动', 'm查稼动', 'm查稼働', 'm查睡眠', 'm查停摆', 'mycxall', 'mycx', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycx', 'ycxall', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
-            keywords.unshift('玩家状态列表', '查活动卡牌', '查活动广告位', '查活动档位', '查活动档线', '查歌榜广告位', '查歌榜档位', '查歌榜档线', '查曲榜广告位', '查曲榜档位', '查曲榜档线', '查月榜广告位', '查月榜档位', '查月榜档线', '查广告位', '查档位', '查档线', '档线玩家', '最新档线', 'cdw', 'cdx', 'ycxsongall', 'ycxsong', 'ycxmusicall', 'gball', 'ycxmusic', 'gb10', 'cgb10', 'gb', 'cgb');
+            const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡名', '查卡', '查角色名', '查角色', '查语音', 'cyy', '查活动表情', '活动表情', '查表情', '查贴纸', 'cbq', '活动日历', '查日历', '查日程', '查活动名', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '月榜查散点图', '月榜散点图', '月榜分数图', '月榜前十车速', '月榜车速', '月榜分速表', '月榜分速图', '月榜查变动', '月榜查稼动', '月榜查睡眠', '月榜查停摆', '月榜查岗', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲名', '下载歌曲', '听歌曲', '听歌', '查曲', '查谱面', '查岗', '查睡眠', '查停摆', 'm查散点图', 'm散点图', 'm查分数图', 'm分数图', 'm查岗', 'm前十车速', 'm分速表', 'm分速图', 'm查变动', 'm查稼动', 'm查稼働', 'm查睡眠', 'm查停摆', 'mycxall', 'mycx', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycxall', 'ycx', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
+            keywords.unshift('玩家状态列表', '查活动卡牌', ...borderNoSpaceKeywords, 'ycxsongall', 'ycxsong', 'ycxmusicall', 'gball', 'ycxmusic', 'gb10', 'cgb10', 'gb', 'cgb');
             keywords.push('物量查曲');
             keywords.push('火罐抽取计算', '火罐抽取', '火罐计算', '抽火罐', '抽火');
             keywords.push('控分助手', '控分');
@@ -292,14 +374,13 @@ export function apply(ctx: Context, config: Config) {
             keywords.push(...cutoffKeywords);
             keywords.push(...songDiffAliases, 'songdiff', '查散点图', ...scatterAliases, '前十车速', '分速表', '分速图');
             keywords.unshift('取消全群车牌监听', '取消车牌监听', '删除车牌监听', '车牌监听列表', '查看车牌监听', '监听车牌', '车牌监听', '找到车了', '上车了', '取消监听', '转移监听', '继续监听', '找到了', '上了', '已上车', '已上');
-            const tierKeywords = ['前十', '十线', '百线', '千','K', 'k', '二千', '2k', '2K', '三千', '3k', '3K', '4k',  '四千', '4K', '2000', '1000', '3000', '4000', '5000', '5k', '5K', '万线', '10000线', 'w线','W线'];
-            
+
             // 检查会话内容是否以列表中的任何一个词语开头
             if (session.content === 'mycx10' || session.content.startsWith('mycx10 ')) {
                 return next();
             }
-            // 前十别名后仍有数字时，保留完整档位，避免把 gb1000 拆成 gb10 00。
-            const songTierPrefix = session.content.match(/^(c?gb|查?歌榜)10\d/)?.[1];
+            // 前十别名后仍有数字或档位单位简写时，保留完整档位，避免把 gb1000 / gb10b 拆成 gb10 00 / gb10 b。
+            const songTierPrefix = session.content.match(/^(c?gb|查?歌榜)10(?:\d|(?:\.\d+)?[sbkw](?:\d+)?(?=$|\s))/i)?.[1];
             const keyword = songTierPrefix ?? keywords.find(keyword => session.content.startsWith(keyword));
             if (keyword) {
                 if (session.content[keyword.length] === ' ') {
@@ -311,30 +392,24 @@ export function apply(ctx: Context, config: Config) {
                 }
             }
             else {
-				let lineName = session.content.replace(" ", "").replace("K", "k")
-				lineName = lineName.replace("榜","线")
-				let snw = ''
-				if (lineName.includes("cn") || lineName.includes("CN")|| lineName.includes("Cn")|| lineName.includes("cN")|| lineName.includes("国服")){
-					lineName = lineName.replace("cn","").replace("CN","").replace("Cn","").replace("cN","").replace("国服","")
-					snw = 'cn'
-				}
-				if (lineName.includes("jp") || lineName.includes("Jp")|| lineName.includes("jP")|| lineName.includes("JP")|| lineName.includes("日服")){
-					lineName = lineName.replace("jp","").replace("Jp","").replace("jP","").replace("JP","").replace("日服","")
-					snw = 'jp'
-				}
-				if (lineName == "前十" || lineName == "十线"||lineName == "前十线"||lineName == "10线"|| lineName == "t10") return session.execute(`ycx 10 ${snw}`, next);
-								if (lineName == "前二十" || lineName == "二十线"||lineName == "前二十线"||lineName == "20线"|| lineName == "t20") return session.execute(`ycx 20 ${snw}`, next);
-				if (lineName == "百线" || lineName == "100线"|| lineName == "t100") return session.execute(`ycx 100 ${snw}`, next);
-				if (lineName == "五百线" || lineName == "500线"|| lineName == "0.5k"|| lineName == "t500"|| lineName == "500") return session.execute(`ycx 500 ${snw}`, next);
-				if (lineName == "千线" || lineName == "干线" ||lineName == "1000线"||lineName == "k线"||lineName == "k") return session.execute(`ycx 1000 ${snw}`, next);
-				if (lineName == "千五线" ||lineName == "一千五线"||lineName == "k5"|| lineName == "1k5"||lineName == "1.5k"||lineName == "一千五百线" || lineName == "千五百线" ||lineName == "千五" ||lineName == "1500线"||lineName == "k5线"||lineName == "1k5线") return session.execute(`ycx 1500 ${snw}`, next);
-				if (lineName == "二千线" || lineName == "2000线"||lineName == "2k线"||lineName == "2千线"||lineName == "2k") return session.execute(`ycx 2000 ${snw}`, next);
-				if (lineName == "三千线" || lineName == "3000线"||lineName == "3k线"||lineName == "3千线"||lineName == "3k") return session.execute(`ycx 3000 ${snw}`, next);
-				if (lineName == "四千线" || lineName == "4000线"||lineName == "4k线"||lineName == "4千线"||lineName == "4k") return session.execute(`ycx 4000 ${snw}`, next);
-				if (lineName == "五千线" || lineName == "5000线"||lineName == "5k线"||lineName == "5千线"||lineName == "5k") return session.execute(`ycx 5000 ${snw}`, next);
-				if (lineName == "万线" || lineName == "1万线"||lineName == "10000线" || lineName == "一万线"|| lineName == "w线"|| lineName == "1w线") return session.execute(`ycx 10000 ${snw}`, next);
-				if (lineName == "五万线" || lineName == "5万线"||lineName == "50000线" || lineName == "五万线"|| lineName == "5w线") return session.execute(`ycx 50000 ${snw}`, next);
-                return next();
+                const shortcut = parseNoSpaceCutoffShortcut(session.content);
+                if (!shortcut) return next();
+                const isSupportedForServer = (server) => shortcut.compare !== undefined
+                    ? isCompareTierSupportedByServer(shortcut.tier, server)
+                        && shortcut.compareTiers.every(tier => isCompareTierSupportedByServer(tier, server))
+                    : isTierSupportedByServer(shortcut.tier, server);
+                if (shortcut.server !== undefined) {
+                    if (!isSupportedForServer(shortcut.server)) return next();
+                    return session.execute(formatNoSpaceCutoffCommand(shortcut), next);
+                }
+                const universal = isTierSupportedByAllServers(shortcut.tier)
+                    && shortcut.compareTiers.every(tier => isTierSupportedByAllServers(tier));
+                if (universal) {
+                    return session.execute(formatNoSpaceCutoffCommand(shortcut), next);
+                }
+                const mainServer = await resolveNoSpaceMainServer(session);
+                if (!isSupportedForServer(mainServer)) return next();
+                return session.execute(formatNoSpaceCutoffCommand(shortcut), next);
             }
         }
         else {
@@ -703,7 +778,7 @@ export function apply(ctx: Context, config: Config) {
         .usage([
             '按月展示指定服务器的活动日历（7×6，周日至周六，1号位于第一排），包含官方确认活动、预测档期、成员生日与歌曲上架日期。',
             '月份、活动和服务器均为可选参数：省略时默认为目标服务器当前月份，省略服务器时默认为你设置的主服务器。',
-            '月份支持 12、12月、2026-12、2026.12、+1、-1、下月、上月 等写法；也可直接传入活动 ID 或活动名，按该活动在目标服务器的开始月份（无官方时间时按预测日期）展示日历，还可通过 -e 指定活动或 -s 指定服务器。',
+            '月份支持 12、12月、2026-12、2026.12、26.12、+1、-1、下月、上月 等写法；也可直接传入活动 ID 或活动名，按该活动在目标服务器的开始月份（无官方时间时按预测日期）展示日历，还可通过 -e 指定活动或 -s 指定服务器。',
         ].join('\n'))
         .example('活动日历 : 查询你当前主服务器本月的活动日历')
         .example('活动日历 12 : 查询主服务器当年12月的活动日历')
@@ -1117,20 +1192,26 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, searchGacha_1.commandGacha)(config, displayedServerList, gachaId);
         return (0, utils_1.paresMessageList)(list);
     });
-    registerCommand("ycx <tier:integer> [eventId:string] [serverName]", "查询指定档位的预测线", cmdConfig)
+    registerCommand("ycx <tier:string> [eventId:string] [serverName]", "查询指定档位的预测线", cmdConfig)
         .option('compare', '-c <compare:text> 与其他活动的同一档线进行对比 如ycx1000 -c 305t1000 307t2000 302')
         .option('memorial', '-m, --memorial 生成活动前十纪念图，使用无损 PNG')
         .option('latestPlayerData', '-u, --latest-player-data 查询最新玩家资料，仅限本期活动前十')
-        .usage(`查询指定档位的预测线。省略服务器时使用默认服务器，省略活动 ID 时查询当前活动。\n可用档线\n${(0, utils_1.tierListOfServerToString)()}`)
+        .usage(`查询指定档位的预测线。档位支持数字及 s(十)/b(百)/k(千)/w(万) 简写（如 1s、1b、1k、1.5k、1w）。省略服务器时使用默认服务器，省略活动 ID 时查询当前活动。\n可用档线\n${(0, utils_1.tierListOfServerToString)()}`)
         .example('ycx 1000 查看默认服务器本期活动的 T1000 档线')
+        .example('ycx 1b jp 查看日服本期活动的 T100 档线')
         .example('ycx 1000 177 jp 查看日服 177 号活动的 T1000 档线')
         .example('ycx 10 331 cn --memorial 生成国服 331 号活动前十纪念图')
         .example('ycx 10 --memorial --latest-player-data 使用最新玩家资料生成本期前十纪念图')
-        .action(async ({ session, options }, tier, eventId, serverName) => {
-        if (tier == undefined) {
+        .action(async ({ session, options }, tierText, eventId, serverName) => {
+        if (tierText == undefined) {
             return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help ycx`;
         }
-        const { compare, memorial, latestPlayerData } = options;
+        const tier = parseTierInput(tierText, { allowNonPositive: true });
+        if (tier === undefined) {
+            return '错误: 请填写有效的档位，例如 1000、1b、1k、1.5k、1w、2s';
+        }
+        const { memorial, latestPlayerData } = options;
+        const compare = normalizeCompareTiers(options.compare);
         if (eventId !== undefined && !/^\d+$/.test(eventId)) {
             if (serverName !== undefined) return '错误: 活动 ID 必须为正整数';
             serverName = eventId;
@@ -1140,7 +1221,7 @@ export function apply(ctx: Context, config: Config) {
             eventId = Number(eventId);
             if (!Number.isSafeInteger(eventId) || eventId < 1) return '错误: 活动 ID 必须为正整数';
         }
-        if (tier !== 10 && (memorial || latestPlayerData)) {
+        if (tier !== 10 && eventId !== 10 && (memorial || latestPlayerData)) {
             return '纪念模式和最新玩家资料仅适用于 ycx 10。';
         }
         const tsuguUserData = await observeUserTsugu(session);
@@ -1167,12 +1248,16 @@ export function apply(ctx: Context, config: Config) {
         .action(({ session }, tier, serverName) => watches.cancel(session, tier, serverName));
     registerCommand("预热档线 <tier:string> [eventId:string] [serverName:text]", "添加档线缓存订阅", cmdConfig)
         .alias(...cutoffCacheAliases)
-        .usage('添加指定活动与档线的档线缓存订阅。档线支持纯数字或T加数字。省略活动ID时默认当前活动，省略服务器时使用用户的主服务器')
+        .usage('添加指定活动与档线的档线缓存订阅。档线支持纯数字、T加数字及 s/b/k/w 简写（如 1000、T1000、1b、1k）。省略活动ID时默认当前活动，省略服务器时使用用户的主服务器')
         .example('预热档线 T1000 :添加主服务器当前活动的1000档线缓存')
-        .example('预热档线 1000 320 国服 :添加国服320号活动的1000档线缓存')
-        .action(async ({ session }, tier, eventId, serverName) => {
-        if (tier == undefined) {
+        .example('预热档线 1k 320 国服 :添加国服320号活动的1000档线缓存')
+        .action(async ({ session }, tierText, eventId, serverName) => {
+        if (tierText == undefined) {
             return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help 预热档线`;
+        }
+        const tier = parseTierInput(tierText);
+        if (tier === undefined) {
+            return '错误: 档线格式无效，请使用纯数字、T加数字或 s/b/k/w 简写，例如 1000、T1000、1b、1k';
         }
         if (eventId != undefined && isNaN(Number(eventId))) {
             if (serverName != undefined) {
@@ -1194,7 +1279,7 @@ export function apply(ctx: Context, config: Config) {
         return (0, utils_1.paresMessageList)(list);
     });
     registerCommand("删除档线 <id:string>", "删除档线缓存订阅", cmdConfig)
-        .alias('删除预热档线', '移除档线', '移除预热档线')
+        .alias(...cutoffCacheDeleteAliases)
         .usage('根据档线缓存状态中显示的预热ID删除订阅')
         .example('删除档线 S3E320T100D300 :删除预热ID为S3E320T100D300的档线缓存订阅')
         .action(async ({ session }, id) => {
@@ -1205,9 +1290,18 @@ export function apply(ctx: Context, config: Config) {
         return (0, utils_1.paresMessageList)(list);
     });
     registerCommand("档线缓存状态", "查询档线缓存订阅列表", cmdConfig)
-        .alias('查看档线缓存', '预热档线列表')
+        .alias(...cutoffCacheStatusAliases)
         .action(async () => {
         const list = await (0, cutoffCache_1.commandCutoffCacheStatus)(config);
+        return (0, utils_1.paresMessageList)(list);
+    });
+    registerCommand("刷新档线缓存 [eventId:posint]", "强制刷新后端国服档线缓存", cmdConfig)
+        .alias(...cutoffCacheRefreshAliases)
+        .usage('强制刷新后端的国服档线、前十、歌榜与月榜缓存，用于补齐因增量同步遗漏的历史数据。不填参数刷新当期及近期国服缓存，传入活动ID时仅强刷该国服活动缓存。')
+        .example('刷新档线缓存 : 强制刷新当期及近期国服缓存')
+        .example('刷新缓存 332 : 强制刷新国服332号活动缓存')
+        .action(async (_argv, eventId) => {
+        const list = await (0, cutoffCache_1.commandRefreshCutoffCache)(config, eventId == undefined ? undefined : Number(eventId));
         return (0, utils_1.paresMessageList)(list);
     });
     
@@ -1228,12 +1322,16 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, cutoffAll_1.commandCutoffAll)(config, mainServer, eventId);
         return (0, utils_1.paresMessageList)(list);
     });
-    registerCommand("lsycx <tier:integer> [eventId:string] [serverName]", "查询指定档位的预测线", cmdConfig)
-        .usage(`查询指定档位的预测线, 与最近的4期活动类型相同的活动的档线数据, 如果没有服务器名的话, 服务器为用户的默认服务器。如果没有活动ID的话, 活动为当前活动\n可用档线:\n${(0, utils_1.tierListOfServerToString)()}`)
-        .example('lsycx 1000 :返回默认服务器当前活动的档线与预测线, 与最近的4期活动类型相同的活动的档线数据').example('lsycx 1000 177 jp:返回日服177号活动1000档位档线与最近的4期活动类型相同的活动的档线数据')
-        .action(async ({ session }, tier, eventId, serverName) => {
-        if (tier == undefined) {
+    registerCommand("lsycx <tier:string> [eventId:string] [serverName]", "查询指定档位的预测线", cmdConfig)
+        .usage(`查询指定档位的预测线, 与最近的4期活动类型相同的活动的档线数据。档位支持数字及 s/b/k/w 简写（如 1s、1b、1k、1w）。如果没有服务器名的话, 服务器为用户的默认服务器。如果没有活动ID的话, 活动为当前活动\n可用档线:\n${(0, utils_1.tierListOfServerToString)()}`)
+        .example('lsycx 1000 :返回默认服务器当前活动的档线与预测线, 与最近的4期活动类型相同的活动的档线数据').example('lsycx 1k 177 jp:返回日服177号活动1000档位档线与最近的4期活动类型相同的活动的档线数据')
+        .action(async ({ session }, tierText, eventId, serverName) => {
+        if (tierText == undefined) {
             return `错误: 指令不完整\n使用以下指令以查看帮助:\n  help lsycx`;
+        }
+        const tier = parseTierInput(tierText, { allowNonPositive: true });
+        if (tier === undefined) {
+            return '错误: 请填写有效的档位，例如 1000、1b、1k、1.5k、1w、2s';
         }
         if (eventId !== undefined && !/^\d+$/.test(eventId)) {
             if (serverName !== undefined) return '错误: 活动 ID 必须为正整数';
@@ -1258,7 +1356,13 @@ export function apply(ctx: Context, config: Config) {
     });
     const runCutoffBorderQuery = async (fixedType, session, options, args, allowTypeOverride = false) => {
         let resolvedType = fixedType;
-        let tier = options.tier;
+        let tier;
+        if (options.tier !== undefined) {
+            tier = parseTierInput(options.tier);
+            if (tier === undefined) {
+                return '错误: 档位必须为正整数（支持 s/b/k/w 简写）';
+            }
+        }
         let eventId = options.event;
         let songId = options.song;
         let songIndex = undefined;
@@ -1276,10 +1380,13 @@ export function apply(ctx: Context, config: Config) {
                 if (low === '活动' || low === '活动榜' || low === 'event') { resolvedType = 'event'; continue; }
                 if (low === 'all' || low === '总览') { resolvedType = 'all'; continue; }
             }
-            const tierMatch = low.match(/^t(\d+)$/);
-            if (tierMatch && tier === undefined) {
-                const n = Number(tierMatch[1]);
-                if (Number.isSafeInteger(n) && n >= 1) { tier = n; continue; }
+            if (tier === undefined) {
+                const parsedTier = parseTierInput(tok, { requireTPrefix: true })
+                    ?? parseTierInput(tok, { allowTPrefix: false, requireUnit: true });
+                if (parsedTier !== undefined) {
+                    tier = parsedTier;
+                    continue;
+                }
             }
             if (/^\d+$/.test(low)) {
                 numericTokens.push(Number(low));
@@ -1324,11 +1431,11 @@ export function apply(ctx: Context, config: Config) {
         return (0, utils_1.paresMessageList)(list);
     };
     registerCommand('查档线 [...args:string]', '查询最新国服活动档线/档位玩家与分数', cmdConfig)
-        .alias('查档位', '查活动档线', '查活动档位', '查广告位', '查活动广告位', '档线玩家', '最新档线', 'cdw', 'cdx')
+        .alias(...cutoffBorderAliases)
         .option('event', '-e <eventId:integer> 指定活动 ID')
-        .option('tier', '-t <tier:integer> 指定档位')
+        .option('tier', '-t <tier:string> 指定档位（支持 s/b/k/w 简写）')
         .option('top10', '--top10 同时显示 Top10 玩家')
-        .usage('国服专属自建数据源查档位/档线玩家与分数。参数顺序随意，均可省略：[活动|歌榜|月榜|all] [活动/期数ID] [t档位] [top10]。')
+        .usage('国服专属自建数据源查档位/档线玩家与分数。参数顺序随意，均可省略：[活动|歌榜|月榜|all] [活动/期数ID] [t档位|1b/1k/1w/2s] [top10]。')
         .example('查档位')
         .example('查档位 月榜')
         .example('查档位 歌榜 2')
@@ -1336,10 +1443,10 @@ export function apply(ctx: Context, config: Config) {
         .example('查档线 --top10')
         .action(({ session, options }, ...args) => runCutoffBorderQuery('event', session, options, args, true));
     registerCommand('查歌榜档线 [...args:string]', '查询最新国服歌榜档线/档位玩家与分数（每次显示一首歌）', cmdConfig)
-        .alias('查歌榜档位', '查曲榜档位', '查歌榜广告位', '查曲榜档线', '查曲榜广告位')
+        .alias(...songBorderAliases)
         .option('song', '-s <songId:integer> 直接指定歌曲 ID')
         .option('event', '-e <eventId:integer> 指定活动 ID')
-        .option('tier', '-t <tier:integer> 指定档位')
+        .option('tier', '-t <tier:string> 指定档位（支持 s/b/k/w 简写）')
         .option('top10', '--top10 同时显示 Top10 玩家')
         .usage('国服专属自建数据源查询最新歌榜档位（含单曲、3曲挑战与组曲）。参数顺序随意，均可省略：1~3 为第几首歌（不存在时自动显示第 1 首），大于 3 为活动 ID。')
         .example('查歌榜档位')
@@ -1348,11 +1455,11 @@ export function apply(ctx: Context, config: Config) {
         .example('查歌榜广告位 332')
         .action(({ session, options }, ...args) => runCutoffBorderQuery('song', session, options, args));
     registerCommand('查月榜档线 [...args:string]', '查询最新国服月榜档线/档位玩家与分数', cmdConfig)
-        .alias('查月榜档位', '查月榜广告位')
+        .alias(...monthlyBorderAliases)
         .option('event', '-e <eventId:integer> 指定月榜期数 ID')
-        .option('tier', '-t <tier:integer> 指定档位')
+        .option('tier', '-t <tier:string> 指定档位（支持 s/b/k/w 简写）')
         .option('top10', '--top10 同时显示 Top10 玩家')
-        .usage('国服专属自建数据源查询最新月榜档位玩家与分数。参数顺序随意，均可省略：[月榜期数ID] [t档位] [top10]。')
+        .usage('国服专属自建数据源查询最新月榜档位玩家与分数。参数顺序随意，均可省略：[月榜期数ID] [t档位|1b/1k/2s] [top10]。')
         .example('查月榜档位')
         .example('查月榜档线 23')
         .example('查月榜广告位')
@@ -1364,10 +1471,11 @@ export function apply(ctx: Context, config: Config) {
         .alias('ycxsongall', { args: ['all'] })
         .option('song', '-s <songId:integer> 指定歌曲 ID')
         .option('event', '-e <eventId:integer> 指定活动 ID')
-        .usage('用 all 查询所有常用档位的实测档线与 T1 占比，也可以直接输入 gball 或 ycxmusicall。档位后可依次填歌曲 ID、活动 ID 和服务器名。默认使用主服务器最近一期符合条件的歌榜活动。可用 -e 只指定活动，或用旧写法 [活动 ID] [服务器] -s <歌曲 ID>。\n可用档线：1、10、20、30、40、50、100、200、300、400、500、1000、2000、5000、10000、20000')
+        .usage('用 all 查询所有常用档位的实测档线与 T1 占比，也可以直接输入 gball 或 ycxmusicall。档位支持数字及 s/b/k/w 简写（如 1s、1b、1k、1w），档位后可依次填歌曲 ID、活动 ID 和服务器名。默认使用主服务器最近一期符合条件的歌榜活动。可用 -e 只指定活动，或用旧写法 [活动 ID] [服务器] -s <歌曲 ID>。\n可用档线：1、10、20、30、40、50、100、200、300、400、500、1000、2000、5000、10000、20000')
         .example('gb all')
         .example('gball -e 317')
         .example('gb 100 -e 317')
+        .example('gb 1b -e 317')
         .example('ycxsong 1000 767 320 cn')
         .example('gball 789 329 cn')
         .example('ycxmusic all cn -e 329')
@@ -1386,9 +1494,9 @@ export function apply(ctx: Context, config: Config) {
                 rows: [[{ label: '全部档位', command: 'gball' + suffix }, { label: '歌榜前十', command: 'gb 10' + suffix }]],
             });
         }
-        const tier = tierText?.toLowerCase() === 'all' ? 'all' : Number(tierText?.replace(/^t/i, ''));
-        if (tier !== 'all' && (!/^t?-?\d+$/i.test(tierText) || !Number.isSafeInteger(tier))) {
-            return '错误: 请填写数字档位或 all，例如「ycxsong 1000」。';
+        const tier = tierText?.toLowerCase() === 'all' ? 'all' : parseTierInput(tierText, { allowNonPositive: true });
+        if (tier === undefined) {
+            return '错误: 请填写数字档位（支持 s/b/k/w 简写）或 all，例如「ycxsong 1000」「gb 1b」。';
         }
 
         const serverName = args.length && !/^\d+$/.test(args.at(-1)) ? args.pop() : undefined;
@@ -1663,37 +1771,61 @@ export function apply(ctx: Context, config: Config) {
         const list = await (0, topRateDetail_1.commandTopRateDetail)(config, options.count, playerId, tier, mainServer, mode,options.cgEventId);
         return ((0, utils_1.paresMessageList)(list));
     });
-    registerCommand('查停摆 <playerId:string> [serverName:string]', '查询任意Top10玩家的停摆情况', cmdConfig)
+    registerCommand('查停摆 <playerId:string> [...参数:string]', '查询任意Top10玩家的睡眠/停摆情况', { ...cmdConfig, strictOptions: true })
+        .alias('查睡眠')
         .option('count', '-c <count:number> 无作用')
-        .option('cgEventId', '-e <count:number> 指定活动编号')
-        .action(async ({ session, options }, playerId, serverName) => {
+        .option('time', '-t <time:string> 指定睡眠/停摆判定时长，默认25分钟（如 30、30m、1.5h）')
+        .option('cgEventId', '-e <eventId:number> 指定活动编号')
+        .usage('输入玩家 ID 或 t1..t10，可选睡眠时间阈值（默认25分钟，支持 30、30m、1.5h 等或 -t）、活动 ID（-e 或搭配带单位时长/ -t 时直接传）和服务器。')
+        .example('查睡眠 t1')
+        .example('查睡眠 t1 30')
+        .example('查睡眠 t1 1.5h cn')
+        .example('查停摆 t2 -t 45 -e 329 cn')
+        .action(async ({ session, options }, playerId, ...args) => {
         var mode = 3;
         const tsuguUserData = await observeUserTsugu(session);
         let mainServer = tsuguUserData.mainServer;
         if (playerId == undefined) {
             return `请确认输入玩家ID或者排名格式正确`;
         }
-        var tier;
-        if (isNaN(parseInt(playerId))) {
-            if (playerId[0] == 't' && !isNaN(parseInt(playerId.slice(1)))) {
-                tier = parseInt(playerId.slice(1));
-                playerId = undefined;
-            }
-            else {
-                return `请确认输入玩家id或者排名格式正确`;
-            }
+        const trimmedPlayer = String(playerId).trim();
+        let resolvedPlayerId;
+        let tier;
+        const rankMatch = /^t(\d+)$/i.exec(trimmedPlayer);
+        if (rankMatch) {
+            tier = Number(rankMatch[1]);
             if (tier > 10 || tier < 1) {
                 return `请确认输入的排名在1到10之间`;
             }
+        } else if (/^\d+$/.test(trimmedPlayer)) {
+            resolvedPlayerId = trimmedPlayer;
+        } else {
+            return `请确认输入玩家id或者排名格式正确`;
         }
-        if (serverName) {
-            const serverFromServerNameFuzzySearch = await (0, fuzzySearch_1.serverNameFuzzySearchResult)(config, serverName);
+        const parsedArgs = parseEventSleepArgs(options, args);
+        if (!parsedArgs.ok) {
+            return parsedArgs.error;
+        }
+        if (parsedArgs.serverName) {
+            const serverFromServerNameFuzzySearch = await (0, fuzzySearch_1.serverNameFuzzySearchResult)(config, parsedArgs.serverName);
             if (serverFromServerNameFuzzySearch == -1) {
                 return '错误: 服务器名未能匹配任何服务器';
             }
             mainServer = serverFromServerNameFuzzySearch;
         }
-        const list = await (0, topRateDetail_1.commandTopRateDetail)(config, options.count, playerId, tier, mainServer, mode,options.cgEventId);
+        const list = await (0, topRateDetail_1.commandTopRateDetail)(
+            config,
+            options.count,
+            resolvedPlayerId,
+            tier,
+            mainServer,
+            mode,
+            parsedArgs.eventId,
+            undefined,
+            undefined,
+            {},
+            parsedArgs.sleepMinutes !== undefined ? { sleepMinutes: parsedArgs.sleepMinutes } : {},
+        );
         return ((0, utils_1.paresMessageList)(list));
     });
     registerMonthlyRankingCommands(ctx, config, observeUserTsugu, cmdConfig, registerCommand);

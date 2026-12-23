@@ -5,7 +5,7 @@ import { Canvas } from 'skia-canvas'
 import { drawDatablockHorizontal } from '@/components/dataBlock';
 import { line } from '@/components/list';
 import { stackImage } from '@/components/utils'
-import { drawCrispImage } from '@/image/resample'
+import { drawCrispImage, runWithCrispResample } from '@/image/resample'
 import { drawScheduleTitle } from '@/components/title';
 import { MAX_PRE_ENCODE_PIXELS, outputFinalBuffer } from '@/image/output'
 import { Server, getIcon, getServerByName, getServerByPriority } from '@/types/Server'
@@ -101,7 +101,7 @@ export async function drawEventList(matches: FuzzySearchResult, displayedServerL
     }
     const render = (checkpoint?: QueryListCheckpoint) => runWithRenderScope(() => tempEventList.length === 1
         ? drawEventDetail(tempEventList[0].eventId, [...new Set([mainServer, ...displayedServerList])], true, compress, mainServer, feverSkill)
-        : renderEventList(tempEventList, displayedServerList, compress, mainServer, prioritizeQuery, checkpoint));
+        : runWithCrispResample(() => renderEventList(tempEventList, displayedServerList, compress, mainServer, prioritizeQuery, checkpoint)));
     return prioritizeQuery ? scheduleQueryList(tempEventList.length, render) : render();
 }
 
@@ -300,7 +300,7 @@ function measureEventListRowHeight(row: EventListRow, mainServer: Server): numbe
         textSize: eventTextSize,
         maxWidth: eventTextMaxWidth,
     });
-    const headingHeight = eventTextSize * 4 / 3;
+    const headingHeight = Math.round(eventTextSize * 4 / 3);
     const bannerAndTextHeight = Math.max(eventBannerHeight, headingHeight + textHeight);
     const iconCount = row.cards.length + row.event.getRewardStampIds(mainServer).length;
     const iconRows = Math.max(1, Math.ceil(iconCount / eventCardGrid.cardsPerRow));
@@ -329,7 +329,7 @@ async function drawEventInList(event: Event, displayedServerList: Server[], main
         cardCount: row.cards.length,
     });
 
-    const rowCanvas = new Canvas(Math.max(topW, cardsWithStamps.width), topH + cardsWithStamps.height);
+    const rowCanvas = new Canvas(Math.round(Math.max(topW, cardsWithStamps.width)), Math.round(topH + cardsWithStamps.height));
     const rctx = rowCanvas.getContext('2d');
     drawCrispImage(rctx, banner, 0, 0, bannerW, eventBannerHeight);
     rctx.drawCanvas(title, textX, 0);

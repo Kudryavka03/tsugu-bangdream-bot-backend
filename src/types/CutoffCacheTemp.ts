@@ -102,6 +102,48 @@ export class CutoffCacheTemp {
         this.sourceName = `${result.sourceName} + 实时`;
     }
 
+    private replaceFromUpstream(result?: Tracker | null) {
+        const now = Date.now();
+        const cutoffs = result?.data.cutoffs;
+        if (!Array.isArray(cutoffs) || !cutoffs.length || now >= this.activeUntil) return;
+        const upstreamPoints = cutoffs
+            .filter(p => Number.isSafeInteger(p?.time) && p.time >= (this.key.startAt ?? 0)
+                && p.time <= now && Number.isSafeInteger(p.ep) && p.ep >= 0)
+            .sort((a, b) => a.time - b.time)
+            .map(p => ({ ...p }));
+        if (!upstreamPoints.length) return;
+        const upstreamTail = upstreamPoints[upstreamPoints.length - 1];
+        const newerLocal = this.points
+            .filter(p => p.time > upstreamTail.time && p.ep >= upstreamTail.ep)
+            .sort((a, b) => a.time - b.time);
+        this.points = newerLocal.length
+            ? mergeTrackerPoints(upstreamPoints, newerLocal, true)
+            : upstreamPoints;
+        this.sourceName = newerLocal.length ? `${result.sourceName} + 实时` : result.sourceName;
+    }
+
+    async forceRefreshFromUpstream(): Promise<Tracker | null> {
+        const { server, eventId, tier, endAt } = this.key;
+        try {
+            const result = await getCutoffTrackerData({
+                server,
+                eventId,
+                tier,
+                endAt,
+                forceReadCache: false,
+                validateFreshness: true,
+                forceFullRefresh: true,
+            });
+            if (result?.data.cutoffs?.length) {
+                this.replaceFromUpstream(result);
+            }
+            return result;
+        } catch (error) {
+            logger('CutoffCacheTemp', `强制刷新 ${this.key.eventId} T${this.key.tier} 失败: ${error}`);
+            return null;
+        }
+    }
+
     // Cutoff 在绘图及结算预处理中会修改点，不能把内部数组或上游 JSON 直接交给它。
     snapshot(): Tracker | undefined {
         if (!this.fresh) return;

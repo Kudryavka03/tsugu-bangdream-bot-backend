@@ -4,7 +4,7 @@ import { serverNameFuzzySearchResult } from '../api/fuzzySearch';
 import { getReplyFromBackend } from '../api/getReplyFromBackend';
 
 const SIMPLE_CALENDAR_MONTH_TOKEN_PATTERN =
-    /^(?:本月|当月|上个月|上月|下个月|下月|[+-]\d+|(?:0?[1-9]|1[0-2])|\d{1,2}\s*月|\d{4}\s*[-./年]\s*\d{1,2}\s*月?)$/;
+    /^(?:本月|当月|上个月|上月|下个月|下月|[+-]\d+|(?:0?[1-9]|1[0-2])|\d{1,2}\s*月|(?:\d{4}|\d{2})\s*[-./．。年]\s*\d{1,2}\s*月?)$/;
 const COMPACT_YEAR_MONTH_PATTERN = /^(\d{4})(\d{2})$/;
 const EXPLICIT_EVENT_ID_PATTERN = /^(?:#|ev?)(\d+)$/i;
 const FLEXIBLE_EVENT_ID_PATTERN = /^(?:#|ev?)?(\d+)$/i;

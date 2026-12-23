@@ -28,7 +28,12 @@ import { changeTimePeriodFormat, changeTimefomant, formatSeconds, getDateByServe
 import mainAPI, { TopRateSpeed } from '@/types/_Main';
 import { estimateChallengePoints } from '@/types/challengePointEstimate';
 import { summarizeTopRateSpeedHour, summarizeTopRateSpeedWindow, TopRateTimeWindow } from '@/types/topRateSpeedWindow';
-import { analyzeTopRateSleep, formatSleepDuration } from '@/types/topRateSleep';
+import {
+    analyzeTopRateSleep,
+    formatSleepDuration,
+    MAX_TOP_RATE_SLEEP_ROWS,
+    parseTopRateSleepMinutes,
+} from '@/types/topRateSleep';
 import { estimateFireFromEventTopPoints, estimateFireFromPlayerRating, formatTop10FireTips } from '@/types/fireConsumptionEstimate';
 import { min } from 'moment';
 import { getTop10AvgScore } from './cutoffDetail';
@@ -732,7 +737,14 @@ async function drawTopRateSpeedReport(server: Server, subtitle: string, columns:
     return [await outputFinalBuffer({ imageList: [title, table, footer], compress })];
 }
 
-export async function drawTopRateSleep(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, apiData?: object, sourceKind: TopRateSourceKind = 'event'): Promise<Array<Buffer | string>> {
+export async function drawTopRateSleep(eventId: number, playerId: number, tier: number, maxCount: number, mainServer: Server, compress: boolean, apiData?: object, sourceKind: TopRateSourceKind = 'event', sleepMinutes?: number): Promise<Array<Buffer | string>> {
+    const parsedSleep = parseTopRateSleepMinutes(sleepMinutes);
+    if (parsedSleep.ok === false) {
+        return [parsedSleep.error];
+    }
+    const sleepThresholdMs = parsedSleep.minutes * 60 * 1000;
+    const sleepThresholdText = formatSleepDuration(sleepThresholdMs);
+
     const src = createTopRateSource(eventId, mainServer, sourceKind);
     if (typeof src === 'string') return [src];
     mainServer = src.server;
@@ -762,8 +774,12 @@ export async function drawTopRateSleep(eventId: number, playerId: number, tier: 
     const sleepSummary = analyzeTopRateSleep(playerRating, {
         startAt: cutoffEventTop.startAt,
         endAt: cutoffEventTop.endAt,
+        breakTimeMs: sleepThresholdMs,
     });
     if (sleepSummary.validPointCount < 3) return ['数据唔够Bot统计喔'];
+    if (sleepSummary.intervals.length > MAX_TOP_RATE_SLEEP_ROWS) {
+        return [`错误: 停摆记录过多（共 ${sleepSummary.intervals.length} 条），请适当调大睡眠时间阈值`];
+    }
 
     var all = [];
     all.push(await drawTitle(src.isMonthly ? '月榜查停摆' : '查停摆', src.isMonthly ? `${serverNameFullList[mainServer]} ${src.displayName}` : `${serverNameFullList[mainServer]}`));
@@ -820,7 +836,7 @@ export async function drawTopRateSleep(eventId: number, playerId: number, tier: 
     list.push(FullLine2);
 
     if (sleepSummary.intervals.length === 0) {
-        imageList.push(drawList({ text: '暂无停摆记录', maxWidth: widthMax }));
+        imageList.push(drawList({ text: `暂无超过 ${sleepThresholdText} 的停摆记录`, maxWidth: widthMax }));
         imageList.push(FullLine2);
     } else {
         for (const interval of sleepSummary.intervals) {
@@ -853,7 +869,7 @@ export async function drawTopRateSleep(eventId: number, playerId: number, tier: 
     if (chartImage) {
         list.push(chartImage);
     }
-    all.push(await drawDatablock({ list }));
+    all.push(await drawDatablock({ list, topLeftText: `停摆统计（阈值 ${sleepThresholdText}）` }));
     const eventDatablock = await drawEventDatablockPromise;
     if (eventDatablock) {
         all.push(eventDatablock);

@@ -1,8 +1,32 @@
 import type { PlayerTimePoint } from './TrackerTop';
 
-export const DEFAULT_TOP_RATE_SLEEP_THRESHOLD_MS = 1_490_000;
+export const DEFAULT_TOP_RATE_SLEEP_MINUTES = 25;
+export const MIN_TOP_RATE_SLEEP_MINUTES = 1;
+export const MAX_TOP_RATE_SLEEP_MINUTES = 7 * 24 * 60;
+export const MAX_TOP_RATE_SLEEP_ROWS = 400;
+export const DEFAULT_TOP_RATE_SLEEP_THRESHOLD_MS = DEFAULT_TOP_RATE_SLEEP_MINUTES * 60 * 1000;
 export const MAX_SLEEP_SAMPLE_GAP_MS = 5 * 60 * 1000;
 export const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function parseTopRateSleepMinutes(
+    value: unknown,
+): { ok: true; minutes: number } | { ok: false; error: string } {
+    if (value === undefined) {
+        return { ok: true, minutes: DEFAULT_TOP_RATE_SLEEP_MINUTES };
+    }
+    if (
+        typeof value !== 'number'
+        || !Number.isInteger(value)
+        || value < MIN_TOP_RATE_SLEEP_MINUTES
+        || value > MAX_TOP_RATE_SLEEP_MINUTES
+    ) {
+        return {
+            ok: false,
+            error: `睡眠时间须为 ${MIN_TOP_RATE_SLEEP_MINUTES} 到 ${MAX_TOP_RATE_SLEEP_MINUTES} 之间的整数分钟`,
+        };
+    }
+    return { ok: true, minutes: value };
+}
 
 export interface TopRateSleepInterval {
     start: number;
@@ -43,7 +67,7 @@ function resolveEffectiveMaxGapMs(
         if (gap > 0) gaps.push(gap);
     }
     if (gaps.length === 0) {
-        return MAX_SLEEP_SAMPLE_GAP_MS;
+        return Math.min(breakTimeMs, MAX_SLEEP_SAMPLE_GAP_MS);
     }
     gaps.sort((a, b) => a - b);
     const medianGap = gaps[Math.floor(gaps.length / 2)];

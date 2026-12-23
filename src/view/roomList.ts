@@ -20,7 +20,7 @@ export async function drawRoomList(roomList: Room[], compress: boolean): Promise
             compress: compress ?? true,
         });
         return [buffer];
-    });
+    }, { crisp: true });
 }
 
 

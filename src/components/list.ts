@@ -76,7 +76,7 @@ export function drawListTextWithImages({
         }
         // Width -= spacing
     }
-    var textImage = new Canvas(maxWidth, Height + lineSpacing)
+    var textImage = new Canvas(Math.round(maxWidth), Math.round(Height + lineSpacing))
     {
         const ctx = textImage.getContext('2d')
         ctx.textBaseline = 'alphabetic'
@@ -93,7 +93,9 @@ export function drawListTextWithImages({
                 y += (Height - tempHeight) / 2
             if (typeof element === "string") {
                 ctx.fillText(element, x, y + textSize)
-                x += ctx.measureText(element).width
+                x += typeof (ctx as any).measureTextWidth === 'function'
+                    ? (ctx as any).measureTextWidth(element)
+                    : ctx.measureText(element).width
             }
             else {
                 drawChild(ctx, element, x, y)
@@ -105,8 +107,8 @@ export function drawListTextWithImages({
     if (key == undefined) {
         return textImage
     }
-    var ymax = textImage.height + keyImage.height + 10;
-    const canvas = new Canvas(maxWidth, ymax);
+    var ymax = Math.round(textImage.height + keyImage.height + 10);
+    const canvas = new Canvas(Math.round(maxWidth), ymax);
     const ctx = canvas.getContext('2d');
     drawChild(ctx, keyImage, 0, 0);
     if(textImage.height != 0){
@@ -142,8 +144,8 @@ function composeListRow({
         color: RoundedRectColor,
         textColor: RoundedRectTextColor,
     });
-    const ymax = textImage.height + keyImage.height + 10;
-    const canvas = new Canvas(maxWidth, ymax);
+    const ymax = Math.round(textImage.height + keyImage.height + 10);
+    const canvas = new Canvas(Math.round(maxWidth), ymax);
     const ctx = canvas.getContext('2d');
     drawChild(ctx, keyImage, 0, 0);
     if (textImage.height != 0) {
@@ -252,7 +254,7 @@ export async function drawTipsInList({
     else {
         return new Canvas(800, 11)
     }
-    const canvas = new Canvas(800, textImage.height + 10);
+    const canvas = new Canvas(800, Math.round(textImage.height + 10));
     //const canvas = new Canvas(800, 1 + 10);
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = GUIDE_THEME.surfaceTint
@@ -341,7 +343,7 @@ export function drawListMergeMin(
     }
 
     // 生成画布
-    const canvas = new Canvas(totalWidth, maxHeight);
+    const canvas = new Canvas(Math.round(totalWidth), Math.round(maxHeight));
     const ctx = canvas.getContext("2d");
 
     // 分割线（按需创建）
@@ -399,7 +401,7 @@ export function drawListMerge(imageList: Array<Canvas | Image>, maxWidth: number
             maxHeight = element.height
         }
     }
-    var canvas = new Canvas(canvasWidth, maxHeight)
+    var canvas = new Canvas(Math.round(canvasWidth), Math.round(maxHeight))
     var ctx = canvas.getContext('2d')
     var x = 0
     const vLine: Canvas | null = drawLine ? drawDottedLine({
@@ -444,7 +446,7 @@ export function drawListMergeWithoutWidth(imageList: Array<Canvas | Image>, maxW
             maxHeight = element.height
         }
     }
-    var canvas = new Canvas(maxWidth, maxHeight)
+    var canvas = new Canvas(Math.round(maxWidth), Math.round(maxHeight))
     var ctx = canvas.getContext('2d')
     var x = 0
     const vLine: Canvas | null = drawLine ? drawDottedLine({
@@ -532,7 +534,7 @@ export function drawImageListCenter(imageList: Array<Canvas | Image>, maxWidth =
         const element = lineList[i];
         Height += element.height
     }
-    var canvas = new Canvas(maxWidth, Height)
+    var canvas = new Canvas(Math.round(maxWidth), Math.round(Height))
     var ctx = canvas.getContext('2d')
     //画每一行
     const middleWidth = maxWidth / 2
@@ -560,7 +562,7 @@ export function drawListWithLine(textImageList: Array<Canvas | Image>): Canvas {
         const element = textImageList[i];
         height += element.height
     }
-    var canvas = new Canvas(800, height + 10)
+    var canvas = new Canvas(800, Math.round(height + 10))
     var ctx = canvas.getContext('2d')
     const lineY = 8
     const lineHeight = canvas.height - lineY * 2

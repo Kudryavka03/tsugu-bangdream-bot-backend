@@ -76,6 +76,7 @@ import { warmSongChart } from '@/view/songChart';
 import { createLegacyTsuguApp } from '@/routers/legacyTsugu';
 import { startSongCutoffSchedule } from '@/api/songCutoffSchedule';
 import { startCutoffManagerKeepAlive } from '@/api/cutoffManagerData';
+import { startCnDailyCacheRefreshSchedule } from '@/api/cnDailyCacheRefresh';
 import { startScoreRangeChartMetaSchedule } from '@/teamBuilder/scoreRangeCharts';
 
 
@@ -222,6 +223,7 @@ function measureLag(interval = 350) {
   if (isMainThread) {
     startSongCutoffSchedule();
     startCutoffManagerKeepAlive();
+    startCnDailyCacheRefreshSchedule();
     startScoreRangeChartMetaSchedule();
     void warmSongChart().catch(error => logger('songChart', error));
     startRemoteConfigSync({

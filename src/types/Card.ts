@@ -37,7 +37,8 @@ const typeName = {
     'kirafes': '闪光Fes限定',
 }
 
-export function addStat(stat: Stat, add: Stat): void {//综合力相加函数
+export function addStat(stat: Stat, add?: Stat | null): void {//综合力相加函数
+    if (!add) return
     stat.performance += add.performance
     stat.technique += add.technique
     stat.visual += add.visual
@@ -199,7 +200,11 @@ export class Card {
         if (this.rarity < 3) {
             return false
         }
-        if (this.stat['training']['performance'] == 0 && this.stat['training']['technique'] == 0 && this.stat['training']['visual'] == 0) {//如果没有特训数据，因为有levelLimit，所以只能这么写
+        const training = this.stat?.['training']
+        if (!training) {
+            return false
+        }
+        if (training['performance'] == 0 && training['technique'] == 0 && training['visual'] == 0) {//如果没有特训数据，因为有levelLimit，所以只能这么写
             return true
         }
         return trainingStatus ?? true
@@ -210,7 +215,12 @@ export class Card {
             trainingStatusList.push(false)
             return trainingStatusList
         }
-        if (this.stat['training']['performance'] == 0 && this.stat['training']['technique'] == 0 && this.stat['training']['visual'] == 0) {//如果没有特训数据，因为有levelLimit，所以只能这么写
+        const training = this.stat?.['training']
+        if (!training) {
+            trainingStatusList.push(false)
+            return trainingStatusList
+        }
+        if (training['performance'] == 0 && training['technique'] == 0 && training['visual'] == 0) {//如果没有特训数据，因为有levelLimit，所以只能这么写
             trainingStatusList.push(true)
             return trainingStatusList
         }
@@ -269,10 +279,10 @@ export class Card {
     // }
     async calcStat(cardData?) {
         const level = cardData ? cardData.level : this.getMaxLevel()
-        if(!this.stat[level.toString()]) {
+        if (!this.stat?.[level.toString()]) {
             await this.initFull()
         }
-        const stat: Stat = this.stat[level.toString()], res: Stat = {
+        const stat: Stat = this.stat?.[level.toString()] ?? emptyStat(), res: Stat = {
             performance: stat.performance,
             technique: stat.technique,
             visual: stat.visual
@@ -282,20 +292,23 @@ export class Card {
             if (cardData.userAppendParameter) {
                 const userAppend = cardData.userAppendParameter
                 const appendStat: Stat = {
-                    performance: userAppend.performance + (userAppend.characterPotentialPerformance || 0) + (userAppend.characterBonusPerformance || 0),
-                    technique: userAppend.technique + (userAppend.characterPotentialTechnique || 0) + (userAppend.characterBonusTechnique || 0),
-                    visual: userAppend.visual + (userAppend.characterPotentialVisual || 0) + (userAppend.characterBonusVisual || 0)
+                    performance: (userAppend.performance || 0) + (userAppend.characterPotentialPerformance || 0) + (userAppend.characterBonusPerformance || 0),
+                    technique: (userAppend.technique || 0) + (userAppend.characterPotentialTechnique || 0) + (userAppend.characterBonusTechnique || 0),
+                    visual: (userAppend.visual || 0) + (userAppend.characterPotentialVisual || 0) + (userAppend.characterBonusVisual || 0)
                 }
                 addStat(res, appendStat)
             }
             return res
         }
-        if (this.ableToTraining()) {
+        if (this.ableToTraining() && this.stat?.['training']) {
             addStat(res, this.stat['training'])
         }
-        if (this.stat['episodes'] != undefined) {//如果有剧情
-            addStat(res, this.stat['episodes'][0])
-            addStat(res, this.stat['episodes'][1])
+        if (Array.isArray(this.stat?.['episodes'])) {//如果有剧情
+            for (const episode of this.stat['episodes']) {
+                if (episode) {
+                    addStat(res, episode)
+                }
+            }
         }
 
         return res

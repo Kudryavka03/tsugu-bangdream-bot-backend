@@ -27,6 +27,8 @@ export function drawRoundedRect({
   strokeWidth = 0,
   cornerStyle = 'legacy',
 }: RoundedRect): Canvas {
+  width = Math.max(1, Math.round(width));
+  height = Math.max(1, Math.round(height));
   const canvas = new Canvas(width, height);
   const ctx = canvas.getContext("2d");
 
@@ -133,14 +135,17 @@ export function drawRoundedRectWithText(options: RoundedRectWithText): Canvas {
     textColor = GUIDE_THEME.surface,
     textSize,
     textAlign = "center",
-    height = textSize * 4 / 3,
-    width = getTextWidth(text, textSize, font) + height,
-    radius = height / 2,
+    height: rawHeight = textSize * 4 / 3,
+    width: rawWidth,
+    radius: rawRadius,
     color = GUIDE_THEME.keyBackground,
     opacity = 1,
     strokeColor = color,
     strokeWidth = 0
   } = options;
+  const height = Math.max(1, Math.round(rawHeight));
+  const width = Math.max(1, Math.ceil(rawWidth ?? (getTextWidth(text, textSize, font) + height)));
+  const radius = rawRadius ?? height / 2;
   const canvas = drawRoundedRect({
     width, height, radius, color, opacity, strokeColor, strokeWidth,
     cornerStyle: themeLabel ? 'title-matched' : 'legacy',

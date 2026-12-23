@@ -54,7 +54,70 @@ const pendingApiRequests = new Map<string, Promise<any>>();
 const knownDirectories = new Set<string>();
 const diskWriteQueues = new Map<string, Promise<void>>();
 const fullSyncTimestamps = new Map<string, number>();
+const incrementalWrittenPaths = new Set<string>();
+let cnCutoffForceFullAfterMs = 0;
 const htmlSignature = Buffer.from("<!DOCTYPE html>");
+
+const CN_CUTOFF_PATH_REGEX = /^\/api\/(?:(?:bandori\/)?tracker\/(?:data|topdata)|eventtop\/data)$/i;
+const CN_CUTOFF_CACHE_PATH_REGEX = /(?:^|[\\/])api[\\/](?:(?:bandori[\\/])?tracker[\\/](?:data|topdata)|eventtop[\\/]data)[\\/][^\\/]*(?:_|&)server=3(?:&|[\\/]|$)/i;
+
+export function isCnCutoffApiUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.searchParams.get('server') === '3' && CN_CUTOFF_PATH_REGEX.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function isCnCutoffCacheFilePath(cacheFilePath: string): boolean {
+  return CN_CUTOFF_CACHE_PATH_REGEX.test(cacheFilePath);
+}
+
+export function getCnCutoffForceFullAfterMs(): number {
+  return cnCutoffForceFullAfterMs;
+}
+
+export function markCnCutoffFullRefresh(timestampMs: number = Date.now()): {
+  evictedMemoryEntries: number;
+  clearedFullSyncEntries: number;
+  floorMs: number;
+} {
+  cnCutoffForceFullAfterMs = Math.max(cnCutoffForceFullAfterMs, timestampMs);
+  const evictedMemoryEntries = memoryCache.deleteWhere(
+    key => typeof key === 'string' && isCnCutoffCacheFilePath(key),
+  );
+  let clearedFullSyncEntries = 0;
+  for (const key of Array.from(fullSyncTimestamps.keys())) {
+    if (isCnCutoffCacheFilePath(key)) {
+      // Keep the key mapped to 0 so an in-flight incremental disk write cannot fall back to stat.mtimeMs.
+      fullSyncTimestamps.set(key, 0);
+      clearedFullSyncEntries++;
+    }
+  }
+  return {
+    evictedMemoryEntries,
+    clearedFullSyncEntries,
+    floorMs: cnCutoffForceFullAfterMs,
+  };
+}
+
+export function needsCnFullRefreshForUrl(url: string, cacheFilePath?: string): boolean {
+  if (cnCutoffForceFullAfterMs <= 0 || !isCnCutoffApiUrl(url)) {
+    return false;
+  }
+  if (cacheFilePath) {
+    return (fullSyncTimestamps.get(cacheFilePath) ?? 0) < cnCutoffForceFullAfterMs;
+  }
+  return true;
+}
+
+export function resetCnCutoffForceFullForTest(): void {
+  cnCutoffForceFullAfterMs = 0;
+  incrementalWrittenPaths.clear();
+  fullSyncTimestamps.clear();
+  memoryCache.clear();
+}
 const resDebug = false
 const apiDebug = false
 export const showDownloadLog = false
@@ -381,6 +444,8 @@ export async function getJsonAndSave(
     const jsonObject = JSON.parse(fileContent);
 
     if (directory && fileName) {
+      const pendingDiskWrite = diskWriteQueues.get(cacheFilePath);
+      if (pendingDiskWrite) await pendingDiskWrite.catch(() => {});
       const writes: Promise<unknown>[] = [
         fs.promises.writeFile(path.join(directory, fileName), fileContent),
       ];
@@ -390,6 +455,7 @@ export async function getJsonAndSave(
       }
       await Promise.all(writes);
       fullSyncTimestamps.set(cacheFilePath, Date.now());
+      incrementalWrittenPaths.delete(cacheFilePath);
     }
 
     //console.log(`Downloaded JSON data from "${url}"`);
@@ -418,6 +484,7 @@ export interface IncrementalMergeHooks<T = any> {
 const DEFAULT_MAX_INCREMENTAL_AGE_MS = 6 * 60 * 60 * 1000;
 
 function enqueueCachePersist(cacheFilePath: string, content: string): void {
+  incrementalWrittenPaths.add(cacheFilePath);
   const prev = diskWriteQueues.get(cacheFilePath) ?? Promise.resolve();
   const next = prev
     .catch(() => {})
@@ -465,21 +532,32 @@ export async function getJsonAndSaveIncremental<T = any>(
 
   const cacheFilePath = path.join(directory, fileName);
   const maxAgeMs = hooks.maxIncrementalAgeMs ?? DEFAULT_MAX_INCREMENTAL_AGE_MS;
+  const isCnCutoff = isCnCutoffApiUrl(url);
+  const forceFloor = isCnCutoff ? cnCutoffForceFullAfterMs : 0;
 
   let cached: T | null = null;
+  let forcedByWatermark = false;
   if (await fileExists(cacheFilePath)) {
+    const hasTrackedFull = fullSyncTimestamps.has(cacheFilePath);
     const lastFull = fullSyncTimestamps.get(cacheFilePath) ?? 0;
-    let isFreshEnough = lastFull > 0 && Date.now() - lastFull <= maxAgeMs;
-    if (!isFreshEnough) {
+    let isFreshEnough = false;
+    if (hasTrackedFull) {
+      isFreshEnough = lastFull > 0 && lastFull >= forceFloor && Date.now() - lastFull <= maxAgeMs;
+      forcedByWatermark = forceFloor > 0 && lastFull < forceFloor;
+    } else if (!incrementalWrittenPaths.has(cacheFilePath)) {
       try {
         const stat = await fs.promises.stat(cacheFilePath);
-        if (Date.now() - stat.mtimeMs <= maxAgeMs) {
+        if (stat.mtimeMs >= forceFloor && Date.now() - stat.mtimeMs <= maxAgeMs) {
           isFreshEnough = true;
           fullSyncTimestamps.set(cacheFilePath, stat.mtimeMs);
+        } else if (forceFloor > 0 && stat.mtimeMs < forceFloor) {
+          forcedByWatermark = true;
         }
       } catch {
         isFreshEnough = false;
       }
+    } else {
+      forcedByWatermark = forceFloor > 0;
     }
     if (isFreshEnough) {
       if (memoryCache.has(cacheFilePath)) {
@@ -497,6 +575,9 @@ export async function getJsonAndSaveIncremental<T = any>(
 
   const sinceTs = cached ? hooks.getSinceTimestamp(cached) : null;
   if (!cached || !sinceTs || !Number.isFinite(sinceTs) || sinceTs <= 0) {
+    if (forcedByWatermark) {
+      await fs.promises.rm(`${cacheFilePath}.etag`, { force: true }).catch(() => {});
+    }
     return await getJsonAndSave(url, directory, fileName, 0, false, opts.rateLimitFn, opts.timeoutMs);
   }
 

@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Image, loadImage } from 'skia-canvas';
 import { cacheRootPath } from '@/config';
+import { ResampleScopeOptions, runWithResampleScope } from './resample';
 
 interface RenderScopeStore {
     images: Map<string, Promise<Image>>;
@@ -12,16 +13,15 @@ interface RenderScopeStore {
 const renderScopeStorage = new AsyncLocalStorage<RenderScopeStore>();
 const inFlightGlobalImages = new Map<string, Promise<Image>>();
 /**
- * Runs an async image-generation pipeline inside a request-scoped decoded Image pool.
- * Within a single page render, identical assets are read & decoded at most once (so WeakMap
- * mipmap caches also hit 100%), and all references are released immediately upon completion
- * (0 MB idle RAM footprint).
+ * Runs an async image-generation pipeline inside a request-scoped decoded Image & resample pool.
+ * Defaults to WebAssembly-SIMD128 Lanczos-2; pass `{ crisp: true }` for multi-item List views.
  */
-export function runWithRenderScope<T>(fn: () => Promise<T>): Promise<T> {
+export function runWithRenderScope<T>(fn: () => Promise<T>, options?: ResampleScopeOptions): Promise<T> {
+    const wrapped = () => runWithResampleScope(fn, options);
     if (renderScopeStorage.getStore()) {
-        return fn();
+        return wrapped();
     }
-    return renderScopeStorage.run({ images: new Map() }, fn);
+    return renderScopeStorage.run({ images: new Map() }, wrapped);
 }
 
 export function loadImageScoped(key: string, loadBuffer: () => Promise<Buffer>): Promise<Image> {
@@ -33,7 +33,7 @@ export function loadImageScoped(key: string, loadBuffer: () => Promise<Buffer>):
     if (!pending) {
         pending = (async () => {
             const buffer = await loadBuffer();
-            return new Image(buffer);
+            return loadImage(buffer);
         })().finally(() => {
             inFlightGlobalImages.delete(key);
         });

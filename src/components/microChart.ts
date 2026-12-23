@@ -75,7 +75,10 @@ function annotations(ctx: Context, height: number, left: number, right: number, 
         mode: 'band' | 'trigger' | 'time' | 'offset', radius = 0) => {
         setFontStyle(ctx, size, 'old')
         const space = right - left - 4
-        const w = Math.min(space, Math.ceil(ctx.measureText(text).width) + 6)
+        const rawW = typeof (ctx as any).measureTextWidth === 'function'
+            ? (ctx as any).measureTextWidth(text)
+            : ctx.measureText(text).width
+        const w = Math.min(space, Math.ceil(rawW) + 6)
         const h = size + 4
         const side = [anchorX + radius + 2, anchorX - radius - 2 - w]
         if (anchorX < (left + right) / 2) side.reverse()

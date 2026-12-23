@@ -15,6 +15,7 @@ import { drawSongInListBig } from '@/components/list/song';
 import { resizeImage, stackImage } from '@/components/utils';
 import { drawCardIcon } from '@/components/card'
 import { runWithRenderScope } from '@/image/renderScope'
+import { drawCrispImage } from '@/image/resample'
 import { eventTypeList, playerDetail, previewLimit, ptLiveVariants } from '@/teamBuilder/types';
 import { drawText } from '@/image/text';
 import { AreaItemType, AreaItemTypeList } from '@/types/AreaItem';
@@ -320,23 +321,20 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
             textSize: 40,
             height: 60,
             color: "#6EB8E7"
-        }), widthMax / 3 + 130, 0)
+        }), Math.round(widthMax / 3 + 130), 0)
         ctx.drawCanvas(drawRoundedRectWithText({
             text: `形象`,
             textSize: 40,
             height: 60,
             color: "#F6C964"
-        }), widthMax / 3 * 2 + 130, 0)
-        const list = [], rowMax = 5, iconWidth = 50, height = 150, spacing = 5, bouns = player.characterBouns, width = widthMax / rowMax
+        }), Math.round(widthMax / 3 * 2 + 130), 0)
+        const list = [], rowMax = 5, iconWidth = 50, height = 150, spacing = 5, bouns = player.characterBouns, width = Math.round(widthMax / rowMax)
         for (const i in mainAPI['characters']) {
             const character = new Character(parseInt(i))
-            const icon = resizeImage({
-                image: await character.getIcon(),
-                heightMax: iconWidth
-            })
+            const icon = await character.getIcon()
             const canvas = new Canvas(width, height)
             const ctx = canvas.getContext("2d")
-            ctx.drawImage(icon, spacing, (height - iconWidth) / 2)
+            drawCrispImage(ctx, icon, spacing, Math.round((height - iconWidth) / 2), iconWidth, iconWidth)
             ctx.drawCanvas(drawRoundedRectWithText({
                 text: `${(bouns[i].potential.performance * 100).toFixed(1)}% ${(bouns[i].characterTask.performance * 100).toFixed(1)}%`,
                 textSize: 25,
@@ -350,14 +348,14 @@ export async function drawTeamBuildDetail(player: playerDetail, server: Server, 
                 color: "#6EB8E7",
                 height: 40,
                 width: width - iconWidth - 3 * spacing
-            }), iconWidth + 2 * spacing, height / 3 + spacing)
+            }), iconWidth + 2 * spacing, Math.round(height / 3 + spacing))
             ctx.drawCanvas(drawRoundedRectWithText({
                 text: `${(bouns[i].potential.visual * 100).toFixed(1)}% ${(bouns[i].characterTask.visual * 100).toFixed(1)}%`,
                 textSize: 25,
                 color: "#F6C964",
                 height: 40,
                 width: width - iconWidth - 3 * spacing
-            }), iconWidth + 2 * spacing, height / 3 * 2 + spacing)
+            }), iconWidth + 2 * spacing, Math.round(height / 3 * 2 + spacing))
             list.push(canvas)
         }
         characterBounsList.push(canvas)

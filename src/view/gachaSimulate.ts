@@ -5,6 +5,7 @@ import { drawTitle } from "@/components/title";
 import { Canvas, CanvasRenderingContext2D } from 'skia-canvas';
 import { drawTextWithImages, drawTextMeasureText, drawTextToCtx } from "@/image/text";
 import { outputFinalBuffer } from '@/image/output'
+import { drawChild } from '@/image/resample'
 import { getServerByPriority, Server } from "@/types/Server";
 import { drawDatablock } from "@/components/dataBlock";
 import { drawGachaDatablock } from "@/components/dataBlock/gacha";
@@ -314,7 +315,8 @@ export async function drawGachaCard(card: Card, numberOfCard = 1, size = 230, is
         cardIdVisible: true,
         cardIdColor: isPickUp ? '#d6285f' : '#a7a7a7',
     }, cardWidth);
-    const canvas = new Canvas(size, size);
+    const roundedSize = Math.max(1, Math.round(size));
+    const canvas = new Canvas(roundedSize, roundedSize);
     const ctx = canvas.getContext('2d');
     const cardX = Math.round(35 * scale);
     const cardY = Math.round(20 * scale);
@@ -337,7 +339,7 @@ export async function drawGachaCard(card: Card, numberOfCard = 1, size = 230, is
         ctx.fill();
         ctx.restore();
     }
-    ctx.drawImage(cardIconWithId, cardX, cardY);
+    drawChild(ctx, cardIconWithId, cardX, cardY);
     if (numberOfCard > 1) {
         const text = `x${numberOfCard}`;
         const textSize = 30 * scale;

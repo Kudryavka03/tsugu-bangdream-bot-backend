@@ -56,7 +56,7 @@ Content-Type: application/json
 
 - `GET /currentEvents` 或 `POST /currentEvents` 无需参数，并发送 `Cache-Control: no-store`。成功时 `data` 为五个 `{ server, current, next }` 对象组成的数组。`current` 和 `next` 各为 `{ eventId, startAt, endAt }` 或 `null`。按 `startAt <= 当前时间 < endAt` 判断当期，下一期按开始时间选择。主数据尚未就绪返回 HTTP `503`。
 - `POST /cutoffCache/latest` 接收 `{ "mainServer": 3, "eventId": 331, "tier": 1000 }`。成功时 `data` 为 `{ time, pt }` 或 `null`，不需要写入令牌。活动须在所选服务器有有效排期，且档位须为该服支持的档位。
-- `POST /cutoffCache/append` 接收 `{ "mainServer": 3, "eventId": 331, "tier": 1000, "pt": 3800001, "time": 1797080400024 }`。请替换成正在举办的活动和实际采样值。后端配置 `CUTOFF_WRITE_TOKEN` 时，发送 `Authorization: Bearer <自定义写入口令>`。未配置时只允许直连本机回环接口。请勿在这里传入 HHWX 的登录凭据。
+- `POST /cutoffCache/append` 接收 `{ "mainServer": 3, "eventId": 331, "tier": 1000, "pt": 3800001, "time": 1797080400024 }`。请替换成正在举办的活动和实际采样值。后端配置 `CUTOFF_WRITE_TOKEN` 时，发送 `Authorization: Bearer <自定义写入口令>`。未配置时只允许直连本机回环接口。
 
 写入要求 `startAt <= time <= 当前时间 < endAt`，`pt` 为正整数。无令牌时仅接受直连本机回环地址、本机 `Host` 及无代理转发头的请求。后端核对本地缓存与进程内最新采样后，按以下规则处理：
 
@@ -85,6 +85,7 @@ Content-Type: application/json
 | `/cutoffCache/add` | 必填 `mainServer` 和 `tier`。`tier` 接收整数或 `"T1000"` 一类字符串。可选 `eventId`。省略或传 `null` 时优先选择进行中活动，空档期选择最近的下一期。仅可添加进行中或未开场的活动，成功文本包含预热 ID。 |
 | `/cutoffCache/del` | 必填字符串 `id`，传添加接口返回的预热 ID，例如 `"S3E331T1000D300"`。 |
 | `/cutoffCache/status` | 无需字段，返回预热档线及缓存更新时间。 |
+| `/cutoffCache/refresh` | 无需鉴权。可选 `eventId`（正整数），强制刷新后端国服档线、前十、歌榜（及未指定活动时的近期月榜）缓存，并清理临时与预热内存缓存；存在 15 秒手动冷却。 |
 
 ## 请求结构
 
@@ -602,7 +603,7 @@ Legacy 请求同时省略 `index` 和 `date` 时返回整期试炼。主端口�
 | [前十车速](#前十车速) | `1` | 整个前十榜单，对应单独发送「查岗」或使用「前十车速」命令 |
 | [单人查岗](#单人查岗) | `0`（默认） | `playerId` 或 `tier` |
 | [单人分数变动与散点图](#单人分数变动与散点图) | `2`、`4` | `playerId` 或 `tier` |
-| [单人查睡眠](#单人查睡眠) | `3` | `playerId` 或 `tier`，对应活动 Bot 命令「查停摆」 |
+| [单人查睡眠](#单人查睡眠) | `3` | `playerId` 或 `tier`，对应活动 Bot 命令「查停摆」/「查睡眠」 |
 
 #### 通用参数
 
@@ -666,10 +667,10 @@ Legacy 请求同时省略 `index` 和 `date` 时返回整期试炼。主端口�
 
 #### 单人查睡眠
 
-`mode: 3` 返回单名玩家整场活动所有符合条件的停摆/睡眠起止时间、持续时间、合计睡眠时间、平均每天睡眠时间以及积分曲线。停摆根据榜单采样中分数持续不变的时段推断，停摆时段使用约 25 分钟的阈值（超出 24 分 50 秒计入）。至少需要三个有效榜单采样时刻。请求中只需选人和填写所需的通用参数。
+`mode: 3` 返回单名玩家整场活动所有符合条件的停摆/睡眠起止时间、持续时间、合计睡眠时间、平均每天睡眠时间以及积分曲线。停摆根据榜单采样中分数持续不变的时段推断，停摆阈值默认 `25` 分钟，可通过 `sleepMinutes` 自定义（整数，单位分钟，范围 `1`–`10080`）。至少需要三个有效榜单采样时刻。请求中只需选人和填写所需的通用参数及可选的 `sleepMinutes`。
 
 ```json
-{"mainServer": 3, "mode": 3, "eventId": 329, "tier": 10}
+{"mainServer": 3, "mode": 3, "eventId": 329, "tier": 10, "sleepMinutes": 30}
 ```
 
 #### 单人分数变动与散点图

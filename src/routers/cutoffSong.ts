@@ -39,7 +39,166 @@ router.post(
     }
 );
 
+type SongCandidate = { tier: number | 'all'; eventId?: number; songId?: number };
+
+function isPositiveInt(value: number): boolean {
+    return Number.isSafeInteger(value) && value > 0;
+}
+
+function hasImageResult(result: Array<Buffer | string>): boolean {
+    return Array.isArray(result) && result.some(item => Buffer.isBuffer(item));
+}
+
+function getKnownEventSongIds(event: Event, mainServer: Server): number[] {
+    const serverSongIds = event.getSongIds(mainServer);
+    return serverSongIds.length > 0 ? serverSongIds : event.getSongIds(Server.jp);
+}
+
+function isOriginalSongQueryValid(
+    mainServer: Server,
+    rawTier: number | 'all',
+    explicitEventId?: number,
+    explicitSongId?: number,
+): boolean {
+    if (rawTier !== 'all' && (!isPositiveInt(rawTier) || !songCutoffTiers.includes(rawTier))) {
+        return false;
+    }
+    if (explicitEventId !== undefined) {
+        if (!isPositiveInt(explicitEventId)) return false;
+        const event = new Event(explicitEventId);
+        if (!event.isExist || !hasSongRanking(event.eventType)) return false;
+        if (event.eventType === 'medley') return explicitSongId === undefined;
+        if (explicitSongId !== undefined) {
+            if (!isPositiveInt(explicitSongId)) return false;
+            const songIds = getKnownEventSongIds(event, mainServer);
+            if (songIds.length > 0 && !songIds.includes(explicitSongId)) return false;
+        }
+        return true;
+    }
+    if (explicitSongId !== undefined && !isPositiveInt(explicitSongId)) return false;
+    return getLatestSongRankingEventId(mainServer, explicitSongId) !== undefined;
+}
+
+function canRenderSongCandidate(
+    mainServer: Server,
+    candTier: number | 'all',
+    candEventId?: number,
+    candSongId?: number,
+): boolean {
+    if (candTier !== 'all' && (!isPositiveInt(candTier) || !songCutoffTiers.includes(candTier))) {
+        return false;
+    }
+    if (candEventId !== undefined) {
+        if (!isPositiveInt(candEventId)) return false;
+        const event = new Event(candEventId);
+        if (!event.isExist || !hasSongRanking(event.eventType)) return false;
+        if (event.eventType === 'medley') return candSongId === undefined;
+        const songIds = getKnownEventSongIds(event, mainServer);
+        if (candSongId !== undefined) {
+            if (!isPositiveInt(candSongId)) return false;
+            return songIds.length > 0 ? songIds.includes(candSongId) : new Song(candSongId).isExist;
+        }
+        return songIds.length <= 1;
+    }
+    if (candSongId !== undefined && !isPositiveInt(candSongId)) return false;
+    const resolvedEventId = getLatestSongRankingEventId(mainServer, candSongId);
+    if (resolvedEventId === undefined) return false;
+    const event = new Event(resolvedEventId);
+    if (!event.isExist || !hasSongRanking(event.eventType)) return false;
+    if (candSongId === undefined && event.eventType !== 'medley') {
+        return getKnownEventSongIds(event, mainServer).length <= 1;
+    }
+    return true;
+}
+
+function buildSongSwapCandidates(
+    rawTier: number | 'all',
+    explicitEventId?: number,
+    explicitSongId?: number,
+): SongCandidate[] {
+    const candidates: SongCandidate[] = [];
+    const seen = new Set<string>([`${rawTier}:${explicitEventId ?? ''}:${explicitSongId ?? ''}`]);
+    const add = (cand: SongCandidate) => {
+        const key = `${cand.tier}:${cand.eventId ?? ''}:${cand.songId ?? ''}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        candidates.push(cand);
+    };
+
+    if (explicitEventId !== undefined && explicitSongId !== undefined) {
+        add({ tier: rawTier, eventId: explicitSongId, songId: explicitEventId });
+        if (typeof rawTier === 'number' && isPositiveInt(rawTier)) {
+            add({ tier: explicitEventId, eventId: rawTier, songId: explicitSongId });
+            add({ tier: explicitSongId, eventId: explicitEventId, songId: rawTier });
+            add({ tier: explicitEventId, eventId: explicitSongId, songId: rawTier });
+            add({ tier: explicitSongId, eventId: rawTier, songId: explicitEventId });
+        }
+        return candidates;
+    }
+
+    if (explicitEventId !== undefined && explicitSongId === undefined) {
+        if (typeof rawTier === 'number' && isPositiveInt(rawTier) && rawTier !== explicitEventId) {
+            add({ tier: explicitEventId, eventId: rawTier, songId: undefined });
+            add({ tier: explicitEventId, eventId: undefined, songId: rawTier });
+        }
+        if (rawTier === 'all' || (isPositiveInt(rawTier) && songCutoffTiers.includes(rawTier))) {
+            add({ tier: rawTier, eventId: undefined, songId: explicitEventId });
+        }
+        return candidates;
+    }
+
+    if (explicitEventId === undefined && explicitSongId !== undefined) {
+        if (typeof rawTier === 'number' && isPositiveInt(rawTier) && rawTier !== explicitSongId) {
+            // Preserve existing `song-event` hint when tier is valid and songId matches a song-ranking event.
+            if (songCutoffTiers.includes(rawTier)) {
+                const asEvent = new Event(explicitSongId);
+                if (asEvent.isExist && hasSongRanking(asEvent.eventType)) {
+                    return [];
+                }
+            }
+            add({ tier: explicitSongId, eventId: undefined, songId: rawTier });
+            add({ tier: explicitSongId, eventId: rawTier, songId: undefined });
+        }
+        return candidates;
+    }
+
+    return candidates;
+}
+
 export async function commandCutoffSong(
+    mainServer: Server, tier: number | 'all', compress: boolean, eventId?: number, songId?: number,
+    suggest?: SuggestTier, setHint?: SetRankingHint,
+): Promise<Array<Buffer | string>> {
+    const rawTier = tier === 'all' ? tier : Number(tier);
+    const explicitEventId = eventId !== undefined && eventId !== null && Number(eventId) !== 0
+        ? Number(eventId)
+        : undefined;
+    const explicitSongId = songId == undefined ? undefined : Number(songId);
+
+    if (!isOriginalSongQueryValid(mainServer, rawTier, explicitEventId, explicitSongId)) {
+        for (const cand of buildSongSwapCandidates(rawTier, explicitEventId, explicitSongId)) {
+            if (!canRenderSongCandidate(mainServer, cand.tier, cand.eventId, cand.songId)) continue;
+            try {
+                const swapped = await executeCutoffSong(
+                    mainServer,
+                    cand.tier,
+                    compress,
+                    cand.eventId,
+                    cand.songId,
+                    undefined,
+                    undefined,
+                );
+                if (hasImageResult(swapped)) return swapped;
+            } catch {
+                // Fall back to next candidate or original error/suggestion handling.
+            }
+        }
+    }
+
+    return await executeCutoffSong(mainServer, tier, compress, eventId, songId, suggest, setHint);
+}
+
+async function executeCutoffSong(
     mainServer: Server, tier: number | 'all', compress: boolean, eventId?: number, songId?: number,
     suggest?: SuggestTier, setHint?: SetRankingHint,
 ): Promise<Array<Buffer | string>> {

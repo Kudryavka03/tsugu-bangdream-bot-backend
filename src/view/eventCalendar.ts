@@ -17,7 +17,7 @@ import {
     roundedRectPath,
     titleMatchedRoundedRectPath,
 } from '@/image/surfaceShadow';
-import { setFontStyle } from '@/image/text';
+import { measureCtxTextWidth, setFontStyle } from '@/image/text';
 import { GUIDE_THEME, drawGuideStar, guideGradient } from '@/image/theme';
 import { Attribute } from '@/types/Attribute';
 import { getBandIcon } from '@/types/Band';
@@ -34,6 +34,7 @@ import {
     CalendarSongItem,
     CalendarSpecialSongItem,
     CalendarWeekSegment,
+    resolveCalendarEventTypeLabel,
     resolveEventSingleBandIconId,
     resolveSongBandInfo,
 } from '@/types/EventCalendar';
@@ -59,7 +60,7 @@ const COMPACT_SONG_CARD_HEIGHT = 46;
 const SONG_CARD_GAP = 6;
 const MAX_COMPACT_SONGS = 8;
 const MAX_CALENDAR_CARDS_PER_DAY = 12;
-const CALENDAR_RENDER_SCALE = 1.25;
+export const CALENDAR_RENDER_SCALE = 1.5;
 const SERVER_ICON_HEIGHT = 34;
 const ATTRIBUTE_ICON_SIZE = 20;
 const EVENT_WATERMARK_SIZE = 66;
@@ -262,7 +263,7 @@ function fitSingleLineText(
     if (maxWidth <= 4 || !clean) {
         return { text: '', scale: 1, renderedWidth: 0 };
     }
-    const fullWidth = ctx.measureText(clean).width;
+    const fullWidth = measureCtxTextWidth(ctx, clean);
     if (fullWidth <= maxWidth) {
         return { text: clean, scale: 1, renderedWidth: fullWidth };
     }
@@ -278,14 +279,14 @@ function fitSingleLineText(
     while (low <= high) {
         const mid = Math.floor((low + high) / 2);
         const candidate = clean.slice(0, mid) + ellipsis;
-        if (ctx.measureText(candidate).width <= maxWidth) {
+        if (measureCtxTextWidth(ctx, candidate) <= maxWidth) {
             best = candidate;
             low = mid + 1;
         } else {
             high = mid - 1;
         }
     }
-    return { text: best, scale: 1, renderedWidth: ctx.measureText(best).width };
+    return { text: best, scale: 1, renderedWidth: measureCtxTextWidth(ctx, best) };
 }
 
 /**
@@ -480,7 +481,7 @@ function drawHeaderBar(ctx: CanvasRenderingContext2D, data: CalendarMonthData, s
     const gap = isCompactLegend ? 8 : 11;
     const iconBoxSize = isCompactLegend ? 18 : 19;
     const labelGap = isCompactLegend ? 4 : 5;
-    const itemWidths = legendItems.map((item) => iconBoxSize + labelGap + ctx.measureText(item.label).width);
+    const itemWidths = legendItems.map((item) => iconBoxSize + labelGap + measureCtxTextWidth(ctx, item.label));
     const totalLegendWidth = itemWidths.reduce((a, b) => a + b, 0) + gap * (legendItems.length - 1);
     let lx = GRID_WIDTH - totalLegendWidth - 6;
 
@@ -933,7 +934,7 @@ function drawTodayHeaderCapsule(
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     drawBoldText(ctx, label, hx + 13, capsuleCenterY + 0.5, '#ffffff', 1.15);
-    const labelW = ctx.measureText(label).width;
+    const labelW = measureCtxTextWidth(ctx, label);
     ctx.restore();
 
     // Right: optional inverted mini 休/班 badge + bold white TODAY label
@@ -961,7 +962,7 @@ function drawTodayHeaderCapsule(
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     drawBoldText(ctx, 'TODAY', todayRightX, capsuleCenterY + 0.5, '#ffffff', 0.95);
-    const todayW = ctx.measureText('TODAY').width;
+    const todayW = measureCtxTextWidth(ctx, 'TODAY');
     ctx.restore();
 
     if (holiday?.name) {
@@ -1012,7 +1013,8 @@ function drawWeekEventBar(
         barWatermarkOpts,
     );
 
-    let contentLeft = x + 10;
+    const barLeft = x + 10;
+    let contentLeft = barLeft;
     let contentRight = x + width - 10;
 
     // Left attribute icon (only when there is a single UP attribute; mixed/no attribute renders without icon)
@@ -1062,6 +1064,7 @@ function drawWeekEventBar(
         : formatShortServerDate(Math.max(seg.event.startAtMs, seg.event.endAtMs - 1), data.server);
     const metaText = `${startLabel}～${endLabel} · ${seg.event.durationDays}天${seg.event.isPredicted ? ' (预测)' : ''}`;
     const barTextHalo = eventBandIcon ? { color: color.bg, width: 2.4 } : undefined;
+    const line2CenterY = y + 39;
 
     ctx.save();
     ctx.fillStyle = color.text;
@@ -1070,9 +1073,49 @@ function drawWeekEventBar(
     ctx.font = `700 16px ${GUIDE_THEME.fontFamily}`;
     drawFittedText(ctx, eventTitle, contentLeft, y + 18, availableTextW, 0.85, barTextHalo);
 
+    let metaLeft = contentLeft;
+    const eventTypeLabel = resolveCalendarEventTypeLabel(seg.event.eventType);
+    if (eventTypeLabel) {
+        const pillX = barLeft;
+        const pillH = 17;
+        const pillPadX = 5.5;
+        const pillY = line2CenterY - pillH / 2;
+        const maxPillW = Math.min(76, Math.max(28, (contentRight - pillX) * 0.44));
+        ctx.font = `700 11px ${GUIDE_THEME.fontFamily}`;
+        const fittedType = fitSingleLineText(ctx, eventTypeLabel, Math.max(18, maxPillW - pillPadX * 2), 0.85);
+        if (fittedType.text) {
+            const pillW = Math.min(maxPillW, fittedType.renderedWidth + pillPadX * 2);
+            ctx.save();
+            roundedRectPath(ctx, pillX, pillY, pillW, pillH, 5);
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+            ctx.fill();
+            ctx.globalAlpha = 0.55;
+            ctx.strokeStyle = color.border;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.restore();
+
+            ctx.save();
+            ctx.fillStyle = color.text;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.font = `700 11px ${GUIDE_THEME.fontFamily}`;
+            if (fittedType.scale < 1) {
+                ctx.translate(pillX + pillPadX, line2CenterY + 0.5);
+                ctx.scale(fittedType.scale, 1);
+                ctx.fillText(fittedType.text, 0, 0);
+            } else {
+                ctx.fillText(fittedType.text, pillX + pillPadX, line2CenterY + 0.5);
+            }
+            ctx.restore();
+
+            metaLeft = pillX + pillW + 6;
+        }
+    }
+
     ctx.globalAlpha = 0.88;
     setFontStyle(ctx, 13, 'old');
-    drawFittedText(ctx, metaText, contentLeft, y + 39, availableTextW, 0.88, barTextHalo);
+    drawFittedText(ctx, metaText, metaLeft, line2CenterY, Math.max(30, contentRight - metaLeft), 0.82, barTextHalo);
     ctx.restore();
 }
 
@@ -1223,9 +1266,9 @@ function drawBirthdayBadge(
     ctx.save();
     ctx.textBaseline = 'middle';
     ctx.font = `700 12px ${GUIDE_THEME.fontFamily}`;
-    const idW = ctx.measureText(idText).width;
+    const idW = measureCtxTextWidth(ctx, idText);
     ctx.font = `700 11px ${GUIDE_THEME.fontFamily}`;
-    const dateTextW = ctx.measureText(dateText).width;
+    const dateTextW = measureCtxTextWidth(ctx, dateText);
     const pillPadX = 6;
     const pillH = 17;
     const pillW = dateTextW + pillPadX * 2;
@@ -1444,7 +1487,7 @@ function drawSingleSongCard(
     const idText = `ID: ${song.songId}`;
     ctx.fillStyle = GUIDE_THEME.primary;
     ctx.font = `700 13.5px ${GUIDE_THEME.fontFamily}`;
-    const idWidth = ctx.measureText(idText).width;
+    const idWidth = measureCtxTextWidth(ctx, idText);
 
     if (bandIcon) {
         drawFittedText(ctx, idText, textX, y + 17, availW - 2, 0.9, {
@@ -1608,7 +1651,7 @@ function drawSpecialDifficultyBadge(
 ): number {
     ctx.save();
     ctx.font = `700 ${fontSize}px ${GUIDE_THEME.fontFamily}`;
-    const textW = ctx.measureText(text).width;
+    const textW = measureCtxTextWidth(ctx, text);
     const pillW = textW + padX * 2;
     const pillY = centerY - height / 2;
     const radius = height / 2;
@@ -1709,7 +1752,7 @@ function drawSingleSpecialSongCard(
     } else {
         const idText = `#${song.songId}`;
         ctx.font = `700 12px ${GUIDE_THEME.fontFamily}`;
-        const idWidth = ctx.measureText(idText).width;
+        const idWidth = measureCtxTextWidth(ctx, idText);
         const fallbackLabel = bandInfo.type === 'icon' ? `#${bandInfo.iconBandId}` : bandInfo.label;
 
         setFontStyle(ctx, 10.5, 'old');
@@ -2495,7 +2538,7 @@ export async function renderCalendarContentCanvas(data: CalendarMonthData): Prom
                 ctx.textAlign = 'left';
                 ctx.textBaseline = 'top';
                 ctx.fillText(label, dateX, dateY);
-                const dateWidth = ctx.measureText(label).width;
+                const dateWidth = measureCtxTextWidth(ctx, label);
 
                 if (holiday) {
                     if (!cell.isCurrentMonth) ctx.globalAlpha = 0.50;

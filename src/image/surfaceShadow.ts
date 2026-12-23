@@ -246,7 +246,7 @@ export function registerLogicalHeight<T extends Canvas>(canvas: T, height: numbe
 }
 
 export function getLogicalHeight(source: Canvas | Image): number {
-    return logicalHeights.get(source) ?? source.height;
+    return Math.round(logicalHeights.get(source) ?? source.height);
 }
 
 export function inheritSurfaceDecorations(
@@ -260,11 +260,13 @@ export function inheritSurfaceDecorations(
     const inherited = getSurfaceDecorations(source);
     if (inherited.length === 0) return;
 
+    const alignedX = scaleX === 1 ? Math.round(offsetX) : offsetX;
+    const alignedY = scaleY === 1 ? Math.round(offsetY) : offsetY;
     const radiusScale = Math.min(Math.abs(scaleX), Math.abs(scaleY));
     registerSurfaceDecorations(target, inherited.map((item) => ({
         ...item,
-        x: offsetX + item.x * scaleX,
-        y: offsetY + item.y * scaleY,
+        x: alignedX + item.x * scaleX,
+        y: alignedY + item.y * scaleY,
         width: item.width * scaleX,
         height: item.height * scaleY,
         radius: typeof item.radius === 'number'
@@ -341,13 +343,15 @@ export function drawDecoratedImage(
     replayCanvas = true,
 ): void {
     if (!source || source.width <= 0 || source.height <= 0) return;
-    drawSurfaceShadows(ctx, source, x, y);
+    const rx = Math.round(x);
+    const ry = Math.round(y);
+    drawSurfaceShadows(ctx, source, rx, ry);
     if (replayCanvas && source instanceof Canvas) {
-        ctx.drawCanvas(source, x, y);
+        ctx.drawCanvas(source, rx, ry);
     } else {
-        ctx.drawImage(source, x, y);
+        ctx.drawImage(source, rx, ry);
     }
-    drawSurfaceBorders(ctx, source, x, y);
+    drawSurfaceBorders(ctx, source, rx, ry);
 }
 
 function getRoundedClipPath(width: number, height: number, safeRadius: number): Path2D {
@@ -431,20 +435,22 @@ export function drawRoundedImage(
         Math.abs(m.c) < 1e-6;
 
     if (isUnscaledAxisAligned) {
+        const rx = Math.round(x);
+        const ry = Math.round(y);
         const clipPath = getRoundedClipPath(width, height, safeRadius);
         const sprites = (shadow || border)
             ? getRoundedFrameSprites(width, height, safeRadius, shadow, border, borderColor)
             : null;
         if (sprites?.under) {
-            ctx.drawImage(sprites.under, x, y);
+            ctx.drawImage(sprites.under, rx, ry);
         }
         ctx.save();
-        ctx.translate(x, y);
+        ctx.translate(rx, ry);
         ctx.clip(clipPath);
         drawCrispImage(ctx, image, 0, 0, width, height);
         ctx.restore();
         if (sprites?.over) {
-            ctx.drawImage(sprites.over, x - 1, y - 1);
+            ctx.drawImage(sprites.over, rx - 1, ry - 1);
         }
         return;
     }

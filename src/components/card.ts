@@ -5,13 +5,13 @@ import { Attribute } from '@/types/Attribute'
 import { Card } from '@/types/Card'
 import { Image, Canvas, CanvasRenderingContext2D, loadImage } from 'skia-canvas'
 import { downloadFileCache } from '@/api/downloadFileCache'
-import { drawCardIconSkillImage } from '@/components/skill'
+import { drawCardIconSkill, drawCardIconSkillImage } from '@/components/skill'
 import * as path from 'path'
 import { Skill } from '@/types/Skill'
 import { Bestdoriurl } from "@/config"
-import { drawCrispImage } from '@/image/resample'
+import { drawCrispImage, getResampleOutputScale } from '@/image/resample'
 import { drawRoundedRectWithText } from '@/image/drawRect'
-import { getTextWidth, loadImageFromPath } from '@/image/utils';
+import { assetErrorImageBuffer, getTextWidth, loadImageFromPath } from '@/image/utils';
 import { parentPort, threadId,isMainThread  } from'worker_threads';
 import { Server } from '@/types/Server'
 var cardTypeIconList: { [type: string]: Image } = {}
@@ -59,7 +59,13 @@ async function getCardIconFrame(rarity: number, attribute: 'cool' | 'happy' | 'p
     }
     const cached = cardIconFrameCache.get(imageUrl)
     if (cached) return await cached
-    const pending = downloadFileCache(imageUrl).then((buffer) => loadImage(buffer))
+    const pending = downloadFileCache(imageUrl).then((buffer) => {
+        if (buffer.equals(assetErrorImageBuffer)) {
+            cardIconFrameCache.delete(imageUrl)
+            return new Image(buffer)
+        }
+        return loadImage(buffer)
+    })
     cardIconFrameCache.set(imageUrl, pending)
     try {
         return await pending
@@ -135,14 +141,20 @@ export async function drawCardIconInto(
     const width = Math.max(1, Math.round(targetWidth));
     const scale = width / 180;
     const height = Math.round((cardIdVisible ? 210 : 180) * scale);
-    const attributeSize = Math.max(1, Math.round(45.26 * scale));
+    const outScale = getResampleOutputScale();
+    const attributeSize = Math.max(1, Math.round(47 * scale * outScale));
     const bandSize = Math.max(1, Math.round(45 * scale));
+    const bandSvgSize = Math.max(1, Math.round(45 * scale * outScale));
     const [cardIcon, frame, attributeIcon, bandIcon, skillTypeIcon] = await Promise.all([
         card.getCardIconImage(illustTrainingStatus, server),
         getCardIconFrame(card.rarity, card.attribute),
         new Attribute(card.attribute).getIcon(attributeSize),
-        new Band(card.bandId).getIcon(bandSize),
-        skillTypeVisible ? drawCardIconSkillImage(new Skill(card.skillId), scale) : undefined,
+        new Band(card.bandId).getIcon(bandSvgSize),
+        skillTypeVisible
+            ? (outScale > 1.001
+                ? drawCardIconSkill(new Skill(card.skillId), scale)
+                : drawCardIconSkillImage(new Skill(card.skillId), scale))
+            : undefined,
         loadImageOnce(),
     ]);
 
@@ -184,15 +196,21 @@ export async function drawCardIconInto(
     ctx.restore();
 
     if (skillTypeIcon) {
-        ctx.drawImage(skillTypeIcon, width - skillTypeIcon.width, Math.round(142 * scale));
+        const sx = width - skillTypeIcon.width;
+        const sy = Math.round(142 * scale);
+        if (skillTypeIcon instanceof Canvas) {
+            ctx.drawCanvas(skillTypeIcon, sx, sy);
+        } else {
+            ctx.drawImage(skillTypeIcon, sx, sy);
+        }
     }
 
     ctx.save();
     ctx.scale(scale, scale);
     drawCrispImage(ctx, frame, 0, 0);
+    drawCrispImage(ctx, attributeIcon, 132, 2, 47, 47);
     ctx.restore();
 
-    drawCrispImage(ctx, attributeIcon, Math.round(132.5 * scale), Math.round(3 * scale), attributeSize, attributeSize);
     drawCrispImage(ctx, bandIcon, 0, 0, bandSize, bandSize);
 
     ctx.save();

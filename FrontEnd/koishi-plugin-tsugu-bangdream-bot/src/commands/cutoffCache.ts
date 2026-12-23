@@ -18,3 +18,9 @@ export async function commandDelCutoffCache(config, cutoffCacheId) {
 export async function commandCutoffCacheStatus(config) {
     return await getReplyFromBackend(`${config.backendUrl}/cutoffCache/status`, {});
 }
+
+export async function commandRefreshCutoffCache(config, eventId) {
+    return await getReplyFromBackend(`${config.backendUrl}/cutoffCache/refresh`, {
+        eventId,
+    });
+}

@@ -84,8 +84,8 @@ export async function drawDatablockContent({
 }: DatablockContentOptions): Promise<Canvas> {
     const heading = topLeftText == null ? undefined : topLeftText;
     const headingHeight = heading === undefined ? 0 : HEADING_SIZE;
-    const blockWidth = width + horizontal * 2;
-    const blockHeight = height + vertical * 2 + headingHeight;
+    const blockWidth = Math.round(width + horizontal * 2);
+    const blockHeight = Math.round(height + vertical * 2 + headingHeight);
     const canvas = scale === 1
         ? new Canvas(blockWidth + 100, blockHeight)
         : new Canvas(Math.round((blockWidth + 100) * scale), Math.round(blockHeight * scale));
@@ -104,8 +104,8 @@ export async function drawDatablock({
     list, BG = true, topLeftText, opacity = 0.9,
     contentPadding,
 }: VerticalDatablockOptions): Promise<Canvas> {
-    const contentHeight = list.reduce((sum, image) => sum + image.height, 0);
-    const maxW = list.reduce((width, image) => Math.max(width, image.width), 0);
+    const contentHeight = Math.round(list.reduce((sum, image) => sum + image.height, 0));
+    const maxW = Math.round(list.reduce((width, image) => Math.max(width, image.width), 0));
     if (BG) {
         return drawDatablockContent({
             width: maxW, height: contentHeight, topLeftText, opacity, contentPadding,
@@ -136,8 +136,8 @@ export async function drawDatablockHorizontal({
 }: datablockOptions): Promise<Canvas> {
     const heading = topLeftText == null ? undefined : topLeftText;
     const headingWidth = BG && heading !== undefined ? HEADING_SIZE : 0;
-    const contentWidth = list.reduce((sum, image) => sum + image.width, 0);
-    const maxH = list.reduce((height, image) => Math.max(height, image.height), 0);
+    const contentWidth = Math.round(list.reduce((sum, image) => sum + image.width, 0));
+    const maxH = Math.round(list.reduce((height, image) => Math.max(height, image.height), 0));
     const width = contentWidth + (BG ? 200 : 0) + headingWidth;
     const height = maxH + 100;
     const canvas = new Canvas(width, height);

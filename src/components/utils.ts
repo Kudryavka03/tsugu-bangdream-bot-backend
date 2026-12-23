@@ -13,7 +13,7 @@ export function stackImage(list: Array<Image | Canvas>,AutoDispose:boolean = fal
         }
         allH += list[i].height
     }
-    var tempcanv = new Canvas(maxW, allH)
+    var tempcanv = new Canvas(Math.round(maxW), Math.round(allH))
     var ctx = tempcanv.getContext("2d")
     var allH2 = 0
     for (var i = 0; i < list.length; i++) {
@@ -34,7 +34,7 @@ export function stackImageHorizontal(list: Array<Image | Canvas>) {
         }
         allW += list[i].width
     }
-    var tempcanv = new Canvas(allW, maxH)
+    var tempcanv = new Canvas(Math.round(allW), Math.round(maxH))
     var ctx = tempcanv.getContext("2d")
     var allW2 = 0
     for (var i = 0; i < list.length; i++) {

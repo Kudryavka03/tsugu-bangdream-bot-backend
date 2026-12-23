@@ -17,6 +17,11 @@ import {
 } from '@/view/cutoffEventTop';
 import { drawEventTopMinuteSpeed } from '@/view/eventTopMinuteSpeed';
 import type { TopRateTimeWindow } from '@/types/topRateSpeedWindow';
+import {
+    MAX_TOP_RATE_SLEEP_MINUTES,
+    MIN_TOP_RATE_SLEEP_MINUTES,
+    parseTopRateSleepMinutes,
+} from '@/types/topRateSleep';
 import { middleware } from '@/routers/middleware';
 
 const router = express.Router();
@@ -35,11 +40,12 @@ router.post(
         body('limit').optional(),
         body('targetType').optional().isIn(['event', 'monthly']),
         body('monthlyRankingId').optional().custom(isMonthlyRankingIdInput),
+        body('sleepMinutes').optional().isInt({ min: MIN_TOP_RATE_SLEEP_MINUTES, max: MAX_TOP_RATE_SLEEP_MINUTES }).toInt(),
         body(['from', 'to']).optional().isInt({ min: 0, max: 8_640_000_000_000_000 }).toInt(),
     ],
     middleware,
     async (req: Request, res: Response) => {
-        const { mainServer, playerId, tier, count, compress, mode, eventId, day, limit, from, to, targetType, monthlyRankingId } = req.body;
+        const { mainServer, playerId, tier, count, compress, mode, eventId, day, limit, from, to, targetType, monthlyRankingId, sleepMinutes } = req.body;
         const range = from === undefined && to === undefined ? undefined : { from, to };
         const sourceKind: TopRateSourceKind = targetType === 'monthly' ? 'monthly' : 'event';
 
@@ -57,6 +63,7 @@ router.post(
                 range,
                 sourceKind,
                 monthlyRankingId,
+                sleepMinutes,
             );
             res.send(listToBase64(result));
         } catch (e) {
@@ -79,6 +86,7 @@ export async function commandTopRateDetail(
     range?: TopRateTimeWindow,
     targetType: TopRateSourceKind = 'event',
     monthlyRankingId?: number | string,
+    sleepMinutes?: number,
 ): Promise<Array<Buffer | string>> {
     const isMonthly = targetType === 'monthly';
     const resolveTargetId = (): { ok: true; id: number } | { ok: false; error: string } => {
@@ -135,7 +143,13 @@ export async function commandTopRateDetail(
     const selectedId = target.id;
 
     if (mode == 1) return await drawTopRateSpeedRank(selectedId, playerId, tier, maxCount, mainServer, compress, undefined, undefined, targetType);
-    if (mode == 3) return await drawTopRateSleep(selectedId, playerId, tier, maxCount, mainServer, compress, undefined, targetType);
+    if (mode == 3) {
+        if (sleepMinutes !== undefined) {
+            const parsedSleep = parseTopRateSleepMinutes(sleepMinutes);
+            if (parsedSleep.ok === false) return [parsedSleep.error];
+        }
+        return await drawTopRateSleep(selectedId, playerId, tier, maxCount, mainServer, compress, undefined, targetType, sleepMinutes);
+    }
     if (mode == 2) return await drawTopRateChanged(selectedId, playerId, tier, maxCount, mainServer, compress, undefined, targetType);
     return await drawTopRateDetail(selectedId, playerId, tier, maxCount, mainServer, compress, day, limit, targetType);
 }

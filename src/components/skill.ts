@@ -4,7 +4,7 @@ import { assetsRootPath } from '@/config'
 import { drawTextWithImages } from '@/image/text'
 import * as path from 'path'
 import { loadImageFromPath } from '@/image/utils';
-import { drawCrispImage } from '@/image/resample';
+import { drawCrispImage, getResampleOutputScale, isCrispListScopeActive, runWithResampleScope } from '@/image/resample';
 import { LRUCacheAny } from '@/LRUCache';
 
 
@@ -42,7 +42,8 @@ export function skillScoreLabel(skill: Skill, score = skill.getScoreUpMaxValue()
 export async function drawCardIconSkill(skill: Skill, scale = 1): Promise<Canvas> {
     const EffectTypes = skill.getEffectTypes();
     const ScoreUpMaxValue = skill.getScoreUpMaxValue();
-    const cacheKey = `${scale}:${ScoreUpMaxValue}:${EffectTypes.join(',')}`;
+    const qualityTag = isCrispListScopeActive() ? ':C' : `:L${getResampleOutputScale()}`;
+    const cacheKey = `${scale}:${ScoreUpMaxValue}:${EffectTypes.join(',')}${qualityTag}`;
     const cachedCanvas = skillIconCanvasCache.get(cacheKey) as Canvas | null;
     if (cachedCanvas) return cachedCanvas;
     const content: Array<Image | string> = [];
@@ -64,7 +65,7 @@ export async function drawCardIconSkill(skill: Skill, scale = 1): Promise<Canvas
         lineHeight: 30 * scale,
         spacing: 3 * scale,
         color: '#ffffff',
-        font: 'old'
+        font: 'old',
     })
     const canvas = new Canvas(stringWithImage.width + Math.round(15 * scale), Math.max(1, Math.round(45 * scale)));
     canvas.gpu = false;
@@ -81,10 +82,13 @@ export async function drawCardIconSkill(skill: Skill, scale = 1): Promise<Canvas
 export async function drawCardIconSkillImage(skill: Skill, scale = 1): Promise<Image> {
     const EffectTypes = skill.getEffectTypes();
     const ScoreUpMaxValue = skill.getScoreUpMaxValue();
-    const cacheKey = `${scale}:${ScoreUpMaxValue}:${EffectTypes.join(',')}`;
+    const isCrisp = isCrispListScopeActive();
+    const cacheKey = `${scale}:${ScoreUpMaxValue}:${EffectTypes.join(',')}${isCrisp ? ':C' : ':L1'}`;
     const cachedImage = skillIconImageCache.get(cacheKey) as Image | null;
     if (cachedImage) return cachedImage;
-    const canvas = await drawCardIconSkill(skill, scale);
+    const canvas = !isCrisp && Math.abs(getResampleOutputScale() - 1) > 1e-3
+        ? await runWithResampleScope(() => drawCardIconSkill(skill, scale), { crisp: false, outputScale: 1 })
+        : await drawCardIconSkill(skill, scale);
     const image = new Image(canvas.toBufferSync('png'));
     skillIconImageCache.set(cacheKey, image);
     return image;

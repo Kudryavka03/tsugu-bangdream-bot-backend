@@ -4,6 +4,7 @@ import { Server, getServerByPriority } from '@/types/Server'
 import { drawImageListCenter } from '@/components/list'
 import { Canvas } from 'skia-canvas'
 import { drawRoundedRect } from '@/image/drawRect';
+import { drawChild } from '@/image/resample';
 import { resizeImage, stackImage } from '@/components/utils';
 import { drawText, releaseCanvas } from '@/image/text';
 
@@ -35,7 +36,7 @@ export async function drawCharacterHalfBlock(character: Character, displayedServ
         heightMax: height - 20,
     })
 
-    ctx.drawImage(characterIllustration, width / 2 - characterIllustration.width / 2, 2)
+    drawChild(ctx, characterIllustration, width / 2 - characterIllustration.width / 2, 2)
     //画圆角矩形外框
     ctx.drawImage(drawRoundedRect({
         width,

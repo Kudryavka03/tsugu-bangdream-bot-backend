@@ -9,6 +9,7 @@ import { drawList, drawListMerge, line } from '@/components/list'
 import { drawText, drawTextMeasureText } from '@/image/text'
 import { drawRoundedRectWithText } from '@/image/drawRect'
 import { outputFinalBuffer } from '@/image/output'
+import { drawChild } from '@/image/resample'
 
 const LIST_WIDTH = 800
 const DEFAULT_ALTERNATIVE_PAGE_SIZE = 6
@@ -290,11 +291,11 @@ function drawInlineList(
         lineHeight: textSize + 10,
         forceSingleLine: true,
     })
-    const height = Math.max(keyImage.height, textImage.height)
+    const height = Math.round(Math.max(keyImage.height, textImage.height))
     const canvas = new Canvas(LIST_WIDTH, height)
     const ctx = canvas.getContext('2d')
-    ctx.drawImage(keyImage, 0, (height - keyImage.height) / 2)
-    ctx.drawImage(textImage, keyImage.width + 12, (height - textImage.height) / 2)
+    drawChild(ctx, keyImage, 0, (height - keyImage.height) / 2)
+    drawChild(ctx, textImage, keyImage.width + 12, (height - textImage.height) / 2)
     return canvas
 }
 

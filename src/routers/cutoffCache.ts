@@ -9,6 +9,7 @@ import { Event, getDefaultCutoffEventId } from '@/types/Event';
 import { getCurrentEvents } from './currentEvents';
 import mainAPI from '@/types/_Main';
 import { appendCutoffPoint, latestCutoffPoint } from '@/types/CutoffPoints';
+import { runCnCacheForceRefresh } from '@/api/cnDailyCacheRefresh';
 import {
     addSubscriptCache,
     delSubscriptCache,
@@ -158,6 +159,26 @@ router.post(
     },
 );
 
+router.post(
+    '/refresh',
+    [
+        body('eventId').optional({ nullable: true }).isInt({ min: 1 }),
+    ],
+    middleware,
+    async (req: Request, res: Response) => {
+        const { eventId } = req.body ?? {};
+        try {
+            const result = await commandRefreshCnCutoffCache(
+                eventId == null ? undefined : Number(eventId),
+            );
+            res.send(listToBase64(result));
+        } catch (e) {
+            console.log(e);
+            res.status(500).send({ status: 'failed', data: '内部错误' });
+        }
+    },
+);
+
 export async function commandAddCutoffCache(
     mainServer: Server,
     tierInput: string | number,
@@ -223,6 +244,26 @@ export function commandCutoffCacheStatus(): string[] {
     }
 
     return [result.join('\n')];
+}
+
+export async function commandRefreshCnCutoffCache(eventId?: number): Promise<Array<Buffer | string>> {
+    if (eventId !== undefined) {
+        const event = new Event(eventId);
+        if (!event.isExist) {
+            return [`错误: 活动ID${eventId}不存在`];
+        }
+    }
+    const summary = await runCnCacheForceRefresh({ trigger: 'manual', eventId });
+    if (summary.skippedReason === 'cooldown') {
+        return [`国服缓存刚刚已强制刷新，请 ${summary.cooldownRemainingSeconds ?? 1} 秒后再试`];
+    }
+    const lines = [
+        `国服档线缓存强制刷新完成（耗时 ${(summary.durationMs / 1000).toFixed(1)}s）`,
+        `活动: ${summary.eventIds.length ? summary.eventIds.join(', ') : '无'}${summary.monthlyIds.length ? ` | 月榜: ${summary.monthlyIds.join(', ')}` : ''}`,
+        `拉取任务: 成功 ${summary.succeededTasks}/${summary.totalTasks}${summary.failedTasks ? `，失败 ${summary.failedTasks}` : ''}`,
+        `内存缓存: 临时缓存 ${summary.tempCaches.refreshed}/${summary.tempCaches.total} | 预热订阅 ${summary.subscriptCaches.refreshed}/${summary.subscriptCaches.total}`,
+    ];
+    return [lines.join('\n')];
 }
 
 function formatCacheTime(timestamp: number): string {

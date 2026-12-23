@@ -85,6 +85,9 @@ export function getTextWidth(text: string, textSize: number, font: string) {    
     }
 
     //context.font = `${textSize}px ${font}`;
+    if (typeof (context as any).measureTextWidth === 'function') {
+        return (context as any).measureTextWidth(text);
+    }
     const metrics = context.measureText(text);
 
     return metrics.width;

@@ -4,6 +4,8 @@ import { drawDifficulity } from '@/components/list/difficulty';
 import { drawTitle } from '@/components/title';
 import { serverNameFullList } from '@/config';
 import { outputFinalBuffer } from '@/image/output';
+import { runWithRenderScope } from '@/image/renderScope';
+import { drawChild } from '@/image/resample';
 import { setFontStyle, wrapText } from '@/image/text';
 import { drawGuideSingleLineText, GUIDE_THEME } from '@/image/theme';
 import { getServerByPriority, Server } from '@/types/Server';
@@ -38,6 +40,7 @@ export async function drawSongDiff(
     compress: boolean,
     scope: string,
 ): Promise<Buffer[]> {
+    return runWithRenderScope(async () => {
     const rows = [
         ...sourceOnly.map(song => ({ song, server: source, sign: '-' as const })),
         ...destinationOnly.map(song => ({ song, server: destination, sign: '+' as const })),
@@ -106,7 +109,7 @@ export async function drawSongDiff(
                 if (!difficulty) continue;
                 const x = difficultyX + (id + 0.5) * difficultyWidth;
                 const badge = await drawDifficulity(id, difficulty.playLevel, 32);
-                ctx.drawImage(badge, x - badge.width / 2, y + 12);
+                drawChild(ctx, badge, x - badge.width / 2, y + 12);
                 const notes = song.notes?.[id] ?? difficulty.notesQuantity;
                 ctx.fillText(notes?.toString() ?? '—', x, y + 60);
             }
@@ -119,4 +122,5 @@ export async function drawSongDiff(
         result.push(await outputFinalBuffer({ imageList: [title, section], compress }));
     }
     return result;
+    }, { crisp: true });
 }

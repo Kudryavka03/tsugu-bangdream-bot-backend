@@ -1,207 +1,322 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { join } = require('node:path')
-const { mkdtemp, rm } = require('node:fs/promises')
-const { tmpdir } = require('node:os')
 const { createServer } = require('node:http')
 const { once } = require('node:events')
-const { setImmediate: flush } = require('node:timers/promises')
-const axios = require('axios')
-const { CutoffSession } = require('../lib/cutoffSession')
-const { CutoffLive } = require('../lib/cutoffLive')
-const { startCutoffDashboard } = require('../lib/cutoffDashboard')
-const { createTsuguHttpPool } = require('../lib/api/tsuguHttp')
-const { HHWX_SUPABASE_URL, HhwxRealtime } = require('../lib/api/hhwxRealtime')
+const { setTimeout: delay } = require('node:timers/promises')
+const { WebSocketServer } = require('ws')
+const { Database } = require('koishi')
+const { SQLiteDriver } = require('@minatojs/driver-sqlite')
+const { CutoffLive, DEFAULT_CUTOFF_WATCH_URL, cutoffLiveConfigSchema } = require('../lib/cutoffLive')
 const { registerCutoffWatch } = require('../lib/cutoffWatch')
+const { createTsuguHttpPool } = require('../lib/api/tsuguHttp')
 
-async function filename(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'tsugu-live-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  return join(dir, 'tsugu-cutoff', 'session.json')
+async function waitFor(fn, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (fn()) return
+    await delay(15)
+  }
+  throw new Error('Timed out waiting for condition')
 }
 
-function token(ms = 3600000) {
-  const claims = { iss: HHWX_SUPABASE_URL + '/auth/v1', exp: Math.floor((Date.now() + ms) / 1000) }
-  return 'fake.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fake'
-}
-
-test('access-only sessions work until expiry and refresh credentials rotate once across restarts', async t => {
-  const file = await filename(t)
-  const session = new CutoffSession(file)
-  await assert.rejects(session.configure({ accessToken: 'not-a-JWT' }), /JWT/)
-  await assert.rejects(session.configure({ autoEvent: false, eventId: 0 }), /ID/)
-  await assert.rejects(session.configure({ heartbeatSeconds: 26 }), /心跳/)
-  await assert.rejects(session.configure({ heartbeatSeconds: 0 }), /心跳/)
-  const access = token(45000)
-  await session.configure({ accessToken: access })
-  await assert.rejects(session.refresh(), /缺少/)
-  assert.equal(session.activeToken, access)
-  assert.equal(session.status.canRefresh, false)
-  const nextToken = token()
+async function createMockBackend(t, getRows, onLatest) {
   const calls = []
-  t.mock.method(axios, 'post', async (url, body, options) => {
-    calls.push(body.refresh_token)
-    assert.equal(url, HHWX_SUPABASE_URL + '/auth/v1/token?grant_type=refresh_token')
-    assert.equal(options.maxRedirects, 0)
-    return { data: { access_token: nextToken, refresh_token: 'rotated-secret' } }
-  })
-  await session.configure({ accessToken: access, refreshToken: 'old-secret', autoRefresh: false })
-  await session.autoRefresh()
-  assert.equal(calls.length, 0)
-  await session.configure({ accessToken: '', refreshToken: '', autoRefresh: true })
-  await Promise.all([session.autoRefresh(), session.autoRefresh()])
-  assert.equal(session.activeToken, nextToken)
-  assert.deepEqual(calls, ['old-secret'])
-  const restored = new CutoffSession(file)
-  await restored.load()
-  await restored.autoRefresh()
-  assert.equal(restored.activeToken, nextToken)
-  await restored.refresh()
-  assert.deepEqual(calls, ['old-secret', 'rotated-secret'])
-  assert.doesNotMatch(JSON.stringify(restored.status), /secret|fake|accessToken|refreshToken/)
-  await restored.configure({ accessToken: token(-10000) })
-  assert.equal(restored.activeToken, '')
-  assert.equal(restored.status.canRefresh, false)
-})
-
-test('chat JWT cannot replace a working session or be used for token rotation', async t => {
-  const session = new CutoffSession(await filename(t))
-  const access = token()
-  await session.configure({ accessToken: access })
-  const chat = 'test.' + Buffer.from(JSON.stringify({ iss: 'hhwx-chat', aud: 'hhwx-chat' })).toString('base64url') + '.test'
-  await assert.rejects(session.configure({ accessToken: chat }), /聊天令牌/)
-  await assert.rejects(session.configure({ refreshToken: chat }), /聊天令牌/)
-  assert.equal(session.activeToken, access)
-})
-
-test('a rejected refresh is redacted and does not cause an automatic retry loop', async t => {
-  const session = new CutoffSession(await filename(t))
-  const post = t.mock.method(axios, 'post', async () => {
-    throw Object.assign(new Error('fake-sensitive'), { isAxiosError: true, response: { status: 400 } })
-  })
-  await session.configure({ refreshToken: 'fake-sensitive' })
-  await session.autoRefresh()
-  await session.autoRefresh()
-  assert.match(session.status.sessionError, /凭据无效/)
-  assert.doesNotMatch(JSON.stringify(session.status), /fake-sensitive/)
-  assert.equal(post.mock.callCount(), 1)
-})
-
-async function dashboard(t, live) {
-  const server = startCutoffDashboard(0, live, { info() {}, warn() {} })
-  await once(server, 'listening')
-  t.after(() => server.close())
-  return 'http://127.0.0.1:' + server.address().port
-}
-
-test('local dashboard serves controls, rejects cross-origin posts and never returns the tokens', async t => {
-  const session = new CutoffSession(await filename(t))
-  const root = await dashboard(t, {
-    status: () => session.status,
-    change: (action, input) => session.configure(input, action === 'clear'),
-  })
-  const page = await fetch(root)
-  assert.equal(page.status, 200)
-  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
-  assert.match(await page.text(), /手动刷新 Token/)
-  for (const name of ['dashboard.css', 'dashboard.js']) assert.equal((await fetch(root + '/' + name)).status, 200)
-  const post = (path, origin, body = {}) => fetch(root + path, {
-    method: 'POST', headers: { origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  })
-  assert.equal((await post('/settings', 'https://untrusted.test')).status, 403)
-  assert.equal((await post('/settings', root, { eventId: -1 })).status, 400)
-  const configured = await post('/settings', root, { accessToken: token(), refreshToken: 'fake-sensitive', autoEvent: false, eventId: 331 })
-  assert.equal(configured.status, 200)
-  const data = await configured.json()
-  assert.equal(data.eventId, 331)
-  assert.equal(data.canRefresh, true)
-  assert.doesNotMatch(JSON.stringify(data), /fake|sensitive/)
-  assert.doesNotMatch(await (await fetch(root + '/status')).text(), /fake|sensitive/)
-  const cleared = await (await post('/clear', root)).json()
-  assert.equal(cleared.canRefresh, false)
-  assert.equal(cleared.expiresAt, 0)
-})
-
-test('every current CN sample is forwarded in order, including repeats, without duplicate alerts', async t => {
-  const now = Date.now()
-  t.mock.method(Date, 'now', () => now)
-  const current = { eventId: 331, startAt: now - 60000, endAt: now + 5000 }
-  const next = { eventId: 92, startAt: now + 10000, endAt: now + 4000000 }
-  const rows = Array.from({ length: 5 }, (_, server) => ({
-    server, current: server === 3 ? current : null, next: server === 3 ? next : null,
-  }))
-  const writes = [], messages = [], connections = []
-  let syncs = 0, reads = 0, receive
-  const backend = createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     let raw = ''
     for await (const chunk of req) raw += chunk
-    let data = null
+    calls.push({ method: req.method, url: req.url, body: raw ? JSON.parse(raw) : undefined })
     if (req.url === '/currentEvents') {
-      syncs++
-      data = rows
-    } else if (req.url === '/cutoffCache/append') {
-      writes.push([JSON.parse(raw), req.headers.authorization])
-      data = { appended: writes.length !== 2 }
-    } else if (req.url === '/cutoffCache/latest') {
-      reads++
-      data = { time: now - 5000, pt: 3800000 }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ status: 'success', data: getRows() }))
+      return
     }
-    res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ status: 'success', data }))
+    if (req.url === '/cutoffCache/latest') {
+      const value = onLatest ? onLatest(JSON.parse(raw)) : null
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ status: 'success', data: value }))
+      return
+    }
+    res.writeHead(404)
+    res.end()
   })
-  backend.listen(0, '127.0.0.1')
-  await once(backend, 'listening')
-  const pool = createTsuguHttpPool({})
-  const live = new CutoffLive({
-    backendUrl: 'http://127.0.0.1:' + backend.address().port, cutoffWriteToken: 'local-only',
-  }, await filename(t), pool)
-  const database = new (require('koishi').Database)()
-  await database.connect(require('@minatojs/driver-sqlite').SQLiteDriver, { path: ':memory:' })
-  const bot = { platform: 'test', selfId: 'bot', async sendPrivateMessage(id, body) { messages.push([id, body]) } }
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections?.()
+  })
+  return { url: `http://127.0.0.1:${server.address().port}`, calls }
+}
+
+async function createMockCutoffManager(t, onLatestRaw) {
+  const rawCalls = []
+  const clients = new Set()
+  const server = createServer((req, res) => {
+    const parsed = new URL(req.url, 'http://127.0.0.1')
+    if (parsed.pathname === '/api/bandori/latest/raw') {
+      const serverParam = Number(parsed.searchParams.get('server'))
+      const eventParam = Number(parsed.searchParams.get('event'))
+      const tierParam = parsed.searchParams.get('tier')
+      rawCalls.push({
+        server: serverParam,
+        event: eventParam,
+        tier: tierParam === null ? undefined : Number(tierParam),
+        type: parsed.searchParams.get('type'),
+      })
+      const payload = onLatestRaw ? onLatestRaw(rawCalls.at(-1)) : null
+      if (!payload) {
+        res.writeHead(404, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ ok: false }))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(payload))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  const wss = new WebSocketServer({ server, path: '/api/ws' })
+  wss.on('connection', socket => {
+    clients.add(socket)
+    socket.send(JSON.stringify({ type: 'hello', online: clients.size, serverTime: Date.now(), version: '1.0.0' }))
+    socket.on('message', raw => {
+      try {
+        const msg = JSON.parse(raw.toString())
+        if (msg?.type === 'ping') {
+          socket.send(JSON.stringify({ type: 'pong', time: Date.now(), online: clients.size }))
+        }
+      } catch {}
+    })
+    socket.on('close', () => clients.delete(socket))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    for (const c of clients) c.terminate()
+    wss.close()
+    server.close()
+    server.closeAllConnections?.()
+  })
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    rawCalls,
+    clients,
+    broadcast(msg) {
+      const payload = JSON.stringify(msg)
+      for (const c of clients) {
+        if (c.readyState === 1) c.send(payload)
+      }
+    },
+  }
+}
+
+async function createWatchHarness(t, live) {
+  const database = new Database()
+  database.ctx.baseDir = process.cwd()
+  await database.connect(SQLiteDriver, { path: ':memory:' })
+  const messages = []
+  const bot = {
+    platform: 'test',
+    selfId: 'bot',
+    async sendPrivateMessage(id, body) {
+      messages.push([id, body])
+    },
+  }
   let cleanup
-  const watch = registerCutoffWatch({
-    database, model: database, bots: [bot], on(event, fn) { if (event === 'dispose') cleanup = fn },
-  }, live, async () => 3)
-  t.after(async () => { cleanup(); live.stop(); pool.dispose(); backend.close(); await database.stopAll() })
-  t.mock.method(HhwxRealtime.prototype, 'connect', function (id, accessToken, heartbeat) {
-    connections.push([id, heartbeat])
-    receive = this.onPoints
+  const watch = registerCutoffWatch(
+    { database, model: database, bots: [bot], on(event, fn) { if (event === 'dispose') cleanup = fn } },
+    live,
+    async (_, name) => name === 'jp' ? 0 : 3,
+  )
+  t.after(async () => {
+    cleanup?.()
+    live.stop()
+    await database.stopAll()
   })
-  await live.start()
-  assert.deepEqual(await live.currentEvent(3), current)
-  assert.equal(await live.currentEvent(0), null)
-  await live.change('settings', { accessToken: token(), heartbeatSeconds: 12 })
-  assert.deepEqual(connections.at(-1), [331, 12])
-  await watch.start({
-    platform: 'test', userId: 'alice', isDirect: true,
-    bot,
-  }, '1000', '380w')
+  return { watch, bot, messages }
+}
+
+test('cutoffLiveConfigSchema defaults cutoffWatchUrl to http://localhost:8791 and removes legacy fields', () => {
+  const parsed = cutoffLiveConfigSchema({})
+  assert.equal(DEFAULT_CUTOFF_WATCH_URL, 'http://localhost:8791')
+  assert.equal(parsed.cutoffWatchUrl, 'http://localhost:8791')
+  assert.equal('cutoffDashboardPort' in parsed, false)
+  assert.equal('cutoffWriteToken' in parsed, false)
+})
+
+test('WS score_update delivers multi-server alerts without polling or forwarding, filters invalid items and deduplicates', async t => {
+  const now = Date.now()
+  const cnEvent = { eventId: 332, startAt: now - 60_000, endAt: now + 600_000 }
+  const jpEvent = { eventId: 350, startAt: now - 60_000, endAt: now + 600_000 }
+  const rows = Array.from({ length: 5 }, (_, server) => ({
+    server,
+    current: server === 3 ? cnEvent : server === 0 ? jpEvent : null,
+    next: null,
+  }))
+  const backend = await createMockBackend(t, () => rows, () => null)
+  const manager = await createMockCutoffManager(t, () => null)
+  const pool = createTsuguHttpPool({ httpKeepWarm: false })
+  t.after(() => pool.dispose())
+
+  const live = new CutoffLive({ backendUrl: backend.url, cutoffWatchUrl: manager.url }, pool)
+  const { watch, bot, messages } = await createWatchHarness(t, live)
+  live.start()
+  await waitFor(() => manager.clients.size === 1)
+
+  await watch.start({ platform: 'test', userId: 'alice', isDirect: true, bot }, '1000', '380w', 'cn')
+  await watch.start({ platform: 'test', userId: 'bob', isDirect: true, bot }, '500', '200w', 'jp')
   assert.equal(messages.length, 0)
-  const point = { server: 3, eventId: 331, tier: 1000, time: now - 1000, pt: 3800001 }
-  const nextSample = { ...point, time: now - 500 }
-  const samples = [point, point, nextSample]
-  for (const sample of samples) receive([sample])
-  await live.writes.get(point.tier)
-  await flush()
-  assert.deepEqual(writes, samples.map(({ server, ...sample }) => [{ mainServer: server, ...sample }, 'Bearer local-only']))
-  assert.equal(messages.length, 1)
-  assert.match(messages[0][1], /3800001 pt/)
-  assert.deepEqual(await live.latest(3, 331, 1000), nextSample)
-  assert.equal(reads, 1)
-  await live.change('settings', { autoEvent: false, eventId: 400 })
-  assert.deepEqual(connections.at(-1), [400, 12])
-  receive([{ ...point, eventId: 400 }])
-  await flush()
-  assert.equal(writes.length, samples.length)
-  Date.now.mock.mockImplementation(() => now + 5000)
-  await live.change('settings', { autoEvent: true })
-  assert.equal(live.status().target, null)
-  Date.now.mock.mockImplementation(() => now + 10000)
-  await live.currentEvent(3)
-  await live.change('settings', { heartbeatSeconds: 10 })
-  assert.deepEqual(connections.at(-1), [92, 10])
-  assert.equal(syncs, 1)
-  Date.now.mock.mockImplementation(() => now + 1800000)
-  assert.equal((await live.currentEvent(3)).eventId, 92)
-  assert.equal(syncs, 2)
+
+  const sampleTime = Date.now() - 100
+  manager.broadcast({
+    type: 'score_update',
+    cutoffPoints: [
+      { server: 3, targetType: 'song', eventId: 332, songId: 0, tier: 1000, time: sampleTime, ep: 9999999 },
+      { server: 3, targetType: 'monthly', eventId: 332, songId: 0, tier: 1000, time: sampleTime, ep: 9999999 },
+      { server: 3, targetType: 'event', eventId: 999, songId: 0, tier: 1000, time: sampleTime, ep: 9999999 },
+      { server: 3, targetType: 'event', eventId: 332, songId: 0, tier: 1000, time: cnEvent.startAt - 10, ep: 9999999 },
+    ],
+  })
+  await delay(50)
+  assert.equal(messages.length, 0)
+
+  const update = {
+    type: 'score_update',
+    cutoffPoints: [
+      { server: 3, targetType: 'event', eventId: 332, songId: 0, tier: 1000, time: sampleTime, ep: 3800001 },
+      { server: 0, targetType: 'event', eventId: 350, songId: 0, tier: 500, time: sampleTime, ep: 2000005 },
+    ],
+  }
+  manager.broadcast(update)
+  manager.broadcast(update)
+  await waitFor(() => messages.length === 2)
+  await delay(50)
+  assert.equal(messages.length, 2)
+  assert.match(messages.find(([u]) => u === 'alice')[1], /国服 T1000.*3800001 pt/)
+  assert.match(messages.find(([u]) => u === 'bob')[1], /日服 T500.*2000005 pt/)
+  assert.equal(backend.calls.some(c => c.url === '/cutoffCache/append'), false)
+})
+
+test('latest() prefers fresh WS cache, then CutoffManager latest/raw, then Tsugu backend fallback', async t => {
+  const now = Date.now()
+  const cnEvent = { eventId: 332, startAt: now - 60_000, endAt: now + 600_000 }
+  const rows = Array.from({ length: 5 }, (_, server) => ({
+    server,
+    current: server === 3 ? cnEvent : null,
+    next: null,
+  }))
+  const backendLatestCalls = []
+  const backend = await createMockBackend(t, () => rows, body => {
+    backendLatestCalls.push(body)
+    return { time: now - 1000, pt: 150000 }
+  })
+  let rawMode = 'ok'
+  const manager = await createMockCutoffManager(t, query => {
+    if (rawMode === '404') return null
+    if (query.tier === 500) {
+      return {
+        ok: true,
+        type: 'event',
+        server: 3,
+        eventId: 332,
+        fetchedAt: now - 2000,
+        topUsers: [],
+        borderUsers: [{ ranking: 500, point: 250000 }],
+      }
+    }
+    return null
+  })
+  const pool = createTsuguHttpPool({ httpKeepWarm: false })
+  t.after(() => pool.dispose())
+
+  const live = new CutoffLive({ backendUrl: backend.url, cutoffWatchUrl: manager.url }, pool)
+  t.after(() => live.stop())
+  live.start()
+  await waitFor(() => manager.clients.size === 1)
+
+  // 1. CutoffManager /latest/raw hit for T500
+  const fromRaw = await live.latest(3, 332, 500)
+  assert.deepEqual(fromRaw, { time: now - 2000, pt: 250000 })
+  assert.equal(backendLatestCalls.length, 0)
+
+  // 2. Fresh WS cache hit for T500 (no extra HTTP call)
+  const rawCallsBefore = manager.rawCalls.length
+  const fromCache = await live.latest(3, 332, 500)
+  assert.deepEqual(fromCache, { time: now - 2000, pt: 250000 })
+  assert.equal(manager.rawCalls.length, rawCallsBefore)
+  assert.equal(backendLatestCalls.length, 0)
+
+  // 3. CutoffManager 404 for T1000 -> fallback to Tsugu backend /cutoffCache/latest
+  rawMode = '404'
+  const fromBackend = await live.latest(3, 332, 1000)
+  assert.deepEqual(fromBackend, { time: now - 1000, pt: 150000 })
+  assert.equal(backendLatestCalls.length, 1)
+  assert.deepEqual(backendLatestCalls[0], { mainServer: 3, eventId: 332, tier: 1000 })
+})
+
+test('on WS open, syncLatestSnapshots pulls CutoffManager latest/raw and triggers crossed alerts', async t => {
+  const now = Date.now()
+  const cnEvent = { eventId: 332, startAt: now - 60_000, endAt: now + 600_000 }
+  const rows = Array.from({ length: 5 }, (_, server) => ({
+    server,
+    current: server === 3 ? cnEvent : null,
+    next: null,
+  }))
+  const backend = await createMockBackend(t, () => rows, () => null)
+  let returnSnapshot = false
+  const manager = await createMockCutoffManager(t, query => {
+    if (!returnSnapshot || query.server !== 3 || query.event !== 332) return null
+    return {
+      ok: true,
+      type: 'event',
+      server: 3,
+      eventId: 332,
+      fetchedAt: Date.now() - 500,
+      topUsers: [],
+      borderUsers: [{ ranking: 1000, point: 4000000 }],
+    }
+  })
+  const pool = createTsuguHttpPool({ httpKeepWarm: false })
+  t.after(() => pool.dispose())
+
+  const live = new CutoffLive({ backendUrl: backend.url, cutoffWatchUrl: manager.url }, pool)
+  const { watch, bot, messages } = await createWatchHarness(t, live)
+  await watch.start({ platform: 'test', userId: 'alice', isDirect: true, bot }, '1000', '380w', 'cn')
+  assert.equal(messages.length, 0)
+
+  returnSnapshot = true
+  live.start()
+  await waitFor(() => messages.length === 1)
+  assert.match(messages[0][1], /国服 T1000.*4000000 pt/)
+})
+
+test('empty cutoffWatchUrl disables WS and uses backend /cutoffCache/latest only', async t => {
+  const now = Date.now()
+  const cnEvent = { eventId: 332, startAt: now - 60_000, endAt: now + 600_000 }
+  const rows = Array.from({ length: 5 }, (_, server) => ({
+    server,
+    current: server === 3 ? cnEvent : null,
+    next: null,
+  }))
+  const backend = await createMockBackend(t, () => rows, () => ({ time: now - 500, pt: 123456 }))
+  const manager = await createMockCutoffManager(t, () => ({
+    ok: true,
+    type: 'event',
+    server: 3,
+    eventId: 332,
+    fetchedAt: now - 100,
+    topUsers: [],
+    borderUsers: [{ ranking: 1000, point: 999999 }],
+  }))
+  const pool = createTsuguHttpPool({ httpKeepWarm: false })
+  t.after(() => pool.dispose())
+
+  const live = new CutoffLive({ backendUrl: backend.url, cutoffWatchUrl: '' }, pool)
+  t.after(() => live.stop())
+  live.start()
+  await delay(50)
+  assert.equal(manager.clients.size, 0)
+  assert.deepEqual(await live.latest(3, 332, 1000), { time: now - 500, pt: 123456 })
+  assert.equal(manager.rawCalls.length, 0)
 })

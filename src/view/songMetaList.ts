@@ -143,7 +143,7 @@ export async function drawSongMetaList(mainServer: Server, compress: boolean, se
                 compress,
                 releaseCanvasAfterEncode: true,
             })
-        }))
+        }, { crisp: true }))
     }
     return buffers
 }

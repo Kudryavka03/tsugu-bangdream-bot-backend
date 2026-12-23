@@ -16,6 +16,14 @@ const event = {
     startAt: [100, null, null, null, null], endAt: [200, null, null, null, null],
     musics: [[{ musicId: 801 }], null, null, null, null],
 };
+const activeEvent = {
+    eventType: 'story', characters: [{ characterId: 1 }], attributes: [],
+    startAt: [100, null, null, 100, null], endAt: [200, null, null, 200, null],
+};
+const defaultEvent = {
+    eventType: 'story', characters: [{ characterId: 1 }], attributes: [],
+    startAt: [150, null, null, 150, null], endAt: [250, null, null, 250, null],
+};
 const songs = [
     { id: 757, title: 'マツケンサンバII' },
     { id: 255, title: 'Daylight -デイライト-' },
@@ -28,7 +36,8 @@ function songEvent(ids, eventType = 'challenge') {
 }
 stub('@/types/_Main', { __esModule: true, default: {
     events: {
-        202: songEvent([317, 76, 231]), 287: songEvent([232, 86, 669], 'medley'),
+        10: activeEvent, 100: activeEvent, 202: songEvent([317, 76, 231]), 287: songEvent([232, 86, 669], 'medley'),
+        300: defaultEvent, 309: activeEvent,
         317: songEvent(songs.map(song => song.id)), 332: event, 333: { ...event, eventType: 'story' },
     },
     songs: Object.fromEntries(songs.map(({ id, title }) => [id, { musicTitle: [title] }])),
@@ -38,13 +47,42 @@ stub('@/types/_Main', { __esModule: true, default: {
 stub('@/WorkerPool', { piscina: null });
 const noData = async () => ['错误: 活动或档线不存在'];
 const success = async () => [Buffer.from('result')];
-stub('@/view/cutoffDetail', { drawCutoffDetail: noData, drawCutoffDetailWithCompare: success });
-stub('@/view/cutoffEventTop', { drawCutoffEventTop: success });
-stub('@/view/cutoffSong', { drawCutoffSongsDetail: success });
-stub('@/view/cutoffSongAll', {
-    drawCutoffSongAll: async event => event.eventId === 202 ? ['国服没有该活动的歌榜档线数据'] : success(),
+const cutoffCalls = [];
+stub('@/view/cutoffDetail', {
+    drawCutoffDetail: async (eventId, tier, server) => {
+        cutoffCalls.push({ fn: 'detail', eventId, tier, server });
+        return eventId === 332 ? noData() : [Buffer.from(`result:${eventId}:${tier}`)];
+    },
+    drawCutoffDetailWithCompare: async (eventId, tier, server, _compress, compare) => {
+        cutoffCalls.push({ fn: 'compare', eventId, tier, server, compare });
+        return success();
+    },
 });
-stub('@/view/songTop10', { drawSongTop10: success });
+stub('@/view/cutoffEventTop', {
+    drawCutoffEventTop: async (eventId, server, _compress, options) => {
+        cutoffCalls.push({ fn: 'top', eventId, server, options });
+        return success();
+    },
+});
+const songCalls = [];
+stub('@/view/cutoffSong', {
+    drawCutoffSongsDetail: async (eventId, tier, server, _compress, songId) => {
+        songCalls.push({ fn: 'detail', eventId, tier, server, songId });
+        return success();
+    },
+});
+stub('@/view/cutoffSongAll', {
+    drawCutoffSongAll: async (event, server, _compress, songId) => {
+        songCalls.push({ fn: 'all', eventId: event.eventId, server, songId });
+        return event.eventId === 202 ? ['国服没有该活动的歌榜档线数据'] : success();
+    },
+});
+stub('@/view/songTop10', {
+    drawSongTop10: async (event, server, _compress, songId) => {
+        songCalls.push({ fn: 'top10', eventId: event.eventId, server, songId });
+        return success();
+    },
+});
 stub('@/view/monthlyRankingCutoffDetail', { drawMonthlyRankingCutoffDetail: async () => ['错误: 日服 月榜或档线不存在'] });
 stub('@/view/monthlyRankingCutoffAll', { drawMonthlyRankingCutoffAll: async () => ['错误: 日服 月榜暂无档线数据'] });
 stub('@/view/monthlyRankingTop10', { drawMonthlyRankingTop10: async () => ['错误: 日服 月榜不存在或数据不足'] });
@@ -223,4 +261,134 @@ test('legacy port preserves its original JSON text, examples and base64 charts r
         assert.deepEqual(await post('monthlyRankingTop10', { ...params, mainServer: 0, monthlyRankingId: 19 }),
             { type: 'string', string: '错误: 日服 月榜不存在或数据不足' });
     }
+});
+
+test('cutoffDetail recovers swapped eventId and tier only when both are explicitly given and swapped renders an image', async t => {
+    const post = await setup(t);
+    const legacyPost = await setup(t, true);
+
+    cutoffCalls.length = 0;
+    const basic = await post('cutoffDetail', { mainServer: 3, tier: 309, eventId: 1000 });
+    assert.equal(basic.type, 'image');
+    assert.equal(basic.data.toString(), 'result:309:1000');
+    assert.deepEqual(cutoffCalls.at(-1), { fn: 'detail', eventId: 309, tier: 1000, server: 3 });
+
+    const noSuggest = await post('cutoffDetail', { mainServer: 3, tier: 309, eventId: 1000, suggestTier: undefined });
+    assert.equal(noSuggest.type, 'image');
+    assert.equal(noSuggest.data.toString(), 'result:309:1000');
+
+    const legacySwapped = await legacyPost('cutoffDetail', { mainServer: 'cn', tier: 309, eventId: 1000, suggestTier: undefined });
+    assert.deepEqual(legacySwapped, { type: 'base64', string: Buffer.from('result:309:1000').toString('base64') });
+
+    const validTierMissingEvent = await post('cutoffDetail', { mainServer: 3, tier: 300, eventId: 1000 });
+    assert.equal(validTierMissingEvent.type, 'image');
+    assert.equal(validTierMissingEvent.data.toString(), 'result:300:1000');
+
+    const existingEventInvalidTier = await post('cutoffDetail', { mainServer: 3, tier: 309, eventId: 100 });
+    assert.equal(existingEventInvalidTier.type, 'image');
+    assert.equal(existingEventInvalidTier.data.toString(), 'result:309:100');
+
+    cutoffCalls.length = 0;
+    const topSwapped = await post('cutoffDetail', { mainServer: 3, tier: 309, eventId: 10 });
+    assert.equal(topSwapped.type, 'image');
+    assert.equal(topSwapped.data.toString(), 'result');
+    assert.equal(cutoffCalls.at(-1).fn, 'top');
+    assert.equal(cutoffCalls.at(-1).eventId, 309);
+
+    cutoffCalls.length = 0;
+    const topMemorial = await post('cutoffDetail', { mainServer: 3, tier: 309, eventId: 10, memorial: true });
+    assert.equal(topMemorial.type, 'image');
+    assert.equal(topMemorial.data.toString(), 'result');
+    assert.equal(cutoffCalls.at(-1).fn, 'top');
+    assert.equal(cutoffCalls.at(-1).eventId, 309);
+    assert.equal(cutoffCalls.at(-1).options.memorial, true);
+
+    const tenAsEvent = await post('cutoffDetail', { mainServer: 3, tier: 10, eventId: 1000 });
+    assert.equal(tenAsEvent.type, 'image');
+    assert.equal(tenAsEvent.data.toString(), 'result:10:1000');
+
+    cutoffCalls.length = 0;
+    const compared = await post('cutoffDetail', { mainServer: 3, tier: 309, eventId: 1000, compare: '332' });
+    assert.equal(compared.type, 'image');
+    assert.equal(compared.data.toString(), 'result');
+    assert.deepEqual(cutoffCalls.at(-1), { fn: 'compare', eventId: 309, tier: 1000, server: 3, compare: '332' });
+
+    const swappedNoImage = await post('cutoffDetail', { mainServer: 0, tier: 332, eventId: 1000 });
+    assert.equal(swappedNoImage.type, 'image');
+    assert.equal(swappedNoImage.data.toString(), 'error');
+
+    const swappedNoImageSuggest = await post('cutoffDetail', { mainServer: 0, tier: 332, eventId: 100 });
+    assert.equal(swappedNoImageSuggest.type, 'text');
+    assert.match(swappedNoImageSuggest.text, /332 档线/);
+
+    cutoffCalls.length = 0;
+    const omittedEvent = await post('cutoffDetail', { mainServer: 3, tier: 309 });
+    assert.equal(omittedEvent.type, 'text');
+    assert.match(omittedEvent.text, /309 档线/);
+    assert.deepEqual(omittedEvent.validTiers, [10, ...tierListOfServer.cn]);
+    assert.equal(cutoffCalls.length, 0);
+});
+
+test('cutoffSong and songTop10 recover valid swapped parameters while preserving song-event hints', async t => {
+    t.mock.method(Event.prototype, 'initFull', async () => {});
+    const post = await setup(t);
+    const legacyPost = await setup(t, true);
+
+    songCalls.length = 0;
+    const swappedEventSong = await post('cutoffSong', { mainServer: 3, tier: 1000, songId: 317, eventId: 757 });
+    assert.equal(swappedEventSong.type, 'image');
+    assert.deepEqual(songCalls.at(-1), { fn: 'detail', eventId: 317, tier: 1000, server: 3, songId: 757 });
+
+    songCalls.length = 0;
+    const swappedAll = await post('cutoffSong', { mainServer: 3, tier: 'all', songId: 317, eventId: 757 });
+    assert.equal(swappedAll.type, 'image');
+    assert.deepEqual(songCalls.at(-1), { fn: 'all', eventId: 317, server: 3, songId: 757 });
+
+    songCalls.length = 0;
+    const swappedTop10 = await post('songTop10', { mainServer: 3, songId: 317, eventId: 757 });
+    assert.equal(swappedTop10.type, 'image');
+    assert.deepEqual(songCalls.at(-1), { fn: 'top10', eventId: 317, server: 3, songId: 757 });
+
+    songCalls.length = 0;
+    const threeWayA = await post('cutoffSong', { mainServer: 3, tier: 317, songId: 757, eventId: 1000 });
+    assert.equal(threeWayA.type, 'image');
+    assert.deepEqual(songCalls.at(-1), { fn: 'detail', eventId: 317, tier: 1000, server: 3, songId: 757 });
+
+    songCalls.length = 0;
+    const threeWayB = await post('cutoffSong', { mainServer: 3, tier: 757, songId: 317, eventId: 1000 });
+    assert.equal(threeWayB.type, 'image');
+    assert.deepEqual(songCalls.at(-1), { fn: 'detail', eventId: 317, tier: 1000, server: 3, songId: 757 });
+
+    songCalls.length = 0;
+    const songThenTier = await post('cutoffSong', { mainServer: 3, tier: 757, songId: 1000 });
+    assert.equal(songThenTier.type, 'image');
+    assert.deepEqual(songCalls.at(-1), { fn: 'detail', eventId: 317, tier: 1000, server: 3, songId: 757 });
+
+    songCalls.length = 0;
+    const medleyEventThenTier = await post('cutoffSong', { mainServer: 3, tier: 287, songId: 1000 });
+    assert.equal(medleyEventThenTier.type, 'image');
+    assert.deepEqual(songCalls.at(-1), { fn: 'detail', eventId: 287, tier: 1000, server: 3, songId: undefined });
+
+    songCalls.length = 0;
+    const singleVersusEventThenTier = await post('cutoffSong', { mainServer: 0, tier: 332, songId: 1000 });
+    assert.equal(singleVersusEventThenTier.type, 'image');
+    assert.deepEqual(songCalls.at(-1), { fn: 'detail', eventId: 332, tier: 1000, server: 0, songId: 801 });
+
+    songCalls.length = 0;
+    const top10SongInEventSlot = await post('songTop10', { mainServer: 3, eventId: 757 });
+    assert.equal(top10SongInEventSlot.type, 'image');
+    assert.deepEqual(songCalls.at(-1), { fn: 'top10', eventId: 317, server: 3, songId: 757 });
+
+    songCalls.length = 0;
+    const preserveHint = await post('cutoffSong', { mainServer: 3, tier: 100, songId: 332, suggestActions: true });
+    assert.equal(preserveHint.type, 'text');
+    assert.deepEqual(preserveHint.rankingHint, { kind: 'song-event', eventId: 332, matchedEventId: undefined });
+    assert.equal(songCalls.length, 0);
+
+    const swappedNoImage = await post('cutoffSong', { mainServer: 3, tier: 'all', songId: 202, eventId: 76 });
+    assert.equal(swappedNoImage.type, 'image');
+    assert.equal(swappedNoImage.data.toString(), 'error');
+
+    const legacySwapped = await legacyPost('cutoffSong', { mainServer: 3, tier: 1000, songId: 317, eventId: 757 });
+    assert.deepEqual(legacySwapped, { type: 'base64', string: Buffer.from('result').toString('base64') });
 });

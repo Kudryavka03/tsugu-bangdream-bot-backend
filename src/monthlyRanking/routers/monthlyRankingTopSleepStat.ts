@@ -8,6 +8,11 @@ import { Request, Response } from 'express';
 import { drawMonthlyRankingTopSleepStat } from "@/monthlyRanking/view/monthlyRankingCutoffEventTop";
 import { getPresentMonthlyRanking } from "@/types/MonthlyRanking";
 import { isMonthlyRankingIdInput, resolveMonthlyRankingIdInput } from '@/monthlyRanking/monthlyRankingPeriod';
+import {
+  MAX_TOP_RATE_SLEEP_MINUTES,
+  MIN_TOP_RATE_SLEEP_MINUTES,
+  parseTopRateSleepMinutes,
+} from '@/types/topRateSleep';
 
 const router = express.Router();
 
@@ -18,7 +23,7 @@ router.post(
     body('monthlyRankingId').optional().custom(isMonthlyRankingIdInput),
     body('playerId').optional().isInt(),
     body('tier').optional().isInt(),
-    body('time').optional().isInt(),
+    body('time').optional().isInt({ min: MIN_TOP_RATE_SLEEP_MINUTES, max: MAX_TOP_RATE_SLEEP_MINUTES }).toInt(),
     body('compress').optional().isBoolean(),
   ],
   middleware,
@@ -36,9 +41,13 @@ router.post(
   }
 );
 
-export async function commandMonthlyRankingTopSleepStat(mainServer: Server, monthlyRankingId: number | string | undefined, playerId: number, time: number, tier: number, compress: boolean): Promise<Array<Buffer | string>> {
+export async function commandMonthlyRankingTopSleepStat(mainServer: Server, monthlyRankingId: number | string | undefined, playerId: number, time: number | undefined, tier: number, compress: boolean): Promise<Array<Buffer | string>> {
   if (!playerId && !tier) {
     return ['请输入玩家id或排名']
+  }
+  const parsedSleep = parseTopRateSleepMinutes(time);
+  if (parsedSleep.ok === false) {
+    return [parsedSleep.error];
   }
   const resolved = resolveMonthlyRankingIdInput(monthlyRankingId, mainServer);
   if (resolved.ok === false) {
@@ -52,7 +61,7 @@ export async function commandMonthlyRankingTopSleepStat(mainServer: Server, mont
     }
     resolvedId = presentMonthlyRanking.monthlyRankingId;
   }
-  return await drawMonthlyRankingTopSleepStat(resolvedId, playerId, tier, mainServer, time, compress)
+  return await drawMonthlyRankingTopSleepStat(resolvedId, playerId, tier, mainServer, parsedSleep.minutes, compress)
 }
 
 export { router as monthlyRankingTopSleepStatRouter }

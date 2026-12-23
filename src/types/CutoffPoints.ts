@@ -142,8 +142,13 @@ export async function readCutoffData(key: CutoffKey, forceReadCache: boolean) {
     return getCutoffCacheTemp(key)?.snapshot() ?? result;
 }
 
-export async function readUpstreamCutoffData(key: CutoffKey, forceReadCache: boolean) {
-    let result = await getCutoffTrackerData({ ...key, forceReadCache, validateFreshness: !forceReadCache });
+export async function readUpstreamCutoffData(key: CutoffKey, forceReadCache: boolean, forceFullRefresh = false) {
+    let result = await getCutoffTrackerData({
+        ...key,
+        forceReadCache: forceFullRefresh ? false : forceReadCache,
+        validateFreshness: forceFullRefresh ? true : !forceReadCache,
+        forceFullRefresh,
+    });
     if (!result?.data.cutoffs?.length && series.get(keyOf(key))?.custom.length) {
         result = await getCutoffTrackerData({ ...key, forceReadCache: true, localOnly: true }) ?? result;
     }
@@ -153,6 +158,34 @@ export async function readUpstreamCutoffData(key: CutoffKey, forceReadCache: boo
         if (!forceReadCache && result) entry.refreshedAt = Date.now();
     }
     return withCustomPoints(key, result);
+}
+
+export async function forceRefreshCnCutoffTempCaches(
+    filter?: { eventId?: number },
+): Promise<{ total: number; refreshed: number; failed: number }> {
+    const now = Date.now();
+    const prefix = `${Server.cn}/`;
+    const tasks: Array<CutoffCacheTemp> = [];
+    for (const [key, entry] of series.entries()) {
+        if (!key.startsWith(prefix)) continue;
+        if (filter?.eventId !== undefined) {
+            const parts = key.split('/');
+            if (Number(parts[1]) !== filter.eventId) continue;
+        }
+        entry.remote = undefined;
+        entry.refreshedAt = undefined;
+        if (entry.temp && now < entry.temp.activeUntil) {
+            tasks.push(entry.temp);
+        }
+    }
+    let refreshed = 0;
+    let failed = 0;
+    await Promise.all(tasks.map(async temp => {
+        const result = await temp.forceRefreshFromUpstream();
+        if (result?.data.cutoffs?.length) refreshed++;
+        else failed++;
+    }));
+    return { total: tasks.length, refreshed, failed };
 }
 
 function withCustomPoints(key: CutoffKey, result: Awaited<ReturnType<typeof getCutoffTrackerData>>) {

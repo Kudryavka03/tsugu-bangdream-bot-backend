@@ -104,7 +104,9 @@ export function drawGuideSingleLineText(ctx: CanvasRenderingContext2D, text: str
     const singleLine = String(text ?? '').replace(/[\r\n]+/g, ' ');
     ctx.save();
     ctx.textWrap = false;
-    const width = ctx.measureText(singleLine).width;
+    const width = typeof (ctx as any).measureTextWidth === 'function'
+        ? (ctx as any).measureTextWidth(singleLine)
+        : ctx.measureText(singleLine).width;
     ctx.translate(x, y);
     ctx.scale(width > 0 ? Math.min(1, Math.max(1, maxWidth) / width) : 1, 1);
     ctx.fillText(singleLine, 0, 0);

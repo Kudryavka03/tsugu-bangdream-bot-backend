@@ -65,8 +65,8 @@ export var outputFinalCanv = async function ({ imageList,
     }
     const rawSize = maxW * allH
     let preScale = 1
-    let canvasW = maxW
-    let canvasH = allH
+    let canvasW = Math.max(1, Math.round(maxW))
+    let canvasH = Math.max(1, Math.round(allH))
     if (maxPixels != null && Number.isFinite(maxPixels) && maxPixels > 0 && rawSize > maxPixels) {
         preScale = Math.sqrt(maxPixels / rawSize)
         canvasW = Math.max(1, Math.round(maxW * preScale))
