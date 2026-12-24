@@ -16,8 +16,8 @@ import { Event } from '@/types/Event'
 import { Skill } from '@/types/Skill'
 import { drawMicroSummary, microDesignWidth } from './microSummary'
 
-// Match eventCalendar's 1.25× render scale, including the chart itself.
-export const microOutputWidth = Math.round(microDesignWidth * 1.25)
+// Render at 1:1 design width (3200px) so drawCardIcon renders native 180×210 pixels without upscaling.
+export const microOutputWidth = microDesignWidth
 const framePadding = 30
 
 function frameChart(chart: Canvas, scale: number) {

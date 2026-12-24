@@ -7,6 +7,7 @@ import * as searchEvent_1 from "./commands/searchEvent";
 import * as eventCalendar_1 from "./commands/eventCalendar";
 import * as searchEventVoice_1 from "./commands/searchEventVoice";
 import * as searchStamp_1 from "./commands/searchStamp";
+import * as searchResource_1 from "./commands/searchResource";
 import * as searchTextInfo_1 from "./commands/searchTextInfo";
 import * as songAudio_1 from "./commands/songAudio";
 import * as searchMonthlyRanking_1 from "./commands/searchMonthlyRanking";
@@ -365,7 +366,7 @@ export function apply(ctx: Context, config: Config) {
     ctx.middleware(async (session, next) => {
         if (config.noSpace) {
             // 优先匹配以查卡开头的较长命令。
-            const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡名', '查卡', '查角色名', '查角色', '查语音', 'cyy', '查活动表情', '活动表情', '查表情', '查贴纸', 'cbq', '活动日历', '查日历', '查日程', '查活动名', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '月榜查散点图', '月榜散点图', '月榜分数图', '月榜前十车速', '月榜车速', '月榜分速表', '月榜分速图', '月榜查变动', '月榜查稼动', '月榜查睡眠', '月榜查停摆', '月榜查岗', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲名', '下载歌曲', '听歌曲', '听歌', '查曲', '查谱面', '查岗', '查睡眠', '查停摆', 'm查散点图', 'm散点图', 'm查分数图', 'm分数图', 'm查岗', 'm前十车速', 'm分速表', 'm分速图', 'm查变动', 'm查稼动', 'm查稼働', 'm查睡眠', 'm查停摆', 'mycxall', 'mycx', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycxall', 'ycx', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
+            const keywords = ['查询玩家', '查卡面', '查玩家', '查卡池', '查卡牌', '查卡名', '查卡', '查角色名', '查角色', '查语音', 'cyy', '查活动表情', '活动表情', '查表情', '查贴纸', 'cbq', '找资源', '查资源', '找素材', '查素材', '下载资源', 'zzy', '活动日历', '查日历', '查日程', '查活动名', '查活动', '查歌榜T10', '歌榜T10', '查歌榜10', '歌榜10', '月榜T10', '月榜前十', '月榜查散点图', '月榜散点图', '月榜分数图', '月榜前十车速', '月榜车速', '月榜分速表', '月榜分速图', '月榜查变动', '月榜查稼动', '月榜查睡眠', '月榜查停摆', '月榜查岗', '查月榜', '查分数表', '查询分数榜', '查分数榜', '查曲名', '下载歌曲', '听歌曲', '听歌', '查曲', '查谱面', '查岗', '查睡眠', '查停摆', 'm查散点图', 'm散点图', 'm查分数图', 'm分数图', 'm查岗', 'm前十车速', 'm分速表', 'm分速图', 'm查变动', 'm查稼动', 'm查稼働', 'm查睡眠', 'm查停摆', 'mycxall', 'mycx', 'mlsycx', '满火计算', '何时满火', 'mhjs', '满火', 'mh', '亏火计算', '亏火', '查询分数表', 'ycxall', 'ycx', 'lsycx', '抽卡模拟', '绑定玩家', '解除绑定', '主服务器', '设置默认服务器', '玩家状态', '开启车牌转发', '关闭车牌转发', '开启默认镜像谱面', '关闭默认镜像谱面', '开启默认镜像', '关闭默认镜像', '设置默认镜像谱面', '默认镜像谱面', '默认镜像'];
             keywords.unshift('玩家状态列表', '查活动卡牌', ...borderNoSpaceKeywords, 'ycxsongall', 'ycxsong', 'ycxmusicall', 'gball', 'ycxmusic', 'gb10', 'cgb10', 'gb', 'cgb');
             keywords.push('物量查曲');
             keywords.push('火罐抽取计算', '火罐抽取', '火罐计算', '抽火罐', '抽火');
@@ -874,6 +875,46 @@ export function apply(ctx: Context, config: Config) {
             tsuguUserData.mainServer,
             tsuguUserData.displayedServerList,
             parsed.serverOverride,
+        );
+    });
+    registerCommand('找资源 [...args:string]', '搜索并下载 Bestdori 游戏图片资源（返回 PNG，不含表情与音乐）', { ...cmdConfig, strictOptions: true })
+        .alias('查资源', '找素材', '查素材', '下载资源', 'zzy')
+        .option('serverName', '-s <serverName:string> 指定服务器')
+        .option('page', '-p <page:posint> 指定页码')
+        .usage([
+            '搜索并下载 Bestdori 站内所有可下载图片资源，统一返回无损 PNG（不含表情与音乐）。',
+            '支持分类：专辑、牌子（含合成牌子与动态牌子首帧）、别针、道具/物件、区域道具、漫画、卡面/去背/卡头、服装/小人、角色、乐队、活动、卡池、背景、标题、皮肤、横幅、加载、生日、地图、图标。',
+            '支持全站资源浏览：找资源 目录 / 找资源 浏览 <路径> / 找资源 <路径或 Bestdori 链接>。',
+            '不输入参数时显示分类说明；匹配多项时返回可翻页的预览列表（-p 2 或 第2页）。',
+            '表情请使用「查表情」，音乐/语音请使用「听歌」「下载歌曲」「查语音」。',
+        ].join('\n'))
+        .example('找资源 : 查看所有支持分类与示例')
+        .example('找资源 专辑 1 : 下载 1 号歌曲专辑封面 PNG')
+        .example('找资源 专辑26 : 下载 26 号歌曲全部封面 PNG')
+        .example('找资源 牌子 8502 : 下载 8502 号动态牌子首帧 PNG')
+        .example('找资源 牌子 活动 330 : 查询 330 号活动奖励牌子')
+        .example('找资源 道具 星石 : 下载星石 PNG 图标')
+        .example('找资源 别针 10 : 下载 10 号装饰别针 PNG')
+        .example('找资源 漫画 2 : 下载 2 号漫画 PNG')
+        .example('找资源 去背 1399 花后 : 下载 1399 号卡花后去背立绘 PNG')
+        .example('找资源 服装 26 : 下载 26 号服装缩略图与 LiveSD 小人 PNG')
+        .example('找资源 图标 国服 : 下载国服图标 PNG')
+        .example('找资源 目录 : 浏览 Bestdori 资源根目录')
+        .example('找资源 浏览 thumb : 浏览 thumb 目录')
+        .example('找资源 thumb/common/star.png : 直接下载指定路径 PNG')
+        .example('zzy 牌子 -p 2 -s cn : 查看国服牌子列表第 2 页')
+        .action(async ({ session, options }, ...args) => {
+        const parsed = await searchResource_1.parseResourceCommandArgs(config, args, options?.serverName, options?.page);
+        if (parsed.ok === false) return parsed.error;
+        const tsuguUserData = await observeUserTsugu(session);
+        await searchResource_1.commandSearchResource(
+            config,
+            session,
+            parsed.text,
+            tsuguUserData.mainServer,
+            tsuguUserData.displayedServerList,
+            parsed.serverOverride,
+            parsed.page,
         );
     });
     registerCommand("查月榜 <word:text>", "查月榜", cmdConfig)

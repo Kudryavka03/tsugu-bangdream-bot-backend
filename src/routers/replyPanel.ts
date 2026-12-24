@@ -56,6 +56,7 @@ const searchActions = new Map<string, PanelButton[][]>([
     ['/searchSong', [[prefill('查曲')]]],
     ['/searchCharacter', [[button('下个生日', '查角色 +'), prefill('查角色')]]],
     ['/searchStamp', [[button('活动表情', '查活动表情'), prefill('查表情')]]],
+    ['/searchResource', [[button('资源目录', '找资源 目录'), button('常用道具', '找资源 道具')], [prefill('找资源')]]],
     ['/searchEventStamp', [[button('当前活动', '查活动 now'), prefill('查活动表情')]]],
     ['/searchEventVoice', [[button('当前活动', '查活动 now'), prefill('查活动表情')]]],
     ['/eventCalendar', [[button('本月日历', '活动日历'), prefill('活动日历')]]],

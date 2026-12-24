@@ -512,6 +512,7 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
                                     preferredSourcePassed = preferredSourcePassed || source.name == sources[0]?.name;
                                     break;
                                 }
+                                logger('cutoffDataSource', `${options.kind} fresh refresh from ${source.name} still has no post-end point (latest=${options.getLatestDataTime!(freshData)}, endAt=${options.endAt}), try next source`);
                                 continue;
                             }
                         } catch (e) {
@@ -532,6 +533,7 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
                         preferredSourcePassed = preferredSourcePassed || source.name == sources[0]?.name;
                         break;
                     }
+                    logger('cutoffDataSource', `${options.kind} data from ${source.name} has no post-end point (latest=${options.getLatestDataTime!(freshData)}, endAt=${options.endAt}), try next source`);
                     continue;
                 }
                 reportDataSourceProblem(source.name, sourceNames);

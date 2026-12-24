@@ -1,6 +1,7 @@
 import { callAPIAndCacheResponse } from '@/api/getApi';
 import { Canvas, Image, loadImage } from 'skia-canvas'
-import { checkCache, downloadFileCache, downloadFileCacheWithoutError } from '@/api/downloadFileCache'
+import { downloadFileCache, downloadFileCacheWithoutError } from '@/api/downloadFileCache'
+import { isKnownNegativeUrl, tryReadLocalCache } from '@/api/downloadFile'
 import { Server, getServerByPriority, serverList } from '@/types/Server'
 import mainAPI from '@/types/_Main';
 import { Attribute } from '@/types/Attribute';
@@ -12,7 +13,7 @@ import { Card } from './Card';
 import { GetProbablyTimeDifference, canEstimateEventStart, getServerUtcOffset, normalizeTimestamp } from '@/components/list/time';
 import { LRUCache } from '@/LRUCache'
 import { assetErrorImageBuffer } from '@/image/utils';
-import { loadImageScoped } from '@/image/renderScope';
+import { getScopedImage, loadImageScoped } from '@/image/renderScope';
 import { arraysEqual } from '@/api/utils';
 
 //var eventDataCache = {}
@@ -310,29 +311,44 @@ export class Event {
     }
     async getBannerImage(displayedServerList: Server[] = globalDefaultServer): Promise<Image> {
         if (!displayedServerList) displayedServerList = globalDefaultServer
-        var server = getServerByPriority(this.startAt, displayedServerList)
-        var serverJp = Server.jp
-        try {
-            var bannerCache = checkCache(`${Bestdoriurl}/assets/${Server[server]}/event/${this.assetBundleName}/images_rip/banner.png`)
-            var LogoCache = this.bannerAssetBundleName && checkCache(`${Bestdoriurl}/assets/${Server[serverJp]}/homebanner_rip/${this.bannerAssetBundleName}.png`)
-            if (bannerCache || (!bannerCache && !LogoCache)){   // 如果BannerCache与LogoCache都不存在或者存在bannerCache
-                const primaryUrl = `${Bestdoriurl}/assets/${Server[server]}/event/${this.assetBundleName}/images_rip/banner.png`
-                return await loadImageScoped(primaryUrl, () => downloadFileCache(primaryUrl, false))
-            }
-            if (!bannerCache && LogoCache){
-                downloadFileCacheWithoutError(`${Bestdoriurl}/assets/${Server[server]}/event/${this.assetBundleName}/images_rip/banner.png`, false)
-                throw Error('Need to switch event banner source.')
-            }
+        const server = getServerByPriority(this.startAt, displayedServerList)
+        const primaryUrl = `${Bestdoriurl}/assets/${Server[server]}/event/${this.assetBundleName}/images_rip/banner.png`
+        const fallbackUrl = this.bannerAssetBundleName
+            ? `${Bestdoriurl}/assets/${Server[Server.jp]}/homebanner_rip/${this.bannerAssetBundleName}.png`
+            : null
 
+        const scopedPrimary = getScopedImage(primaryUrl)
+        if (scopedPrimary) return scopedPrimary
+        const primaryBuf = await tryReadLocalCache(primaryUrl)
+        if (primaryBuf) {
+            return loadImageScoped(primaryUrl, async () => primaryBuf)
+        }
+
+        if (fallbackUrl) {
+            const scopedFallback = getScopedImage(fallbackUrl)
+            if (scopedFallback) {
+                if (!isKnownNegativeUrl(primaryUrl)) {
+                    void downloadFileCacheWithoutError(primaryUrl, false)
+                }
+                return scopedFallback
+            }
+            const fallbackBuf = await tryReadLocalCache(fallbackUrl)
+            if (fallbackBuf) {
+                if (!isKnownNegativeUrl(primaryUrl)) {
+                    void downloadFileCacheWithoutError(primaryUrl, false)
+                }
+                return loadImageScoped(fallbackUrl, async () => fallbackBuf)
+            }
+        }
+
+        try {
+            return await loadImageScoped(primaryUrl, () => downloadFileCache(primaryUrl, false))
         } catch (e) {
             logger(`Event`, `"${e}"`);
-            if (!this.bannerAssetBundleName) {
+            if (!fallbackUrl) {
                 return loadImageScoped('event-banner-placeholder', async () => assetErrorImageBuffer);
             }
-            var server = Server.jp
-            const fallbackUrl = `${Bestdoriurl}/assets/${Server[server]}/homebanner_rip/${this.bannerAssetBundleName}.png`
             return await loadImageScoped(fallbackUrl, () => downloadFileCache(fallbackUrl))
-            
         }
     }
     async getEventBGImage(): Promise<Image> {

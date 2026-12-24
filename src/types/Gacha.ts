@@ -1,9 +1,9 @@
 import { callAPIAndCacheResponse } from '@/api/getApi';
 import mainAPI from '@/types/_Main';
 import { Image, loadImage } from 'skia-canvas'
-import { checkCache, downloadFileCache, downloadFileCacheWithoutError } from '@/api/downloadFileCache'
-import { isKnownNegativeUrl } from '@/api/downloadFile'
-import { loadImageScoped } from '@/image/renderScope'
+import { downloadFileCache, downloadFileCacheWithoutError } from '@/api/downloadFileCache'
+import { isKnownNegativeUrl, tryReadLocalCache } from '@/api/downloadFile'
+import { getScopedImage, loadImageScoped } from '@/image/renderScope'
 import { Server, getServerByPriority, serverList } from '@/types/Server';
 import { Event, getPresentEvent } from '@/types/Event';
 import { globalDefaultServer, Bestdoriurl  } from '@/config';
@@ -180,22 +180,33 @@ export class Gacha {
         if(this.bannerAssetBundleName == undefined) return (this.getGachaLogo([server]))
         const bannerUrl = `${Bestdoriurl}/assets/${Server[server]}/homebanner_rip/${this.bannerAssetBundleName}.png`
         const logoUrl = `${Bestdoriurl}/assets/${Server[server]}/gacha/screen/${this.resourceName}_rip/logo.png`
-        try {
-            var bannerCache = checkCache(bannerUrl)
-            if (bannerCache) {
-                return await loadImageScoped(bannerUrl, () => downloadFileCache(bannerUrl, false))
-            }
-            var LogoCache = checkCache(logoUrl)
-            if (!bannerCache && LogoCache) {
-                if (!isKnownNegativeUrl(bannerUrl)) {
-                    downloadFileCacheWithoutError(bannerUrl, false)
-                }
-                return await this.getGachaLogo([server])
-            }
-            return await loadImageScoped(bannerUrl, () => downloadFileCache(bannerUrl, false))
+
+        const scopedBanner = getScopedImage(bannerUrl)
+        if (scopedBanner) return scopedBanner
+        const bannerBuf = await tryReadLocalCache(bannerUrl)
+        if (bannerBuf) {
+            return loadImageScoped(bannerUrl, async () => bannerBuf)
         }
-        catch (e) {
-            return (this.getGachaLogo([server]))
+
+        const scopedLogo = getScopedImage(logoUrl)
+        if (scopedLogo) {
+            if (!isKnownNegativeUrl(bannerUrl)) {
+                void downloadFileCacheWithoutError(bannerUrl, false)
+            }
+            return scopedLogo
+        }
+        const logoBuf = await tryReadLocalCache(logoUrl)
+        if (logoBuf) {
+            if (!isKnownNegativeUrl(bannerUrl)) {
+                void downloadFileCacheWithoutError(bannerUrl, false)
+            }
+            return loadImageScoped(logoUrl, async () => logoBuf)
+        }
+
+        try {
+            return await loadImageScoped(bannerUrl, () => downloadFileCache(bannerUrl, false))
+        } catch {
+            return this.getGachaLogo([server])
         }
     }
     async getGachaBGImage(displayedServerList: Server[] = globalDefaultServer): Promise<Image> {

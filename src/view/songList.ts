@@ -19,7 +19,6 @@ import { drawTips } from "@/components/tips";
 import { parentPort, threadId, isMainThread } from 'worker_threads';
 import { loadImageOnce } from "@/components/card";
 import { runWithRenderScope } from '@/image/renderScope';
-import { runWithCrispResample } from '@/image/resample';
 const configuredSubConcurrency = Number(process.env.TSUGU_WORKER_LIST_CONCURRENCY)
 const subConcurrency = Number.isFinite(configuredSubConcurrency) && configuredSubConcurrency > 0
     ? Math.floor(configuredSubConcurrency)
@@ -76,7 +75,7 @@ export async function drawSongList(matches: FuzzySearchResult, displayedServerLi
     const render = (checkpoint?: QueryListCheckpoint) => runWithRenderScope(() =>
         tempSongList.length === 1
             ? drawSongDetail(tempSongList[0], displayedServerList, compress, mainServer, feverSkill, difficulty)
-            : runWithCrispResample(() => renderSongList(tempSongList, displayedServerList, compress, message, feverSkill, checkpoint))
+            : renderSongList(tempSongList, displayedServerList, compress, message, feverSkill, checkpoint)
     );
     return prioritizeQuery ? scheduleQueryList(tempSongList.length, render) : render();
 }

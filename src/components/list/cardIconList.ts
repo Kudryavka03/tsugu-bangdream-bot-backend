@@ -18,6 +18,32 @@ interface CardIconInListOptions {
     server?: Server;
 }
 
+const CARD_ICON_PRIORITY_TYPES = ['kirafes', 'dreamfes', 'limited', 'birthday'];
+
+export function sortCardListForIconList(cardList: readonly Card[], leaderCardId?: number): Card[] {
+    // 稀有度高的在前面，其中指定卡池类型优先、cardId 低的在前面
+    const sorted = [...cardList].sort((a, b) => {
+        if (a.rarity == b.rarity) {
+            const aIdx = CARD_ICON_PRIORITY_TYPES.indexOf(a.type);
+            const bIdx = CARD_ICON_PRIORITY_TYPES.indexOf(b.type);
+            if (aIdx !== -1 && bIdx === -1) return -1;
+            if (aIdx === -1 && bIdx !== -1) return 1;
+            if (aIdx !== -1 && bIdx !== -1) return aIdx - bIdx;
+            return a.cardId - b.cardId;
+        }
+        return b.rarity - a.rarity;
+    });
+    if (leaderCardId !== undefined) {
+        const leaderIndex = sorted.findIndex(card => card.cardId === leaderCardId);
+        if (leaderIndex !== -1) {
+            const centerIndex = Math.floor(sorted.length / 2);
+            const [leader] = sorted.splice(leaderIndex, 1);
+            sorted.splice(centerIndex, 0, leader);
+        }
+    }
+    return sorted;
+}
+
 export async function drawCardListInList({
     key,
     cardList,
@@ -31,30 +57,8 @@ export async function drawCardListInList({
     leaderCardId,
     server,
 }: CardIconInListOptions) {
-    //cardList排序，稀有度高的在前面，其中cardId低的在前面
-    var typeList = ['kirafes','dreamfes','limited','birthday']//用于排序
-    cardList.sort((a, b) => {
-        if (a.rarity == b.rarity) {
-            if(typeList.includes(a.type) && !typeList.includes(b.type)){
-                return -1
-            }
-            else if(!typeList.includes(a.type) && typeList.includes(b.type)){
-                return 1
-            }
-            else if(typeList.indexOf(a.type) != -1 && typeList.indexOf(b.type) != -1){
-                return typeList.indexOf(a.type) - typeList.indexOf(b.type)
-            }
-            
-            return a.cardId - b.cardId
-        }
-        return b.rarity - a.rarity
-    })
-    const leaderIndex = cardList.findIndex(card => card.cardId === leaderCardId)
-    if (leaderIndex !== -1) {
-        const centerIndex = Math.floor(cardList.length / 2)
-        const [leader] = cardList.splice(leaderIndex, 1)
-        cardList.splice(centerIndex, 0, leader)
-    }
+    const sorted = sortCardListForIconList(cardList, leaderCardId);
+    cardList.splice(0, cardList.length, ...sorted);
     const { textSize, cardWidth, spacing } = getCardIconMetrics(lineHeight, cardIdVisible);
     lineHeight = Math.round(lineHeight);
     const list = await Promise.all(cardList.flatMap(card => {

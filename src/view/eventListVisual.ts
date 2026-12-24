@@ -1,7 +1,7 @@
-import { Canvas, Image } from 'skia-canvas';
+import { Canvas, CanvasRenderingContext2D, Image } from 'skia-canvas';
 import { getCardIconMetrics } from '@/components/list/cardIconLayout';
 import { drawCrispImage } from '@/image/resample';
-import { drawText } from '@/image/text';
+import { drawText, drawTextMeasureText } from '@/image/text';
 
 export const eventColumnMinWidth = 1160;
 const lineHeight = 156;
@@ -15,6 +15,15 @@ export const eventCardGrid = {
     cardsPerRow: Math.floor((eventColumnMinWidth + spacing) / (cardWidth + spacing)),
 };
 
+export function measureEventListHeading(text: string, textSize = 25 * 3 / 4): { text: string; width: number; height: number } {
+    const normalized = text.replace(/[\r\n]+/g, ' ');
+    return {
+        text: normalized,
+        width: Math.max(1, Math.ceil(drawTextMeasureText(normalized, textSize, 'old'))),
+        height: Math.max(1, Math.round(textSize * 4 / 3)),
+    };
+}
+
 /** Keep the complete ID, type and localized name on one line at normal size. */
 export function drawEventListHeading(text: string, textSize = 25 * 3 / 4, maxWidth = 500): Canvas {
     return drawText({ text: text.replace(/[\r\n]+/g, ' '), textSize, maxWidth, forceSingleLine: true });
@@ -25,6 +34,90 @@ export interface EventListCardGridOptions {
     cardsPerRow: number;
     leftPadding?: number;
     cardIdVisible?: boolean;
+}
+
+export interface EventListCardStampGridMetrics {
+    textSize: number;
+    cardWidth: number;
+    spacing: number;
+    roundedLineHeight: number;
+    thumbnailTop: number;
+    leftPadding: number;
+    cardsPerRow: number;
+    width: number;
+    height: number;
+}
+
+export function measureEventListCardStampGrid(
+    cardCount: number,
+    stampCount: number,
+    lineHeight = eventCardGrid.lineHeight,
+    grid: Pick<EventListCardGridOptions, 'cardsPerRow' | 'leftPadding' | 'cardIdVisible'> = eventCardGrid,
+): EventListCardStampGridMetrics {
+    const { textSize, cardWidth, spacing } = getCardIconMetrics(lineHeight, grid.cardIdVisible ?? true);
+    const thumbnailTop = Math.round((lineHeight - textSize) / 2);
+    const leftPadding = grid.leftPadding ?? 0;
+    const cardsPerRow = Math.max(1, grid.cardsPerRow);
+    const roundedLineHeight = Math.round(lineHeight);
+
+    if (cardCount === 0 && stampCount === 0) {
+        return { textSize, cardWidth, spacing, roundedLineHeight, thumbnailTop, leftPadding, cardsPerRow, width: 1, height: roundedLineHeight };
+    }
+
+    const firstRowCardCols = Math.min(cardCount, cardsPerRow);
+    const usedCardsWidth = firstRowCardCols === 0
+        ? 0
+        : leftPadding + firstRowCardCols * cardWidth + (firstRowCardCols - 1) * spacing;
+    let maxStampRight = 0;
+    for (let index = 0; index < stampCount; index++) {
+        const colIdx = (cardCount + index) % cardsPerRow;
+        const right = leftPadding + colIdx * (cardWidth + spacing) + cardWidth;
+        if (right > maxStampRight) maxStampRight = right;
+    }
+    const totalRows = Math.max(1, Math.ceil((cardCount + stampCount) / cardsPerRow));
+    return {
+        textSize,
+        cardWidth,
+        spacing,
+        roundedLineHeight,
+        thumbnailTop,
+        leftPadding,
+        cardsPerRow,
+        width: Math.ceil(Math.max(usedCardsWidth, maxStampRight)),
+        height: Math.round(totalRows * roundedLineHeight),
+    };
+}
+
+export function drawEventListRewardStampsInto(
+    ctx: CanvasRenderingContext2D,
+    dx: number,
+    dy: number,
+    stamps: (Canvas | Image)[],
+    cardCount: number,
+    lineHeight = eventCardGrid.lineHeight,
+    grid: Pick<EventListCardGridOptions, 'cardsPerRow' | 'leftPadding' | 'cardIdVisible'> = eventCardGrid,
+): void {
+    if (stamps.length === 0) return;
+    const metrics = measureEventListCardStampGrid(cardCount, stamps.length, lineHeight, grid);
+    const thumbnailSize = metrics.cardWidth;
+    for (let index = 0; index < stamps.length; index++) {
+        const stamp = stamps[index];
+        const slot = cardCount + index;
+        const rowIdx = Math.floor(slot / metrics.cardsPerRow);
+        const colIdx = slot % metrics.cardsPerRow;
+        const x = dx + metrics.leftPadding + colIdx * (metrics.cardWidth + metrics.spacing);
+        const y = dy + rowIdx * metrics.roundedLineHeight + metrics.thumbnailTop;
+        const scale = thumbnailSize / Math.max(stamp.width, stamp.height);
+        const width = stamp.width * scale, height = stamp.height * scale;
+        drawCrispImage(
+            ctx,
+            stamp,
+            x + (thumbnailSize - width) / 2,
+            y + (thumbnailSize - height) / 2,
+            width,
+            height,
+        );
+    }
 }
 
 /** Append stamps directly to the card grid (or single row when grid is omitted), using the same thumbnail footprint. */
@@ -62,47 +155,10 @@ export function appendEventListRewardStamps(
         return canvas;
     }
 
-    const { textSize, cardWidth, spacing } = getCardIconMetrics(lineHeight, grid.cardIdVisible ?? true);
-    const thumbnailSize = cardWidth;
-    const thumbnailTop = Math.round((lineHeight - textSize) / 2);
-    const leftPadding = grid.leftPadding ?? 0;
-    const cardsPerRow = Math.max(1, grid.cardsPerRow);
-    const roundedLineHeight = Math.round(lineHeight);
-
-    const firstRowCardCols = Math.min(grid.cardCount, cardsPerRow);
-    const usedCardsWidth = firstRowCardCols === 0
-        ? 0
-        : leftPadding + firstRowCardCols * cardWidth + (firstRowCardCols - 1) * spacing;
-    const maxStampRight = Math.max(
-        ...stamps.map((_, index) => {
-            const colIdx = (grid.cardCount + index) % cardsPerRow;
-            return leftPadding + colIdx * (cardWidth + spacing) + thumbnailSize;
-        }),
-    );
-    const totalRows = Math.max(1, Math.ceil((grid.cardCount + stamps.length) / cardsPerRow));
-    const canvas = new Canvas(
-        Math.ceil(Math.max(usedCardsWidth, maxStampRight)),
-        Math.max(cards.height, Math.round(totalRows * roundedLineHeight)),
-    );
+    const metrics = measureEventListCardStampGrid(grid.cardCount, stamps.length, lineHeight, grid);
+    const canvas = new Canvas(metrics.width, Math.max(cards.height, metrics.height));
     const ctx = canvas.getContext('2d');
     ctx.drawCanvas(cards, 0, 0);
-    for (let index = 0; index < stamps.length; index++) {
-        const stamp = stamps[index];
-        const slot = grid.cardCount + index;
-        const rowIdx = Math.floor(slot / cardsPerRow);
-        const colIdx = slot % cardsPerRow;
-        const x = leftPadding + colIdx * (cardWidth + spacing);
-        const y = rowIdx * roundedLineHeight + thumbnailTop;
-        const scale = thumbnailSize / Math.max(stamp.width, stamp.height);
-        const width = stamp.width * scale, height = stamp.height * scale;
-        drawCrispImage(
-            ctx,
-            stamp,
-            x + (thumbnailSize - width) / 2,
-            y + (thumbnailSize - height) / 2,
-            width,
-            height,
-        );
-    }
+    drawEventListRewardStampsInto(ctx, 0, 0, stamps, grid.cardCount, lineHeight, grid);
     return canvas;
 }

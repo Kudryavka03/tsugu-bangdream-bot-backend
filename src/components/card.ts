@@ -9,7 +9,7 @@ import { drawCardIconSkill, drawCardIconSkillImage } from '@/components/skill'
 import * as path from 'path'
 import { Skill } from '@/types/Skill'
 import { Bestdoriurl } from "@/config"
-import { drawCrispImage, getResampleOutputScale } from '@/image/resample'
+import { drawCrispImage, drawLanczosImage, getResampleOutputScale } from '@/image/resample'
 import { drawRoundedRectWithText } from '@/image/drawRect'
 import { assetErrorImageBuffer, getTextWidth, loadImageFromPath } from '@/image/utils';
 import { parentPort, threadId,isMainThread  } from'worker_threads';
@@ -142,7 +142,7 @@ export async function drawCardIconInto(
     const scale = width / 180;
     const height = Math.round((cardIdVisible ? 210 : 180) * scale);
     const outScale = getResampleOutputScale();
-    const attributeSize = Math.max(1, Math.round(47 * scale * outScale));
+    const attributeSize = Math.max(96, Math.round(47 * scale * outScale * 2));
     const bandSize = Math.max(1, Math.round(45 * scale));
     const bandSvgSize = Math.max(1, Math.round(45 * scale * outScale));
     const [cardIcon, frame, attributeIcon, bandIcon, skillTypeIcon] = await Promise.all([
@@ -208,7 +208,7 @@ export async function drawCardIconInto(
     ctx.save();
     ctx.scale(scale, scale);
     drawCrispImage(ctx, frame, 0, 0);
-    drawCrispImage(ctx, attributeIcon, 132, 2, 47, 47);
+    drawLanczosImage(ctx, attributeIcon, 132, 2, 47, 47);
     ctx.restore();
 
     drawCrispImage(ctx, bandIcon, 0, 0, bandSize, bandSize);

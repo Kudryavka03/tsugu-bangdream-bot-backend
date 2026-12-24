@@ -221,7 +221,7 @@ async function memberPanel(member: cardInfo, data: MicroSummary) {
             card, trainingStatus: member.training ?? true, illustTrainingStatus: member.illustTrainingStatus,
             skillLevel: member.skillLevel, limitBreakRank: member.limitBreakRank, server: data.mainServer,
             cardIdVisible: true, skillTypeVisible: true, cardTypeVisible: false,
-        }, 192),
+        }, 180),
         new Character(card.characterId).getIcon(),
     ])
     const bonus = data.player.characterBouns[card.characterId]

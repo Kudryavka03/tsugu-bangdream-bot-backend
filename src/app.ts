@@ -15,6 +15,7 @@ import { searchCharacterRouter } from '@/routers/searchCharacter';
 import { searchEventRouter } from '@/routers/searchEvent';
 import { eventCalendarRouter } from '@/routers/eventCalendar';
 import { searchEventStampRouter, searchStampRouter } from '@/routers/searchStamp';
+import { searchResourceRouter } from '@/routers/searchResource';
 import {
     searchCardNameRouter,
     searchCharacterNameRouter,
@@ -125,6 +126,7 @@ const extensionRoutes = {
     '/searchEventVoice': searchEventStampRouter,
     '/searchStamp': searchStampRouter,
     '/searchEventStamp': searchEventStampRouter,
+    '/searchResource': searchResourceRouter,
     '/searchSongName': searchSongNameRouter,
     '/searchEventName': searchEventNameRouter,
     '/searchCardName': searchCardNameRouter,

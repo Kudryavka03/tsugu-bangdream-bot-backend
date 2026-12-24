@@ -1,5 +1,10 @@
+import os from 'os';
+
+const cpuCount = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+const defaultSkiaThreads = Math.min(8, Math.max(4, Math.floor(cpuCount / 2)));
+
 process.env.UV_THREADPOOL_SIZE ||= '8';
-process.env.SKIA_CANVAS_THREADS ||= '2';
+process.env.SKIA_CANVAS_THREADS ||= String(defaultSkiaThreads);
 
 import { Canvas } from "skia-canvas";
 

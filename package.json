@@ -25,7 +25,7 @@
     "preteam:server": "npm run team:prepare",
     "team:server": "cargo run --release --locked --manifest-path team-server/Cargo.toml",
     "team:smoke": "node team-server/smoke.cjs",
-    "start": "set \"UV_THREADPOOL_SIZE=8\" && set \"SKIA_CANVAS_THREADS=2\" && ts-node -r tsconfig-paths/register src/boot.ts",
+    "start": "set \"UV_THREADPOOL_SIZE=8\" && ts-node -r tsconfig-paths/register src/boot.ts",
     "esm": "set \"UV_THREADPOOL_SIZE=8\" && node --loader ts-node/esm -r tsconfig-paths/register src/app.ts",
     "start2": "node dist/boot.js",
     "cpu": "set \"UV_THREADPOOL_SIZE=8\" && node --inspect-brk -r ts-node/register -r tsconfig-paths/register src/app.ts",

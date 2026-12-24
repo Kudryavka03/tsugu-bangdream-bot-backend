@@ -402,65 +402,103 @@ export function clearMeasureCache(immediately:boolean = false){
     str += ('Size of draw Text Measure Text Cache:' + dtmtc+'\n')
     return str
 }
-export function measureTextWithImagesHeight({
-    textSize = 40,
-    maxWidth,
-    lineHeight = textSize * 4 / 3,
-    content,
-    spacing = textSize / 3,
-    font = 'old',
-}: TextWithImagesOptions): number {
-    const wrappedText = warpTextWithImages({ textSize, maxWidth, content, spacing, font });
-    return Math.floor(Math.max(lineHeight, wrappedText.reduce((height, line) => height + getInlineLineHeight(line, lineHeight), 0)));
+export interface TextWithImagesLayout {
+    wrappedText: Array<Array<string | Image | Canvas>>;
+    lineHeights: number[];
+    rawHeight: number;
+    width: number;
+    height: number;
+    textSize: number;
+    spacing: number;
+    color: string;
+    font: "default" | "old";
 }
 
-// 画文字包含图片
-export function drawTextWithImages({
+export function layoutTextWithImages({
     textSize = 40,
     maxWidth,
     lineHeight = textSize * 4 / 3,
     content,
     spacing = textSize / 3,
     color = GUIDE_THEME.text,
-    font = 'old'
-}: TextWithImagesOptions) {
+    font = 'old',
+}: TextWithImagesOptions): TextWithImagesLayout {
     const wrappedText = warpTextWithImages({ textSize, maxWidth, content, spacing, font });
     const lineHeights = wrappedText.map(line => getInlineLineHeight(line, lineHeight));
-    let width = wrappedText.length ? maxWidth : 1;
+    let rawWidth = wrappedText.length ? maxWidth : 1;
     if (wrappedText.length === 1) {
         const measureCtx = getFontCanvasCtxFromPool(setFontStyleArgs(textSize, font));
-        width = wrappedText[0].reduce((sum, item) => sum + spacing + (typeof item === 'string'
+        rawWidth = wrappedText[0].reduce((sum, item) => sum + spacing + (typeof item === 'string'
             ? cachedMeasureText(measureCtx, item, textSize, font)
             : getInlineImageWidth(item, textSize)), 0) - spacing;
     }
-    const height = Math.max(lineHeight, lineHeights.reduce((sum, line) => sum + line, 0));
-    const canvas = new Canvas(Math.max(1, Math.ceil(width)), Math.max(1, Math.round(height)));
-    const ctx = canvas.getContext('2d');
-    ctx.textBaseline = 'alphabetic'
-    setFontStyle(ctx, textSize, font);
-    ctx.fillStyle = color;
+    const rawHeight = Math.max(lineHeight, lineHeights.reduce((sum, line) => sum + line, 0));
+    return {
+        wrappedText,
+        lineHeights,
+        rawHeight,
+        width: Math.max(1, Math.ceil(rawWidth)),
+        height: Math.max(1, Math.round(rawHeight)),
+        textSize,
+        spacing,
+        color,
+        font,
+    };
+}
+
+export function measureTextWithImagesHeight(options: TextWithImagesOptions): number {
+    return Math.floor(layoutTextWithImages(options).rawHeight);
+}
+
+/**
+ * Draws pre-laid-out or inline text+images directly onto an existing CanvasRenderingContext2D
+ * without allocating an intermediate Skia Canvas.
+ */
+export function drawTextWithImagesToCtx(
+    ctx: CanvasRenderingContext2D,
+    dx: number,
+    dy: number,
+    layoutOrOptions: TextWithImagesLayout | TextWithImagesOptions,
+): { width: number; height: number } {
+    const layout = 'wrappedText' in layoutOrOptions
+        ? layoutOrOptions
+        : layoutTextWithImages(layoutOrOptions);
+    ctx.save();
+    ctx.translate(Math.round(dx), Math.round(dy));
+    ctx.textBaseline = 'alphabetic';
+    setFontStyle(ctx, layout.textSize, layout.font);
+    ctx.fillStyle = layout.color;
     let top = 0;
-    for (const [index, line] of wrappedText.entries()) {
-        const centerY = top + lineHeights[index] / 2;
+    for (const [index, line] of layout.wrappedText.entries()) {
+        const centerY = top + layout.lineHeights[index] / 2;
         let x = 0;
         for (const item of line) {
             if (typeof item === 'string') {
-                ctx.fillText(item, x, centerY + textSize / 3);
-                x += cachedMeasureText(ctx, item, textSize, font);
+                ctx.fillText(item, x, centerY + layout.textSize / 3);
+                x += cachedMeasureText(ctx, item, layout.textSize, layout.font);
             } else {
-                const itemWidth = getInlineImageWidth(item, textSize);
+                const itemWidth = getInlineImageWidth(item, layout.textSize);
                 const left = Math.round(x);
                 if (item instanceof Canvas) {
                     drawChild(ctx, item, left, Math.round(centerY - item.height / 2));
                 } else {
-                    drawCrispImage(ctx, item, left, Math.round(centerY - textSize / 2), Math.max(1, Math.round(itemWidth)), Math.max(1, Math.round(textSize)));
+                    drawCrispImage(ctx, item, left, Math.round(centerY - layout.textSize / 2), Math.max(1, Math.round(itemWidth)), Math.max(1, Math.round(layout.textSize)));
                 }
                 x += itemWidth;
             }
-            if (x !== 0) x += spacing;
+            if (x !== 0) x += layout.spacing;
         }
-        top += lineHeights[index];
+        top += layout.lineHeights[index];
     }
+    ctx.restore();
+    return { width: layout.width, height: layout.height };
+}
+
+// 画文字包含图片
+export function drawTextWithImages(options: TextWithImagesOptions) {
+    const layout = layoutTextWithImages(options);
+    const canvas = new Canvas(layout.width, layout.height);
+    drawTextWithImagesToCtx(canvas.getContext('2d'), 0, 0, layout);
     return canvas;
 }
 

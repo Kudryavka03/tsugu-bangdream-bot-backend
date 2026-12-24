@@ -24,6 +24,10 @@ export function runWithRenderScope<T>(fn: () => Promise<T>, options?: ResampleSc
     return renderScopeStorage.run({ images: new Map() }, wrapped);
 }
 
+export function getScopedImage(key: string): Promise<Image> | undefined {
+    return renderScopeStorage.getStore()?.images.get(key);
+}
+
 export function loadImageScoped(key: string, loadBuffer: () => Promise<Buffer>): Promise<Image> {
     const store = renderScopeStorage.getStore();
     const scopedHit = store?.images.get(key);

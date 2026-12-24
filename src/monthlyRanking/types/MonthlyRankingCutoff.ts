@@ -125,7 +125,7 @@ export class MonthlyRankingCutoff {
             return;
         }
 
-        this.cutoffs = cutoffData.cutoffs as { time: number, ep: number }[];
+        this.cutoffs = (cutoffData.cutoffs ?? []).map(point => ({ ...point })) as { time: number, ep: number }[];
         if (this.cutoffs.length === 0) {
             this.latestCutoff = { time: this.startAt, ep: 0 };
             this.isInitfull = true;
@@ -286,6 +286,7 @@ export class MonthlyRankingCutoff {
 
     preProcessCutoff(){ // 数据预处理
         if (this.status == "ended"){
+            if (!this.cutoffs || this.cutoffs.length === 0) return;
             let finalValue = this.cutoffs.at(-1).ep
             for(let i = this.cutoffs.length-1;i>0;i--){
                 if (this.cutoffs[i].time > this.endAt){

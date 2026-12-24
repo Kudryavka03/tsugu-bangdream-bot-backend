@@ -218,7 +218,7 @@ export class Cutoff {
     }
     private applyCutoffs(points: { time: number, ep: number }[]) {
         this.isExist = true;
-        this.cutoffs = points
+        this.cutoffs = points.map(point => ({ ...point }))
         if (this.cutoffs.length == 0) {
             const event = new Event(this.eventId)
             this.latestCutoff = { time: Number.isFinite(this.startAt) ? this.startAt : event.startAt[this.server], ep: 0 }
@@ -380,6 +380,7 @@ export class Cutoff {
     }
     preProcessCutoff(){ // 数据预处理
         if (this.status == "ended"){
+            if (!this.cutoffs || this.cutoffs.length === 0) return;
             //console.log('预处理啊开始')
             let finalValue = this.cutoffs.at(-1).ep
             //console.log(finalValue)

@@ -107,6 +107,22 @@ export function runWithLanczosResample<T>(fn: () => Promise<T>, outputScale = 1)
     return runWithResampleScope(fn, { crisp: false, outputScale });
 }
 
+export type ResampleKernelName = 'cubic085' | 'lanczos2' | 'lanczos3';
+
+/**
+ * Active default resampling kernel for the JS/WASM fallback (mirrors
+ * `ACTIVE_RESAMPLE_KERNEL` in `skia-canvas-tsugu/src/lanczos.rs`).
+ * Lanczos-2 and Lanczos-3 are retained here for comparison and easy switching.
+ */
+export const ACTIVE_RESAMPLE_KERNEL: ResampleKernelName = 'cubic085';
+
+function keysCubic085(x: number): number {
+    const ax = Math.abs(x);
+    if (ax < 1) return 1.15 * ax * ax * ax - 2.15 * ax * ax + 1;
+    if (ax < 2) return -0.85 * ax * ax * ax + 4.25 * ax * ax - 6.8 * ax + 3.4;
+    return 0;
+}
+
 function lanczos2(x: number): number {
     const ax = Math.abs(x);
     if (ax < 1e-7) return 1;
@@ -114,6 +130,30 @@ function lanczos2(x: number): number {
     const pix = Math.PI * ax;
     const pix2 = pix * 0.5;
     return (Math.sin(pix) * Math.sin(pix2)) / (pix * pix2);
+}
+
+function lanczos3(x: number): number {
+    const ax = Math.abs(x);
+    if (ax < 1e-7) return 1;
+    if (ax >= 3) return 0;
+    const pix = Math.PI * ax;
+    const pix3 = pix / 3;
+    return (Math.sin(pix) * Math.sin(pix3)) / (pix * pix3);
+}
+
+export function getResampleKernelSupport(kernel: ResampleKernelName = ACTIVE_RESAMPLE_KERNEL): number {
+    return kernel === 'lanczos3' ? 3 : 2;
+}
+
+export function evalResampleKernel(kernel: ResampleKernelName, x: number): number {
+    switch (kernel) {
+        case 'cubic085':
+            return keysCubic085(x);
+        case 'lanczos2':
+            return lanczos2(x);
+        case 'lanczos3':
+            return lanczos3(x);
+    }
 }
 
 function detectOpaque(rawBuf: Uint8Array): boolean {
@@ -176,8 +216,9 @@ function buildAxisKernelQ14(
     phys1: number,
     intStart: number,
     outLen: number,
+    kernel: ResampleKernelName = ACTIVE_RESAMPLE_KERNEL,
 ): AxisKernelQ14 {
-    const cacheKey = `${Math.round(srcStart * 16)},${Math.round(srcSpan * 16)},${srcLimit}:${Math.round((phys0 - intStart) * 256)},${Math.round((phys1 - phys0) * 256)},${outLen}`;
+    const cacheKey = `${kernel}:${Math.round(srcStart * 16)},${Math.round(srcSpan * 16)},${srcLimit}:${Math.round((phys0 - intStart) * 256)},${Math.round((phys1 - phys0) * 256)},${outLen}`;
     const hit = axisKernelCache.get(cacheKey);
     if (hit) {
         axisKernelCache.delete(cacheKey);
@@ -188,7 +229,7 @@ function buildAxisKernelQ14(
     const physSpan = Math.max(1e-6, phys1 - phys0);
     const scale = physSpan / srcSpan;
     const filterScale = Math.min(1, scale);
-    const support = 2 / filterScale;
+    const support = getResampleKernelSupport(kernel) / filterScale;
     const minIdx = Math.max(0, Math.floor(srcStart));
     const maxIdx = Math.min(srcLimit - 1, Math.max(minIdx, Math.ceil(srcStart + srcSpan) - 1));
     const maxTapsPerOut = Math.ceil(support * 2) + 3;
@@ -227,7 +268,7 @@ function buildAxisKernelQ14(
         let sumW = 0;
         let count = 0;
         for (let i = tapStart; i <= tapEnd; i++) {
-            const w = lanczos2(((i + 0.5) - centerSrc) * filterScale);
+            const w = evalResampleKernel(kernel, ((i + 0.5) - centerSrc) * filterScale);
             if (Math.abs(w) < 1e-7) continue;
             const clamped = i < minIdx ? minIdx : i > maxIdx ? maxIdx : i;
             if (count > 0 && tempIndices[cursor + count - 1] === clamped) {
@@ -261,7 +302,7 @@ function buildAxisKernelQ14(
         cursor += count;
     }
 
-    const kernel: AxisKernelQ14 = {
+    const axisKernel: AxisKernelQ14 = {
         offsets,
         counts,
         indices: tempIndices.subarray(0, cursor),
@@ -275,8 +316,8 @@ function buildAxisKernelQ14(
         const oldest = axisKernelCache.keys().next().value;
         if (oldest !== undefined) axisKernelCache.delete(oldest);
     }
-    axisKernelCache.set(cacheKey, kernel);
-    return kernel;
+    axisKernelCache.set(cacheKey, axisKernel);
+    return axisKernel;
 }
 
 /** Pure-JS Q14 Ring-Buffer fallback (used only if >64MB workspace or non-SIMD platform). */

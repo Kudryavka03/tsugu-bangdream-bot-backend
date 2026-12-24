@@ -2,7 +2,7 @@ import { Canvas, Image } from 'skia-canvas'
 import { outputFinalBuffer } from '@/image/output'
 import { Server } from '@/types/Server'
 import { Player } from '@/types/Player';
-import { drawPlayerDetailBlockWithIllust } from '@/components/dataBlock/playerDetail'
+import { drawPlayerDetailBlockWithIllust, PLAYER_DETAIL_CANVAS_WIDTH } from '@/components/dataBlock/playerDetail'
 import { assetsRootPath, serverNameFullList } from '@/config'
 import * as path from 'path'
 import { drawPlayerCardInList } from '@/components/list/playerCardIconList'
@@ -14,6 +14,8 @@ import { drawPlayerDifficultyDetailInList } from '@/components/list/difficultyDe
 import { drawCharacterRankInList } from '@/components/list/characterDetail'
 import { loadImageFromPath } from '@/image/utils';
 import { runWithRenderScope } from '@/image/renderScope';
+import { drawChild } from '@/image/resample';
+import { inheritSurfaceDecorations } from '@/image/surfaceShadow';
 import { Stat } from '@/types/Card';
 
 let BGDefaultImage: Image
@@ -163,7 +165,15 @@ export async function drawPlayerDetail(playerId: number, mainServer: Server, use
             all.push(results[0])
         }
         const listImage = await drawDatablock({ list })
-        all.push(listImage)
+        if (listImage.width < PLAYER_DETAIL_CANVAS_WIDTH) {
+            const wrapped = new Canvas(PLAYER_DETAIL_CANVAS_WIDTH, listImage.height)
+            const offsetX = Math.round((PLAYER_DETAIL_CANVAS_WIDTH - listImage.width) / 2)
+            drawChild(wrapped.getContext('2d'), listImage, offsetX, 0)
+            inheritSurfaceDecorations(wrapped, listImage, offsetX, 0)
+            all.push(wrapped)
+        } else {
+            all.push(listImage)
+        }
         const buffer = await outputFinalBuffer({
             imageList: all,
             useEasyBG: useEasyBG,

@@ -1,5 +1,5 @@
 import { callAPIAndCacheResponse } from '@/api/getApi';
-import { downloadFile, existLocalCache } from '@/api/downloadFile';
+import { downloadFile, tryReadLocalCache } from '@/api/downloadFile';
 import { Bestdoriurl, globalDefaultServer } from '@/config';
 import mainAPI from '@/types/_Main';
 import { Server, getServerByPriority } from '@/types/Server';
@@ -55,20 +55,19 @@ export class Costume {
         var server = getServerByPriority(this.publishedAt, displayedServerList)
         var url = `${Bestdoriurl}/assets/${Server[server]}/characters/livesd/${flags}_rip/sdchara.png`
         var url2 = `${Bestdoriurl}/assets/${Server[server]}/characters/livesd/${this.sdResourceName2}_rip/sdchara.png`
-        var hasCacheName = existLocalCache([url,url2])
-        var sdCharaBuffer = null
-        if (hasCacheName){
-            sdCharaBuffer = await downloadFile(hasCacheName)
-        }else{
-            try{
-                sdCharaBuffer = await downloadFile(url,false)
-            }
-            catch{
-                if (!url2.includes("undefined")){
-                    sdCharaBuffer = await downloadFile(url2)
-                }else{
-                    sdCharaBuffer = assetErrorImageBuffer
-                }
+        const cachedBuf = (await tryReadLocalCache(url))
+            ?? (!url2.includes('undefined') ? await tryReadLocalCache(url2) : null);
+        if (cachedBuf) {
+            return await loadImage(cachedBuf);
+        }
+        let sdCharaBuffer: Buffer;
+        try {
+            sdCharaBuffer = await downloadFile(url, false);
+        } catch {
+            if (!url2.includes("undefined")) {
+                sdCharaBuffer = await downloadFile(url2);
+            } else {
+                sdCharaBuffer = assetErrorImageBuffer;
             }
         }
         return await loadImage(sdCharaBuffer)

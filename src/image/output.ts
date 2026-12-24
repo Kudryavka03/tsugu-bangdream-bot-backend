@@ -7,6 +7,8 @@ var useGpu = false  // 控制是否使用GPU
 /** JPEG 色度降采样像素阈值（超过 5.0 MPx 才启用 4:2:0 降采样，不超过的不降采样） */
 export const JPEG_DOWNSAMPLE_PIXEL_THRESHOLD = 5_000_000;
 export const ESTIMATED_5MB_PIXEL_THRESHOLD = JPEG_DOWNSAMPLE_PIXEL_THRESHOLD;
+/** highClarity 中小图（<= 5.0 MPx）使用的 JPEG 质量 */
+export const HIGH_CLARITY_SMALL_JPEG_QUALITY = 0.85;
 /** 绘制阶段像素上限，超出时在分配画布前按比例降分辨率绘制，兼顾体积与内存性能 */
 export const MAX_PRE_ENCODE_PIXELS = 42_000_000;
 
@@ -31,9 +33,10 @@ export function resolveJpegEncodeOptions(
     pixels: number,
     highClarity = false,
 ): { quality: number; downsample: boolean } {
+    const useHighClaritySmall = highClarity && pixels <= JPEG_DOWNSAMPLE_PIXEL_THRESHOLD;
     return {
-        quality: getJpegQuality(pixels),
-        downsample: highClarity ? pixels > JPEG_DOWNSAMPLE_PIXEL_THRESHOLD : true,
+        quality: useHighClaritySmall ? HIGH_CLARITY_SMALL_JPEG_QUALITY : getJpegQuality(pixels),
+        downsample: !useHighClaritySmall,
     };
 }
 
@@ -50,7 +53,7 @@ export var outputFinalCanv = async function ({ imageList,
 }: outputFinalOptions
 ): Promise<Canvas> {
     //console.log(imageList)
-    const componentGap = 34
+    const componentGap = 30
     let allH = 30
     if (startWithSpace) {
         allH += 50

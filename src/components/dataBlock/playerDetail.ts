@@ -10,6 +10,9 @@ import { getIcon } from '@/types/Server';
 import { drawDecoratedImage, registerLogicalHeight, SURFACE_SHADOW_PADDING } from '@/image/surfaceShadow';
 import { drawCrispImage } from '@/image/resample';
 
+export const PLAYER_DETAIL_CANVAS_WIDTH = 1024;
+export const PLAYER_DETAIL_CONTENT_OFFSET_X = 12;
+
 export async function drawPlayerDetailBlockWithIllust(player: Player): Promise<Canvas> {
     var list: Array<Canvas | Image> = []
 
@@ -69,13 +72,15 @@ export async function drawPlayerDetailBlockWithIllust(player: Player): Promise<C
     //最终绘图
     var titleImage = drawTitle('查询', '玩家信息')
     const [resolvedTitleImage, resolvedDataBlock] = await Promise.all([titleImage, dataBlock])
-    const logicalHeight = 900 + resolvedDataBlock.height
-    const shadowOverflow = SURFACE_SHADOW_PADDING
-    var canvas = new Canvas(1000, logicalHeight + shadowOverflow)
-    var ctx = canvas.getContext('2d')
-    drawCrispImage(ctx, illust, 0, 0, 1000, 1000)
-    ctx.drawImage(resolvedTitleImage, 0, 0)
-    drawDecoratedImage(ctx, resolvedDataBlock, 0, 900)
+    const trimSize = PLAYER_DETAIL_CANVAS_WIDTH;
+    const nameBlockY = 924;
+    const logicalHeight = nameBlockY + resolvedDataBlock.height;
+    const shadowOverflow = SURFACE_SHADOW_PADDING;
+    var canvas = new Canvas(PLAYER_DETAIL_CANVAS_WIDTH, logicalHeight + shadowOverflow);
+    var ctx = canvas.getContext('2d');
+    drawCrispImage(ctx, illust, 0, 0, trimSize, trimSize);
+    ctx.drawImage(resolvedTitleImage, PLAYER_DETAIL_CONTENT_OFFSET_X, 0);
+    drawDecoratedImage(ctx, resolvedDataBlock, PLAYER_DETAIL_CONTENT_OFFSET_X, nameBlockY);
 
     // Preserve the original layout height while keeping enough transparent
     // pixels for the guide's wider lower shadow to remain visible.

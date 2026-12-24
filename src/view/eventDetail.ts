@@ -32,7 +32,8 @@ import { LRUCacheAny } from '@/LRUCache';
 import { runWithRenderScope } from '@/image/renderScope';
 
 let endedEventGachaCacheRef: object | null = null;
-const endedEventGachaIdsCache = new LRUCacheAny(500);
+let endedEventCardsCacheRef: object | null = null;
+const endedEventGachaIdsCache = new LRUCacheAny(2000);
 
 export async function drawEventDetail(eventId: number, displayedServerList: Server[] = globalDefaultServer, useEasyBG: boolean, compress: boolean, mainServer?: Server, feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
     return runWithRenderScope(() => drawEventDetailInner(eventId, displayedServerList, useEasyBG, compress, mainServer, feverSkill));
@@ -547,15 +548,19 @@ export async function getEventGachaAndCardList(event: Event, mainServer: Server,
     if (event.startAt[mainServer] == null) {
         return { gachaCardList: [], gachaList: [] }
     }
-    const gachasObj = mainAPI['gachas'];
-    if (gachasObj !== endedEventGachaCacheRef) {
-        endedEventGachaCacheRef = gachasObj;
+    const gachasObj = mainAPI['gacha'];
+    const cardsObj = mainAPI['cards'];
+    if (gachasObj !== endedEventGachaCacheRef || cardsObj !== endedEventCardsCacheRef) {
+        endedEventGachaCacheRef = gachasObj ?? null;
+        endedEventCardsCacheRef = cardsObj ?? null;
         endedEventGachaIdsCache.clear();
     }
     const endAtMs = Number(event.endAt[mainServer]);
     const isEndedEvent = useCache && Number.isFinite(endAtMs) && endAtMs > 0 && endAtMs < Date.now();
+    const hasGachaCatalog = Boolean(gachasObj && typeof gachasObj === 'object' && Object.keys(gachasObj).length > 0);
+    const canUseEndedCache = isEndedEvent && hasGachaCatalog;
     const endedKey = `${event.eventId}:${mainServer}`;
-    if (isEndedEvent && endedEventGachaIdsCache.has(endedKey)) {
+    if (canUseEndedCache && endedEventGachaIdsCache.has(endedKey)) {
         const cached = endedEventGachaIdsCache.get(endedKey) as { gachaIds: number[]; cardIds: number[] };
         return {
             gachaCardList: cached.cardIds.map(id => new Card(id)),
@@ -635,7 +640,7 @@ export async function getEventGachaAndCardList(event: Event, mainServer: Server,
             return a.gachaId - b.gachaId
         }
     })
-    if (isEndedEvent) {
+    if (canUseEndedCache) {
         endedEventGachaIdsCache.set(endedKey, {
             gachaIds: gachaList.map(g => g.gachaId),
             cardIds: gachaCardList.map(c => c.cardId),

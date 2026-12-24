@@ -1,7 +1,7 @@
 import * as path from 'path';
 import { cacheRootPath } from '@/config';
 import { getCacheDirectory, getFileNameFromUrl, resolveCachePath } from '@/api/utils';
-import { download, getPendingDownload } from '@/api/downloader';
+import { download, fileExists, getPendingDownload } from '@/api/downloader';
 import { Buffer } from 'buffer';
 import { assetErrorImageBuffer } from '@/image/utils';
 import { logger } from '@/logger';
@@ -159,14 +159,34 @@ async function downloadFile(url: string, IgnoreErr: boolean = true, overwrite = 
     throw errInfo;
   
 }
-export  function existLocalCache(url:string[]):string{
-  for(let u of url){
-    if (u.includes("undefined")) continue
-    const cacheDir = getCacheDirectory(u);
-    const fileName = getFileNameFromUrl(u);
-    const cacheFilePath = path.join(cacheDir || '', `${fileName || ''}`);
-    if (fs.existsSync(cacheFilePath)) return  u
+export async function tryReadLocalCache(url: string): Promise<Buffer | null> {
+  ensureNegCacheLoaded();
+  if (!url || url.includes('undefined') || getPendingDownload(url)) {
+    return null;
   }
-  return null
+  const { fullPath } = resolveCachePath(url);
+  if (!fullPath) {
+    return null;
+  }
+  try {
+    const cachedData = await fs.promises.readFile(fullPath);
+    if (cachedData.length >= htmlSignature.length && cachedData.subarray(0, htmlSignature.length).equals(htmlSignature)) {
+      await fs.promises.unlink(fullPath).catch(() => {});
+      recordNegativeUrl(url, true);
+      return null;
+    }
+    return cachedData;
+  } catch {
+    return null;
+  }
+}
+
+export async function existLocalCache(url: string[]): Promise<string | null> {
+  for (const u of url) {
+    if (u.includes('undefined')) continue;
+    const { fullPath } = resolveCachePath(u);
+    if (fullPath && await fileExists(fullPath)) return u;
+  }
+  return null;
 }
 export { downloadFile };

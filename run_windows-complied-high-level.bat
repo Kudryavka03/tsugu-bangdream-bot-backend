@@ -1,6 +1,5 @@
 @echo off
 chcp 10000
-set "SKIA_CANVAS_THREADS=2"
 
 :loop
 

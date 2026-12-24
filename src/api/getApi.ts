@@ -1,4 +1,4 @@
-import { getJsonAndSave, getJsonAndSaveIncremental, type IncrementalMergeHooks } from '@/api/downloader';
+import { fileExists, getJsonAndSave, getJsonAndSaveIncremental, type IncrementalMergeHooks } from '@/api/downloader';
 import { getCacheDirectory, getFileNameFromUrl } from '@/api/utils';
 import { HhwxPlayerRateLimitError, requestHhwxPlayer } from '@/api/hhwxPlayerRateLimit';
 import { getCutoffManagerUrl } from '@/config';
@@ -102,15 +102,13 @@ async function callAPIAndCacheResponseF(
   // 当isForceUseCache为true的时候，rtLevel将会被无视
   if (rtLevel == 2) {
     let pathName = path.join(cacheDir, `${fileName}.etag`)
-    try{
-      if (fs.existsSync(pathName)){
-        fs.rmSync(pathName)  // 删除eTag强制更新缓存
-      }
+    try {
+      fs.rmSync(pathName, { force: true }) // 删除eTag强制更新缓存（同步执行以先于并发的 rtLevel=0 后台刷新读取 .etag）
     }
-    catch{
+    catch {
       logger('callAPIAndCacheResponseF',`删除eTag ${pathName} 失败！`)
     }
-    rtLevel =1
+    rtLevel = 1
   }
   for (let attempt = 0; attempt < retryCount; attempt++) {
     
@@ -171,7 +169,7 @@ export async function existLocalCache(url:string){
     const cacheDir = getCacheDirectory(url);
     const fileName = getFileNameFromUrl(url);
     const cacheFilePath = path.join(cacheDir || '', `${fileName || ''}`);
-    return fs.existsSync(cacheFilePath)
+    return fileExists(cacheFilePath)
 }
 
 function sleep(ms: number): Promise<void> {

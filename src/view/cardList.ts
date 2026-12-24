@@ -7,7 +7,8 @@ import { drawCardIconInto } from "@/components/card"
 import { drawDatablockHorizontal } from '@/components/dataBlock';
 import { drawTitle } from '@/components/title';
 import { outputFinalBuffer } from '@/image/output'
-import { drawCrispImage, runWithCrispResample } from '@/image/resample'
+import { createPageEncodePipeline } from '@/image/pageEncodePipeline'
+import { drawCrispImage } from '@/image/resample'
 import { Server } from '@/types/Server'
 import { globalDefaultServer } from '@/config';
 
@@ -49,7 +50,7 @@ export async function drawCardList(matches: FuzzySearchResult, displayedServerLi
     const render = (checkpoint?: QueryListCheckpoint) => runWithRenderScope(() =>
         tempCardList.length === 1
             ? drawCardDetail(tempCardList[0].cardId, displayedServerList, useEasyBG, compress)
-            : runWithCrispResample(() => renderCardGrid(tempCardList, compress, after_training, checkpoint, prioritizeQuery))
+            : renderCardGrid(tempCardList, compress, after_training, checkpoint, prioritizeQuery)
     );
     return prioritizeQuery ? scheduleQueryList(tempCardList.length, render) : render();
 }
@@ -99,12 +100,44 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
         const gridWidth = attributeWidths.reduce((width, colW) => width + colW, characterIconWidth + gridHorizontalPadding);
 
         if (paginateBeforeDrawing && gridWidth > maxWidth) {
-            const output: Array<Buffer | string> = ['卡牌列表过长，已经拆分输出'];
-            for (let pageIdx = 0; pageIdx < attributeRows.length; pageIdx++) {
-                if (checkpoint) await checkpoint();
-                output.push(await renderAttributePage(attributeRows[pageIdx], attributeWidths[pageIdx]));
+            const totalHeight = Math.max(140, characterIdList.length * 140);
+            const avatarColumn = new Canvas(characterIconWidth, totalHeight);
+            const avatarCtx = avatarColumn.getContext('2d');
+            const pipeline = createPageEncodePipeline<Buffer>();
+            try {
+                const avatarSettled = await Promise.allSettled(
+                    characterIdList.map((id, idx) =>
+                        runRow(() => drawCharacterIconInto(avatarCtx, idx * 140, id))
+                    )
+                );
+                for (const result of avatarSettled) {
+                    if (result.status === 'rejected') throw result.reason;
+                }
+                for (let pageIdx = 0; pageIdx < attributeRows.length; pageIdx++) {
+                    await pipeline.waitForSlot();
+                    if (checkpoint) await checkpoint();
+                    const { page, canvases } = await buildAttributePage(avatarColumn, attributeRows[pageIdx], attributeWidths[pageIdx]);
+                    try {
+                        if (checkpoint) await checkpoint();
+                    } catch (err) {
+                        for (const canvas of canvases.reverse()) canvas.getContext('2d').reset();
+                        throw err;
+                    }
+                    pipeline.enqueue(
+                        () => outputFinalBuffer({ imageList: [page], useEasyBG: true, compress, highClarity: true, releaseCanvasAfterEncode: true }),
+                        () => {
+                            for (const canvas of canvases.reverse()) canvas.getContext('2d').reset();
+                        },
+                    );
+                }
+                const buffers = await pipeline.finish();
+                return ['卡牌列表过长，已经拆分输出', ...buffers];
+            } catch (err) {
+                await pipeline.drain();
+                throw err;
+            } finally {
+                avatarColumn.getContext('2d').reset();
             }
-            return output;
         }
 
         const totalHeight = Math.max(140, characterIdList.length * 140);
@@ -135,20 +168,41 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
         const tempAttributeImageList: Canvas[] = [characterIconImage, ...attributeCanvases];
         const width = tempAttributeImageList.reduce((sum, image) => sum + image.width, gridHorizontalPadding);
         if (width > maxWidth) {
-            const tempImageList: Array<Buffer | string> = ['卡牌列表过长，已经拆分输出'];
-            for (const tempCanv of attributeCanvases) {
-                if (checkpoint) await checkpoint();
-                const block = await drawDatablockHorizontal({ list: [characterIconImage, tempCanv] });
-                if (checkpoint) await checkpoint();
-                const buffer = await outputFinalBuffer({
-                    imageList: [block],
-                    useEasyBG: true,
-                    compress: compress,
-                    highClarity: true,
-                });
-                tempImageList.push(buffer);
+            const pipeline = createPageEncodePipeline<Buffer>();
+            try {
+                for (const tempCanv of attributeCanvases) {
+                    await pipeline.waitForSlot();
+                    if (checkpoint) await checkpoint();
+                    const block = await drawDatablockHorizontal({ list: [characterIconImage, tempCanv] });
+                    try {
+                        if (checkpoint) await checkpoint();
+                    } catch (err) {
+                        block.getContext('2d').reset();
+                        throw err;
+                    }
+                    pipeline.enqueue(
+                        () => outputFinalBuffer({
+                            imageList: [block],
+                            useEasyBG: true,
+                            compress: compress,
+                            highClarity: true,
+                            releaseCanvasAfterEncode: true,
+                        }),
+                        () => {
+                            block.getContext('2d').reset();
+                            tempCanv.getContext('2d').reset();
+                        },
+                    );
+                }
+                const buffers = await pipeline.finish();
+                return ['卡牌列表过长，已经拆分输出', ...buffers];
+            } catch (err) {
+                await pipeline.drain();
+                throw err;
+            } finally {
+                characterIconImage.getContext('2d').reset();
+                for (const c of attributeCanvases) c.getContext('2d').reset();
             }
-            return tempImageList;
         }
         if (checkpoint) await checkpoint();
         const [titleImage, cardListImage] = await Promise.all([
@@ -214,7 +268,7 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
         return [buffer];
     }
 
-    async function renderAttributePage(cardRows: Card[][], colWidth: number): Promise<Buffer> {
+    async function buildAttributePage(avatarColumn: Canvas, cardRows: Card[][], colWidth: number): Promise<{ page: Canvas; canvases: Canvas[] }> {
         const canvases: Canvas[] = [];
         const keep = (canvas: Canvas) => {
             canvases.push(canvas);
@@ -222,9 +276,7 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
         };
         try {
             const totalHeight = Math.max(140, characterIdList.length * 140);
-            const avatarColumn = keep(new Canvas(characterIconWidth, totalHeight));
             const cardColumn = keep(new Canvas(colWidth, totalHeight));
-            const avatarCtx = avatarColumn.getContext('2d');
             const cardCtx = cardColumn.getContext('2d');
 
             const rowTasks = cardRows.map((cards, idx) =>
@@ -232,19 +284,16 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
                     ? runRow(() => drawCardListLineInto(cardCtx, idx * 140, cards, afterTraining, checkpoint))
                     : Promise.resolve()
             );
-            const avatarTasks = characterIdList.map((id, idx) =>
-                runRow(() => drawCharacterIconInto(avatarCtx, idx * 140, id))
-            );
-            const settled = await Promise.allSettled([...rowTasks, ...avatarTasks]);
+            const settled = await Promise.allSettled(rowTasks);
             for (const result of settled) {
                 if (result.status === 'rejected') throw result.reason;
             }
             if (checkpoint) await checkpoint();
             const page = keep(await drawDatablockHorizontal({ list: [avatarColumn, cardColumn] }));
-            if (checkpoint) await checkpoint();
-            return await outputFinalBuffer({ imageList: [page], useEasyBG: true, compress, highClarity: true, releaseCanvasAfterEncode: true });
-        } finally {
+            return { page, canvases };
+        } catch (err) {
             for (const canvas of canvases.reverse()) canvas.getContext('2d').reset();
+            throw err;
         }
     }
 }

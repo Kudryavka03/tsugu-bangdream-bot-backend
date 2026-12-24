@@ -9,6 +9,7 @@ import { drawScheduleTitle } from '@/components/title';
 import { stackImage } from '@/components/utils';
 import { drawDottedLine } from '@/image/dottedLine';
 import { MAX_PRE_ENCODE_PIXELS, outputFinalBuffer } from '@/image/output';
+import { createPageEncodePipeline } from '@/image/pageEncodePipeline';
 import { loadImageScoped, runWithRenderScope } from '@/image/renderScope';
 import { drawCrispImage } from '@/image/resample';
 import { getLogicalHeight, roundedRectPath } from '@/image/surfaceShadow';
@@ -576,69 +577,85 @@ export async function drawStampList(
 
         const output: Array<Buffer | string> = [];
         const releaseAfterEncode = pages.length > 1;
+        const pipeline = createPageEncodePipeline<Buffer>();
 
-        for (const [pageIdx, page] of pages.entries()) {
-            const pageTitle = pages.length === 1
-                ? title
-                : await drawScheduleTitle('Stamp List', `表情列表 ${pageIdx + 1}/${pages.length}（${summaryText}）`);
-            const allSectionCanvases: Canvas[] = [];
-            const renderedColumns: Canvas[] = [];
-            const dividerCanvases: Canvas[] = [];
-            let body: Canvas | undefined;
-            let pageTips: Canvas = tips;
-            try {
-                for (const column of page.columns) {
-                    const sectionCanvases = await Promise.all(
-                        column.sections.map(section =>
-                            renderStampSection(section, characterIcons, fetchFile, limit, Boolean(options.strictServer), options.preferredServer),
-                        ),
-                    );
-                    allSectionCanvases.push(...sectionCanvases);
-                    renderedColumns.push(drawStampColumn(sectionCanvases, column.width));
-                }
-
-                const actualPageHeight = Math.max(1, ...renderedColumns.map(col => col.height));
-                const columnElements: Canvas[] = [];
-                for (const [colIdx, colCanvas] of renderedColumns.entries()) {
-                    if (colIdx > 0) {
-                        const divider = drawDottedLine({
-                            width: 30,
-                            height: actualPageHeight,
-                            startX: 15,
-                            startY: 5,
-                            endX: 15,
-                            endY: actualPageHeight - 5,
-                            radius: 2,
-                            gap: 10,
-                            color: '#a8a8a8',
-                        });
-                        dividerCanvases.push(divider);
-                        columnElements.push(divider);
+        try {
+            for (const [pageIdx, page] of pages.entries()) {
+                await pipeline.waitForSlot();
+                const pageTitle = pages.length === 1
+                    ? title
+                    : await drawScheduleTitle('Stamp List', `表情列表 ${pageIdx + 1}/${pages.length}（${summaryText}）`);
+                const allSectionCanvases: Canvas[] = [];
+                const renderedColumns: Canvas[] = [];
+                const dividerCanvases: Canvas[] = [];
+                let body: Canvas | undefined;
+                let pageTips: Canvas = tips;
+                const releasePageCanvases = () => {
+                    if (releaseAfterEncode) {
+                        if (pageTitle !== title) pageTitle.width = 1;
+                        if (body) body.width = 1;
+                        if (pageTips !== tips) pageTips.width = 1;
+                        for (const canvas of dividerCanvases) canvas.width = 1;
+                        for (const canvas of renderedColumns) canvas.width = 1;
+                        for (const canvas of allSectionCanvases) canvas.width = 1;
                     }
-                    columnElements.push(colCanvas);
-                }
+                };
+                try {
+                    for (const column of page.columns) {
+                        const sectionCanvases = await Promise.all(
+                            column.sections.map(section =>
+                                renderStampSection(section, characterIcons, fetchFile, limit, Boolean(options.strictServer), options.preferredServer),
+                            ),
+                        );
+                        allSectionCanvases.push(...sectionCanvases);
+                        renderedColumns.push(drawStampColumn(sectionCanvases, column.width));
+                    }
 
-                body = await drawDatablockHorizontal({ list: columnElements });
-                const pageTipsMaxWidth = Math.max(STAMP_LIST_TIPS_MIN_WIDTH, body.width - 100);
-                if (pageTipsMaxWidth !== STAMP_LIST_TIPS_MIN_WIDTH) {
-                    pageTips = await drawTips({ text: STAMP_LIST_TIPS_TEXT, maxWidth: pageTipsMaxWidth });
+                    const actualPageHeight = Math.max(1, ...renderedColumns.map(col => col.height));
+                    const columnElements: Canvas[] = [];
+                    for (const [colIdx, colCanvas] of renderedColumns.entries()) {
+                        if (colIdx > 0) {
+                            const divider = drawDottedLine({
+                                width: 30,
+                                height: actualPageHeight,
+                                startX: 15,
+                                startY: 5,
+                                endX: 15,
+                                endY: actualPageHeight - 5,
+                                radius: 2,
+                                gap: 10,
+                                color: '#a8a8a8',
+                            });
+                            dividerCanvases.push(divider);
+                            columnElements.push(divider);
+                        }
+                        columnElements.push(colCanvas);
+                    }
+
+                    body = await drawDatablockHorizontal({ list: columnElements });
+                    const pageTipsMaxWidth = Math.max(STAMP_LIST_TIPS_MIN_WIDTH, body.width - 100);
+                    if (pageTipsMaxWidth !== STAMP_LIST_TIPS_MIN_WIDTH) {
+                        pageTips = await drawTips({ text: STAMP_LIST_TIPS_TEXT, maxWidth: pageTipsMaxWidth });
+                    }
+                } catch (err) {
+                    releasePageCanvases();
+                    throw err;
                 }
-                output.push(await outputFinalBuffer({
-                    imageList: [pageTitle, body, pageTips],
-                    useEasyBG: true,
-                    compress: options.compress ?? true,
-                    releaseCanvasAfterEncode: releaseAfterEncode,
-                }));
-            } finally {
-                if (releaseAfterEncode) {
-                    if (pageTitle !== title) pageTitle.width = 1;
-                    if (body) body.width = 1;
-                    if (pageTips !== tips) pageTips.width = 1;
-                    for (const canvas of dividerCanvases) canvas.width = 1;
-                    for (const canvas of renderedColumns) canvas.width = 1;
-                    for (const canvas of allSectionCanvases) canvas.width = 1;
-                }
+                const pageBody = body;
+                pipeline.enqueue(
+                    () => outputFinalBuffer({
+                        imageList: [pageTitle, pageBody, pageTips],
+                        useEasyBG: true,
+                        compress: options.compress ?? true,
+                        releaseCanvasAfterEncode: releaseAfterEncode,
+                    }),
+                    releasePageCanvases,
+                );
             }
+            output.push(...await pipeline.finish());
+        } catch (err) {
+            await pipeline.drain();
+            throw err;
         }
 
         if (output.length > 1) {
