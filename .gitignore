@@ -52,4 +52,12 @@ FrontEnd/koishi-plugin-tsugu-bangdream-bot/koishi-plugin-tsugu-bangdream-bot*
 tmp-time-preview/*
 assets/error/README.md
 src/components/STYLE.md
+tsugu-wasm-plugin/target/
 
+cropped_cards/card_1_1475.png
+cropped_cards/card_2_2164.png
+cropped_cards/card_3_2213.png
+cropped_cards/card_4_1851.png
+cropped_cards/card_5_2220.png
+cropped_cards/cards_row_all5.png
+cropped_cards/sharpened_full.jpg

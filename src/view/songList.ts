@@ -13,19 +13,11 @@ import { globalDefaultServer } from '@/config';
 import { getSongMetaReference } from '@/types/SongQueryMeta';
 import { drawSongDetail } from "./songDetail";
 import { scheduleQueryList, type QueryListCheckpoint } from '@/view/queryListPriority';
-import pLimit from 'p-limit'
 import { logger } from "@/logger";
 import { drawTips } from "@/components/tips";
 import { parentPort, threadId, isMainThread } from 'worker_threads';
 import { loadImageOnce } from "@/components/card";
 import { runWithRenderScope } from '@/image/renderScope';
-const configuredSubConcurrency = Number(process.env.TSUGU_WORKER_LIST_CONCURRENCY)
-const subConcurrency = Number.isFinite(configuredSubConcurrency) && configuredSubConcurrency > 0
-    ? Math.floor(configuredSubConcurrency)
-    : 16
-const limitSub = pLimit(subConcurrency);
-const limitMain = pLimit(24);
-const limitTask = isMainThread ? limitMain : limitSub;
 if (!isMainThread && parentPort) {
     console.log = (...args) => {
       parentPort!.postMessage({
@@ -80,19 +72,28 @@ export async function drawSongList(matches: FuzzySearchResult, displayedServerLi
     return prioritizeQuery ? scheduleQueryList(tempSongList.length, render) : render();
 }
 
-async function drawSongRows<T>(songs: Song[], draw: (song: Song, index: number) => Promise<T>, checkpoint?: QueryListCheckpoint): Promise<T[]> {
-    if (!checkpoint) return Promise.all(songs.map((song, index) => limitTask(() => draw(song, index))));
+async function drawSongRows<T>(
+    songs: Song[],
+    draw: (song: Song, index: number, yieldIfNeeded: () => Promise<void> | void) => Promise<T>,
+    checkpoint?: QueryListCheckpoint,
+): Promise<T[]> {
+    const yieldIfNeeded = (): Promise<void> | void => (checkpoint ? checkpoint() : undefined);
+    const tasks = songs.map(async (song, index) => {
+        const preYield = yieldIfNeeded();
+        if (preYield) await preYield;
+        const value = await draw(song, index, yieldIfNeeded);
+        const postYield = yieldIfNeeded();
+        if (postYield) await postYield;
+        return value;
+    });
+    if (!checkpoint) return Promise.all(tasks);
 
-    const result: T[] = [];
-    const batchSize = 3;
-    for (let start = 0; start < songs.length; start += batchSize) {
-        await checkpoint();
-        const batch = songs.slice(start, start + batchSize);
-        const settled = await Promise.allSettled(batch.map((song, offset) => draw(song, start + offset)));
-        for (const row of settled) {
-            if (row.status === 'rejected') throw row.reason;
-            result.push(row.value);
-        }
+    const settled = await Promise.allSettled(tasks);
+    const result = new Array<T>(settled.length);
+    for (let i = 0; i < settled.length; i++) {
+        const row = settled[i];
+        if (row.status === 'rejected') throw row.reason;
+        result[i] = row.value;
     }
     return result;
 }
@@ -127,12 +128,15 @@ async function renderSongList(tempSongList: Song[], displayedServerList: Server[
         const canvasHeight = rowCount * 75 + Math.max(0, rowCount - 1) * line.height
         columns.push(new Canvas(800, canvasHeight))
     }
-    await drawSongRows(tempSongList, async (song, i) => {
+    await drawSongRows(tempSongList, async (song, i, yieldIfNeeded) => {
+        const jacket = await song.getSongJacketImage();
+        const drawYield = yieldIfNeeded();
+        if (drawYield) await drawYield;
         const columnIndex = Math.floor(i / maxCount)
         const rowIndex = i % maxCount
         const y = rowIndex * (75 + line.height)
         const ctx = columns[columnIndex].getContext('2d')
-        await drawSongInListForQuerySongInto(ctx, 0, y, song, undefined, undefined, displayedServerList, undefined, queryMetaReference);
+        await drawSongInListForQuerySongInto(ctx, 0, y, song, undefined, undefined, displayedServerList, undefined, queryMetaReference, undefined, 800, jacket);
         if (i < tempSongList.length - 1 && rowIndex < maxCount - 1) {
             ctx.drawImage(line, 0, y + 75);
         }
@@ -141,7 +145,10 @@ async function renderSongList(tempSongList: Song[], displayedServerList: Server[
         songImageListHorizontal.push(columns[i])
         if (i != columns.length - 1) songImageListHorizontal.push(line2)
     }
-    if (checkpoint) await checkpoint();
+    if (checkpoint) {
+        const pending = checkpoint();
+        if (pending) await pending;
+    }
     const { fever, noFever } = queryMetaReference
     const scoreTip = `有/无Fever：+${fever.scoreUp}% ${fever.duration}秒 / +${noFever.scoreUp}% ${noFever.duration}秒`
     const [titleImage, songListImage, tipsImage] = await Promise.all([
@@ -151,7 +158,10 @@ async function renderSongList(tempSongList: Song[], displayedServerList: Server[
     ])
     songImageListHorizontal.length = 0
     const all = [titleImage, songListImage, tipsImage]
-    if (checkpoint) await checkpoint();
+    if (checkpoint) {
+        const pending = checkpoint();
+        if (pending) await pending;
+    }
     var buffer = await outputFinalBuffer({
         imageList: all,
         useEasyBG: true,

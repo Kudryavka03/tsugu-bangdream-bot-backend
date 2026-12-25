@@ -16,10 +16,6 @@ import { drawCardDetail } from '@/view/cardDetail';
 import { scheduleQueryList, type QueryListCheckpoint } from '@/view/queryListPriority';
 import { parentPort, threadId, isMainThread } from 'worker_threads';
 import { runWithRenderScope } from '@/image/renderScope';
-import pLimit from "p-limit";
-const limitSub = pLimit(6);
-const limitMain = pLimit(16);
-const limitTask = isMainThread ? limitMain : limitSub;
 if (!isMainThread && parentPort) {
     console.log = (...args) => {
       parentPort!.postMessage({
@@ -56,12 +52,14 @@ export async function drawCardList(matches: FuzzySearchResult, displayedServerLi
 }
 
 async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTraining: boolean, checkpoint?: QueryListCheckpoint, paginateBeforeDrawing = false): Promise<Array<Buffer | string>> {
-    const runRow = <T>(task: () => Promise<T>): Promise<T> => {
-        if (!checkpoint) return limitTask(task);
-        return limitSub(async () => {
-            await checkpoint();
-            return task();
-        });
+    const runRow = async <T>(task: () => Promise<T>): Promise<T> => {
+        if (!checkpoint) return task();
+        const pre = checkpoint();
+        if (pre) await pre;
+        const value = await task();
+        const post = checkpoint();
+        if (post) await post;
+        return value;
     };
 
     // O(N) 单遍分组（替代 4×C×N 重复线性扫描）
@@ -115,10 +113,16 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
                 }
                 for (let pageIdx = 0; pageIdx < attributeRows.length; pageIdx++) {
                     await pipeline.waitForSlot();
-                    if (checkpoint) await checkpoint();
+                    if (checkpoint) {
+                        const prePage = checkpoint();
+                        if (prePage) await prePage;
+                    }
                     const { page, canvases } = await buildAttributePage(avatarColumn, attributeRows[pageIdx], attributeWidths[pageIdx]);
                     try {
-                        if (checkpoint) await checkpoint();
+                        if (checkpoint) {
+                            const postPage = checkpoint();
+                            if (postPage) await postPage;
+                        }
                     } catch (err) {
                         for (const canvas of canvases.reverse()) canvas.getContext('2d').reset();
                         throw err;
@@ -172,10 +176,16 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
             try {
                 for (const tempCanv of attributeCanvases) {
                     await pipeline.waitForSlot();
-                    if (checkpoint) await checkpoint();
+                    if (checkpoint) {
+                        const preBlock = checkpoint();
+                        if (preBlock) await preBlock;
+                    }
                     const block = await drawDatablockHorizontal({ list: [characterIconImage, tempCanv] });
                     try {
-                        if (checkpoint) await checkpoint();
+                        if (checkpoint) {
+                            const postBlock = checkpoint();
+                            if (postBlock) await postBlock;
+                        }
                     } catch (err) {
                         block.getContext('2d').reset();
                         throw err;
@@ -204,12 +214,18 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
                 for (const c of attributeCanvases) c.getContext('2d').reset();
             }
         }
-        if (checkpoint) await checkpoint();
+        if (checkpoint) {
+            const preCompose = checkpoint();
+            if (preCompose) await preCompose;
+        }
         const [titleImage, cardListImage] = await Promise.all([
             drawTitle('查询', '卡牌列表'),
             drawDatablockHorizontal({ list: tempAttributeImageList }),
         ]);
-        if (checkpoint) await checkpoint();
+        if (checkpoint) {
+            const preEncode = checkpoint();
+            if (preEncode) await preEncode;
+        }
         const buffer = await outputFinalBuffer({
             imageList: [titleImage, cardListImage],
             useEasyBG: true,
@@ -253,12 +269,18 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
         await collectCardDraws(tasks, checkpoint);
         tasks.length = 0;
 
-        if (checkpoint) await checkpoint();
+        if (checkpoint) {
+            const preSmallCompose = checkpoint();
+            if (preSmallCompose) await preSmallCompose;
+        }
         const [titleImage, cardListImage] = await Promise.all([
             drawTitle('查询', '卡牌列表'),
             drawDatablockHorizontal({ list: [characterIconImage, cardListImageWithoutCharacterIcon] }),
         ]);
-        if (checkpoint) await checkpoint();
+        if (checkpoint) {
+            const preSmallEncode = checkpoint();
+            if (preSmallEncode) await preSmallEncode;
+        }
         const buffer = await outputFinalBuffer({
             imageList: [titleImage, cardListImage],
             useNoneBG: true,
@@ -288,7 +310,10 @@ async function renderCardGrid(tempCardList: Card[], compress: boolean, afterTrai
             for (const result of settled) {
                 if (result.status === 'rejected') throw result.reason;
             }
-            if (checkpoint) await checkpoint();
+            if (checkpoint) {
+                const prePageCompose = checkpoint();
+                if (prePageCompose) await prePageCompose;
+            }
             const page = keep(await drawDatablockHorizontal({ list: [avatarColumn, cardColumn] }));
             return { page, canvases };
         } catch (err) {
@@ -339,21 +364,25 @@ async function drawCardListLineInto(
         if (a.rarity !== b.rarity) return b.rarity - a.rarity;
         return b.scoreUpMaxValue - a.scoreUpMaxValue;
     });
-    const batchSize = checkpoint ? 4 : sorted.length;
-    for (let start = 0; start < sorted.length; start += batchSize) {
-        if (checkpoint) await checkpoint();
-        await collectCardDraws(
-            sorted.slice(start, start + batchSize).map((card, offset) =>
-                drawCardIconInto(ctx, (start + offset) * cardColumnWidth, yOffset, {
-                    card,
-                    trainingStatus: afterTraining,
-                    cardIdVisible: true,
-                    skillTypeVisible: true,
-                }, 120)
-            ),
-            checkpoint,
-        );
-    }
+    await collectCardDraws(
+        sorted.map(async (card, index) => {
+            if (checkpoint) {
+                const pre = checkpoint();
+                if (pre) await pre;
+            }
+            await drawCardIconInto(ctx, index * cardColumnWidth, yOffset, {
+                card,
+                trainingStatus: afterTraining,
+                cardIdVisible: true,
+                skillTypeVisible: true,
+            }, 120);
+            if (checkpoint) {
+                const post = checkpoint();
+                if (post) await post;
+            }
+        }),
+        checkpoint,
+    );
 }
 
 async function collectCardDraws<T>(draws: Promise<T>[], checkpoint?: QueryListCheckpoint): Promise<T[]> {

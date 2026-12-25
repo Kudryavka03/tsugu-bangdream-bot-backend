@@ -3,7 +3,7 @@ import { checkRelationList, fuzzySearch, FuzzySearchResult, isFuzzySearchResult 
 import { drawEventDetail } from '@/view/eventDetail';
 import { drawEventList, matchEventList } from '@/view/eventList';
 import { isServer, Server } from '@/types/Server';
-import { listToBase64 } from '@/routers/utils';
+import { listToBase64, listToLegacyJsonBuffer } from '@/routers/utils';
 import { isServerList } from '@/types/Server';
 import express from 'express';
 import { body } from 'express-validator';
@@ -50,7 +50,11 @@ router.post('/',
         }
         try {
             const result = await commandEvent(displayedServerList, searchText || fuzzySearchResult, useEasyBG, compress, mainServer, feverSkill);
-            res.send(listToBase64(result));
+            if (req.app?.locals?.legacyTsugu === true && typeof listToLegacyJsonBuffer === 'function') {
+                res.type('application/json').send(listToLegacyJsonBuffer(result));
+            } else {
+                res.send(listToBase64(result));
+            }
         } catch (e) {
             console.log(e);
             res.status(500).json({ status: 'failed', data: '内部错误' });

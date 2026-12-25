@@ -1,6 +1,11 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import * as path from 'node:path';
+import type { Request, Response } from 'express';
 import { Server } from "@/types/Server";
 import { tsuguUser } from "@/database/userDB";
 import { pack, unpack } from 'msgpackr'
+
+const { encodeBase64ToBuffer } = require(path.resolve(__dirname, '../../tsugu-wasm-plugin')) as typeof import('../../tsugu-wasm-plugin');
 
 export function generateVerifyCode(): number {
     let verifyCode: number;
@@ -117,7 +122,98 @@ function isFileReply(item: ReplyItem): item is FileReply {
   return item != null && typeof item === 'object' && !Buffer.isBuffer(item) && item.type === 'file' && Buffer.isBuffer(item.data) && typeof item.filename === 'string'
 }
 
+const LEGACY_B64_PREFIX = Buffer.from('{"type":"base64","string":"', 'utf8');
+const LEGACY_B64_SUFFIX = Buffer.from('"}', 'utf8');
+const EMPTY_JSON_ARRAY_BUFFER = Buffer.from('[]', 'utf8');
+const legacyJsonBuffers = new WeakSet<Buffer>();
+const legacyReplyStorage = new AsyncLocalStorage<boolean>();
+
+export function isLegacyJsonBuffer(value: unknown): value is Buffer {
+  return Buffer.isBuffer(value) && legacyJsonBuffers.has(value);
+}
+
+export function runWithLegacyReplyFormat<T>(enabled: boolean, fn: () => T): T {
+  return legacyReplyStorage.run(enabled, fn);
+}
+
+function extractBinaryPayload(item: ReplyItem): Buffer | null {
+  if (Buffer.isBuffer(item)) return item;
+  if (isAudioReply(item)) return item.data;
+  if (isFileReply(item)) return item.data;
+  return null;
+}
+
+/**
+ * Directly encodes `ReplyItem[]` into a single pre-allocated UTF-8 JSON Buffer
+ * (`[{"type":"string"|"base64","string":"..."}, ...]`) for `legacyTsugu` (port 3001),
+ * avoiding the `msgpack.pack -> Buffer.from copy -> msgpack.unpack -> JSON.stringify` round-trip.
+ */
+export function listToLegacyJsonBuffer(list: Array<ReplyItem>): Buffer {
+  if (!list || list.length === 0) {
+    const empty = Buffer.from(EMPTY_JSON_ARRAY_BUFFER);
+    legacyJsonBuffers.add(empty);
+    return empty;
+  }
+
+  type EncodedSegment =
+    | { kind: 0; buf: Buffer; len: number }
+    | { kind: 1; buf: Buffer; b64Len: number };
+
+  const segments = new Array<EncodedSegment>(list.length);
+  let totalBytes = 2 + (list.length - 1); // '[' + commas + ']'
+
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (typeof item === 'string') {
+      const strJson = Buffer.from(`{"type":"string","string":${JSON.stringify(item)}}`, 'utf8');
+      segments[i] = { kind: 0, buf: strJson, len: strJson.length };
+      totalBytes += strJson.length;
+      continue;
+    }
+
+    const rawBuf = extractBinaryPayload(item);
+    if (rawBuf) {
+      const b64Len = Math.floor((rawBuf.length + 2) / 3) * 4;
+      segments[i] = { kind: 1, buf: rawBuf, b64Len };
+      totalBytes += LEGACY_B64_PREFIX.length + b64Len + LEGACY_B64_SUFFIX.length;
+      continue;
+    }
+
+    throw new TypeError('Unsupported reply item');
+  }
+
+  const out = Buffer.allocUnsafe(totalBytes);
+  let pos = 0;
+  out[pos++] = 0x5b; // '['
+
+  for (let i = 0; i < segments.length; i++) {
+    if (i > 0) out[pos++] = 0x2c; // ','
+    const seg = segments[i];
+    if (seg.kind === 0) {
+      seg.buf.copy(out, pos);
+      pos += seg.len;
+    } else {
+      LEGACY_B64_PREFIX.copy(out, pos);
+      pos += LEGACY_B64_PREFIX.length;
+      if (seg.b64Len > 0) {
+        pos += encodeBase64ToBuffer(seg.buf, out, pos);
+      }
+      LEGACY_B64_SUFFIX.copy(out, pos);
+      pos += LEGACY_B64_SUFFIX.length;
+    }
+  }
+
+  out[pos++] = 0x5d; // ']'
+  const result = pos === totalBytes ? out : out.subarray(0, pos);
+  legacyJsonBuffers.add(result);
+  return result;
+}
+
 export function listToBase64(list: Array<ReplyItem>): Buffer {
+  if (legacyReplyStorage.getStore() === true) {
+    return listToLegacyJsonBuffer(list);
+  }
+
   const packet: BackendReplyItem[] = list.map(item => {
     if (typeof item === 'string') {
       return {
@@ -154,7 +250,17 @@ export function listToBase64(list: Array<ReplyItem>): Buffer {
     throw new TypeError('Unsupported reply item')
   })
 
-  return Buffer.from(pack(packet))
+  const packed: Uint8Array = pack(packet);
+  return Buffer.isBuffer(packed)
+    ? packed
+    : Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength);
+}
+
+export function sendBackendReply(req: Request, res: Response, list: Array<ReplyItem>): Response {
+  if (req.app?.locals?.legacyTsugu === true) {
+    return res.type('application/json').send(listToLegacyJsonBuffer(list));
+  }
+  return res.send(listToBase64(list));
 }
 
 

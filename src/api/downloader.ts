@@ -51,6 +51,7 @@ export async function axiosGetWithKeepAliveRetry<T = any>(
 
 const pendingDownloads = new Map<string, Promise<Buffer>>();
 const pendingApiRequests = new Map<string, Promise<any>>();
+const pendingLocalJsonReads = new Map<string, Promise<{ exists: boolean; data: any | null }>>();
 const knownDirectories = new Set<string>();
 const diskWriteQueues = new Map<string, Promise<void>>();
 const fullSyncTimestamps = new Map<string, number>();
@@ -132,6 +133,9 @@ export function getPendingApiRequest(url: string): Promise<any> | undefined {
 }
 export function getPendingApiSize(): number {
   return pendingApiRequests.size;
+}
+export function getPendingLocalJsonReadSize(): number {
+  return pendingLocalJsonReads.size;
 }
 export function getApiDataCacheSize(){
     return memoryCache.getCacheSize()
@@ -300,7 +304,48 @@ return task;
 }
 
 
-const memoryCache = new LRUCacheAny(100);
+const memoryCache = new LRUCacheAny(800);
+
+function readLocalCachedJson(cacheFilePath: string): Promise<{ exists: boolean; data: any | null }> {
+  if (memoryCache.has(cacheFilePath)) {
+    return Promise.resolve({ exists: true, data: memoryCache.get(cacheFilePath) });
+  }
+  const existing = pendingLocalJsonReads.get(cacheFilePath);
+  if (existing) {
+    return existing;
+  }
+  let task: Promise<{ exists: boolean; data: any | null }>;
+  task = (async () => {
+    let raw: string;
+    try {
+      raw = await fs.promises.readFile(cacheFilePath, 'utf-8');
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') {
+        return { exists: false, data: null };
+      }
+      throw err;
+    }
+    if (raw.length === 0) {
+      return { exists: true, data: null };
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed) {
+        memoryCache.set(cacheFilePath, parsed);
+        return { exists: true, data: parsed };
+      }
+      return { exists: true, data: null };
+    } catch {
+      return { exists: true, data: null };
+    }
+  })().finally(() => {
+    if (pendingLocalJsonReads.get(cacheFilePath) === task) {
+      pendingLocalJsonReads.delete(cacheFilePath);
+    }
+  });
+  pendingLocalJsonReads.set(cacheFilePath, task);
+  return task;
+}
 
 
 export async function getJsonAndSave(
@@ -319,8 +364,20 @@ export async function getJsonAndSave(
   var existFiles = false
 
   const cacheFilePath = path.join(directory || '', `${fileName || ''}`);
-  if (fileName && directory && isForceUseCache && memoryCache.has(cacheFilePath)) {
-    return memoryCache.get(cacheFilePath);
+  if (fileName && directory && isForceUseCache) {
+    if (memoryCache.has(cacheFilePath)) {
+      return memoryCache.get(cacheFilePath);
+    }
+    const local = await readLocalCachedJson(cacheFilePath);
+    if (local.exists) {
+      if (local.data) {
+        if (showDownloadLog) logger('getJsonAndSave', 'API: ' + url + ` is Using Cache. Reason: isUnExpired: false isForceUseCache ${isForceUseCache} isReadCache true`)
+        return local.data;
+      }
+      existFiles = true;
+      invaildCacheData = true;
+      logger('getJsonAndSave', 'Local cache API is invaild. Need to Force update.');
+    }
   }
 
   const existingPending = pendingApiRequests.get(url);
@@ -331,43 +388,29 @@ export async function getJsonAndSave(
     return existingPending;
   }
 
-  if (fileName && directory) {
-    existFiles = await fileExists(cacheFilePath)
-    if (existFiles) {
-      var isReadCache = false;  // 不读取缓存，做一系列的判断先
-      // var isCheckIfUnExpired = false
-      var isUnExpired = false
-      if (isForceUseCache) {// 如果要强制使用缓存
-        isReadCache = true
+  if (fileName && directory && !isForceUseCache) {
+    if (cacheTime > 0) {
+      let stat: fs.Stats | null = null;
+      try {
+        stat = await fs.promises.stat(cacheFilePath);
+      } catch (err: any) {
+        if (err?.code !== 'ENOENT') throw err;
       }
-      else if (cacheTime > 0) {
-        const stat = await fs.promises.stat(cacheFilePath);
+      if (stat) {
+        existFiles = true;
         const now = Date.now();
         if (now - stat.mtimeMs < cacheTime * 1000) { // 如果不是强制读取，且缓存没过期，则读取缓存
-          //console.log(now - stat.mtimeMs,cacheTime * 1000)
-          isReadCache = true
+          const local = await readLocalCachedJson(cacheFilePath);
+          if (local.data) {
+            if (showDownloadLog) logger('getJsonAndSave', 'API: ' + url + ` is Using Cache. Reason: isUnExpired: true isForceUseCache ${isForceUseCache} isReadCache true`)
+            return local.data;
+          }
+          invaildCacheData = true;
+          logger('getJsonAndSave', 'Local cache API is invaild. Need to Force update.');
         }
       }
-      if (isReadCache) {
-        //console.log(`Cache time for "${url}" has not expired. Using cached JSON data.`);
-        if (memoryCache.has(cacheFilePath)) {
-          const cached = memoryCache.get(cacheFilePath);
-          //console.log('准备返回json：' + cached)
-          return cached;
-        }
-        //const cachedData = await callWorker<string>('readJsonText', cacheFilePath);
-
-        const cachedJson = await loadJson(cacheFilePath);
-        if (cachedJson) {
-          memoryCache.set(cacheFilePath, cachedJson);
-          if (showDownloadLog) logger('getJsonAndSave', 'API: ' + url + ` is Using Cache. Reason: isUnExpired: ${isUnExpired} isForceUseCache ${isForceUseCache} isReadCache ${isReadCache}`)
-          return cachedJson;
-        }
-        else {
-          invaildCacheData = true
-          logger('getJsonAndSave', 'Local cache API is invaild. Need to Force update.')
-        }
-      }
+    } else {
+      existFiles = await fileExists(cacheFilePath);
     }
   }
 
@@ -390,12 +433,10 @@ export async function getJsonAndSave(
     let eTag: string | undefined;
     if (directory && fileName && existFiles && !invaildCacheData) {
       const eTagFilePath = path.join(directory, `${fileName}.etag`);
-      if (await fileExists(eTagFilePath)) {
-        try {
-          eTag = await fs.promises.readFile(eTagFilePath, 'utf-8');
-        } catch {
-          // .etag 可能被并发的 rtLevel=2 强制刷新删除
-        }
+      try {
+        eTag = await fs.promises.readFile(eTagFilePath, 'utf-8');
+      } catch {
+        // .etag 不存在或被并发的 rtLevel=2 强制刷新删除
       }
     }
 
@@ -424,14 +465,10 @@ export async function getJsonAndSave(
         //const cachedData = await fs.promises.readFile(cacheFilePath, 'utf-8');
         //const cachedJson = callWorker<any>('readJson',cacheFilePath); //因为上一级函数就是await，因此这里不再需要await
         else {
-          const cachedJson = await loadJson(cacheFilePath);
-          if (directory && fileName) {
-            memoryCache.set(cacheFilePath, cachedJson);
-          }
-          //console.log('ready to return ')
-          //if(showDownloadLog) logger('getJsonAndSave','API: '+url + ' Bestdori is require client to using Cached data.')
-          //logger('getJsonAndSave','API: '+url + ' Bestdori is require client to using Cached data.')
-          tempJsonObj = cachedJson
+          const local = directory && fileName
+            ? await readLocalCachedJson(cacheFilePath)
+            : { exists: true, data: await loadJson(cacheFilePath) };
+          tempJsonObj = local.data;
         }
 
       } else {
@@ -564,8 +601,8 @@ export async function getJsonAndSaveIncremental<T = any>(
         cached = memoryCache.get(cacheFilePath) as T;
       } else {
         try {
-          cached = (await loadJson(cacheFilePath)) as T | null;
-          if (cached) memoryCache.set(cacheFilePath, cached);
+          const local = await readLocalCachedJson(cacheFilePath);
+          cached = (local.data as T | null) ?? null;
         } catch {
           cached = null;
         }

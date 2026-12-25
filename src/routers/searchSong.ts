@@ -2,7 +2,7 @@ import express from 'express';
 import { body } from 'express-validator';
 import { drawSongList } from '@/view/songList';
 import { config as fuzzySearchConfig, fuzzySearch, FuzzySearchResult, isFuzzySearchResult } from '@/fuzzySearch';
-import { isInteger, listToBase64 } from '@/routers/utils';
+import { isInteger, listToBase64, listToLegacyJsonBuffer } from '@/routers/utils';
 import { isServer, isServerList } from '@/types/Server';
 import { drawSongDetail } from '@/view/songDetail';
 import { getAllSongsCached, getLatestReleasedSongs, getPresentSongList, Song, SongMetaSkill } from '@/types/Song';
@@ -110,7 +110,11 @@ router.post(
 
         try {
             const result = await commandSong(displayedServerList, searchText || fuzzySearchResult || '', compress, mainServer, feverSkill);
-            res.send(listToBase64(result));
+            if (req.app?.locals?.legacyTsugu === true && typeof listToLegacyJsonBuffer === 'function') {
+                res.type('application/json').send(listToLegacyJsonBuffer(result));
+            } else {
+                res.send(listToBase64(result));
+            }
         } catch (e) {
             console.log(e);
             res.status(500).send({ status: 'failed', data: '内部错误' });

@@ -3,7 +3,7 @@ import { fuzzySearch } from '@/fuzzySearch';
 import { logger } from '@/logger';
 import { getServerByName } from '@/types/Server';
 import { isCutoffAppendRequest, jsonRequestBodyMiddleware } from './middleware';
-import { legacyReplyFromPacket } from './utils';
+import { isLegacyJsonBuffer, legacyReplyFromPacket, runWithLegacyReplyFormat } from './utils';
 
 const logLegacyAccess: RequestHandler = (req, res, next) => {
     if (isCutoffAppendRequest(req) || (req.method === 'HEAD' && req.path === '/currentEvents')) {
@@ -72,9 +72,13 @@ const normalizeLegacyRequest: RequestHandler = (req, _res, next) => {
     next();
 };
 
-const sendLegacyReply: RequestHandler = (_req, res, next) => {
+const sendLegacyReply: RequestHandler = (req, res, next) => {
     const send = res.send;
     res.send = function (body) {
+        if (isLegacyJsonBuffer(body)) {
+            this.type('application/json');
+            return send.call(this, body);
+        }
         if (Buffer.isBuffer(body)) {
             try {
                 body = legacyReplyFromPacket(body);
@@ -86,6 +90,10 @@ const sendLegacyReply: RequestHandler = (_req, res, next) => {
         }
         return send.call(this, body);
     };
+    if (req.app?.locals?.legacyTsugu === true) {
+        runWithLegacyReplyFormat(true, () => next());
+        return;
+    }
     next();
 };
 

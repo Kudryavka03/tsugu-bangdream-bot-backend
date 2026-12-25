@@ -17,10 +17,19 @@ import { getScopedImage, loadImageScoped } from '@/image/renderScope';
 import { arraysEqual } from '@/api/utils';
 
 //var eventDataCache = {}
-const MAX_CACHE_SIZE = 200;  // 设置Event最大缓存量
+const MAX_CACHE_SIZE = 600;  // 设置Event最大缓存量（高于全量活动数，避免 0-9999 顺序扫描发生 LRU 抖动）
 const ENABLE_CACHE = true; // 是否启用缓存
 //var cardDataCache = {}
 const eventDataCache= new LRUCache(MAX_CACHE_SIZE);
+const pendingEventDataLoads = new Map<string, Promise<object>>();
+
+export function invalidateCachedEventDetail(eventId?: number): void {
+    if (eventId === undefined) {
+        eventDataCache.clear();
+    } else {
+        eventDataCache.delete(eventId);
+    }
+}
 
 const typeName = {
     "story": "一般活动 (协力)",
@@ -180,6 +189,8 @@ export class Event {
     bandId: number[]
     nickname: string[]
     isInitfull: boolean = false
+    private _initFullPromise: Promise<void> | null = null
+    private _initFullUpdate = false
 
     constructor(eventId: number) {
         this.eventId = eventId
@@ -235,59 +246,69 @@ export class Event {
         if (this.isExist == false) {
             return
         }
-        let detail;
-        if (eventDataCache.has(this.eventId) && !useCache) {
-            detail = eventDataCache.get(this.eventId)
-            this.data = detail
-        }
-        else {
-            try {
-                detail = await this.getData(useCache)
-                if (ENABLE_CACHE && detail) eventDataCache.set(this.eventId, detail)
-            } catch (error) {
-                logger('Event', `Unable to load detail for event ${this.eventId}: ${error}`)
+
+        if (this._initFullPromise) {
+            if (!useCache || this._initFullUpdate) {
+                return this._initFullPromise
             }
+            await this._initFullPromise
         }
-        const summary = mainAPI['events']?.[this.eventId];
-        const eventData = { ...summary, ...detail };
-        this.eventType = eventData['eventType'] ?? this.eventType;
-        this.eventName = serverList.map(server => detail?.eventName?.[server] ?? summary?.eventName?.[server] ?? null);
-        this.assetBundleName = eventData['assetBundleName'] ?? this.assetBundleName;
-        this.bannerAssetBundleName = eventData['bannerAssetBundleName'] ?? this.bannerAssetBundleName;
-        this.startAt = stringToNumberArray(serverList.map(server => detail?.startAt?.[server] ?? summary?.startAt?.[server] ?? null));
-        this.endAt = stringToNumberArray(serverList.map(server => detail?.endAt?.[server] ?? summary?.endAt?.[server] ?? null));
-        this.attributes = eventData['attributes'] ?? this.attributes;
-        this.characters = eventData['characters'] ?? this.characters;
-        this.teamList = eventData['teamList'] ?? this.teamList;
-        this.members = eventData['members'] ?? [];
-        this.eventAttributeAndCharacterBonus = eventData['eventAttributeAndCharacterBonus'];
-        this.musics = eventData['musics'] ?? [];
-        this.rewardCards = eventData['rewardCards'] ?? this.rewardCards;
-        //other
-        //this.enableFlag = eventData['enableFlag'];
-        this.publicStartAt = stringToNumberArray(eventData['publicStartAt'] ?? []);
-        this.publicEndAt = stringToNumberArray(eventData['publicEndAt'] ?? []);
-        this.pointRewards = eventData['pointRewards'] ?? [];
-        this.rankingRewards = eventData['rankingRewards'] ?? [];
-        this.themeTitle = eventData['themeTitle']??[];
-        /*
-        this.distributionStartAt = eventData['distributionStartAt'];
-        this.distributionEndAt = eventData['distributionEndAt'];
-        this.bgmAssetBundleName = eventData['bgmAssetBundleName'];
-        this.bgmFileName = eventData['bgmFileName'];
-        this.aggregateEndAt = eventData['aggregateEndAt'];
-        this.exchangeEndAt = eventData['exchangeEndAt'];
-        */
-        if (eventData['eventCharacterParameterBonus'] != undefined) {
-            this.eventCharacterParameterBonus = eventData['eventCharacterParameterBonus']
-        }
-        this.limitBreaks = Array.from({ length: 6 }, () => (new Array<number>(5)).fill(0))
-        for (const { rarity, rank, percent } of eventData['limitBreaks'] ?? []) {
-            this.limitBreaks[rarity][rank] = percent
-        }
-        
-        this.isInitFull = true
-        this.isInitfull = true
+
+        this._initFullUpdate = useCache
+        let currentTask: Promise<void>
+        currentTask = (async () => {
+            let detail;
+            if (eventDataCache.has(this.eventId) && !useCache) {
+                detail = eventDataCache.get(this.eventId)
+                this.data = detail
+            }
+            else {
+                try {
+                    detail = await this.getData(useCache)
+                    if (ENABLE_CACHE && detail) eventDataCache.set(this.eventId, detail)
+                } catch (error) {
+                    logger('Event', `Unable to load detail for event ${this.eventId}: ${error}`)
+                }
+            }
+            const summary = mainAPI['events']?.[this.eventId];
+            const eventData = { ...summary, ...detail };
+            this.eventType = eventData['eventType'] ?? this.eventType;
+            this.eventName = serverList.map(server => detail?.eventName?.[server] ?? summary?.eventName?.[server] ?? null);
+            this.assetBundleName = eventData['assetBundleName'] ?? this.assetBundleName;
+            this.bannerAssetBundleName = eventData['bannerAssetBundleName'] ?? this.bannerAssetBundleName;
+            this.startAt = stringToNumberArray(serverList.map(server => detail?.startAt?.[server] ?? summary?.startAt?.[server] ?? null));
+            this.endAt = stringToNumberArray(serverList.map(server => detail?.endAt?.[server] ?? summary?.endAt?.[server] ?? null));
+            this.attributes = eventData['attributes'] ?? this.attributes;
+            this.characters = eventData['characters'] ?? this.characters;
+            this.teamList = eventData['teamList'] ?? this.teamList;
+            this.members = eventData['members'] ?? [];
+            this.eventAttributeAndCharacterBonus = eventData['eventAttributeAndCharacterBonus'];
+            this.musics = eventData['musics'] ?? [];
+            this.rewardCards = eventData['rewardCards'] ?? this.rewardCards;
+            //other
+            //this.enableFlag = eventData['enableFlag'];
+            this.publicStartAt = stringToNumberArray(eventData['publicStartAt'] ?? []);
+            this.publicEndAt = stringToNumberArray(eventData['publicEndAt'] ?? []);
+            this.pointRewards = eventData['pointRewards'] ?? [];
+            this.rankingRewards = eventData['rankingRewards'] ?? [];
+            this.themeTitle = eventData['themeTitle']??[];
+            if (eventData['eventCharacterParameterBonus'] != undefined) {
+                this.eventCharacterParameterBonus = eventData['eventCharacterParameterBonus']
+            }
+            this.limitBreaks = Array.from({ length: 6 }, () => (new Array<number>(5)).fill(0))
+            for (const { rarity, rank, percent } of eventData['limitBreaks'] ?? []) {
+                this.limitBreaks[rarity][rank] = percent
+            }
+            
+            this.isInitFull = true
+            this.isInitfull = true
+        })().finally(() => {
+            if (this._initFullPromise === currentTask) {
+                this._initFullPromise = null
+            }
+        })
+        this._initFullPromise = currentTask
+        return currentTask
     }
     getSongIds(server: Server): number[] {
         const detailSongs = this.musics?.[server];
@@ -299,11 +320,32 @@ export class Event {
 
     async getData(update: boolean = true): Promise<object> {
         if(this.data!= null) return this.data   // 如果存在了则直接返回this.data,不再访问callAPIAndCacheResponse
-        var time = update ? 0 : 1 / 0
-        var eventData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/events/${this.eventId}.json`, time,3,!update,0);
-        if (!update && !arraysEqual(eventData?.['startAt'], mainAPI['events']?.[this.eventId]?.['startAt'])) {
-            eventData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/events/${this.eventId}.json`, 0,3,false,1)
+        const loadKey = `${this.eventId}:${update ? 1 : 0}`;
+        const existing = pendingEventDataLoads.get(loadKey);
+        if (existing) {
+            const shared = await existing;
+            this.data = shared;
+            return shared;
         }
+        let task: Promise<object>;
+        task = (async () => {
+            var time = update ? 0 : 1 / 0
+            var eventData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/events/${this.eventId}.json`, time,3,!update,0);
+            if (!update) {
+                const cachedStartAt = stringToNumberArray(eventData?.['startAt'] ?? []);
+                const summaryStartAt = stringToNumberArray(mainAPI['events']?.[this.eventId]?.['startAt'] ?? []);
+                if (!arraysEqual(cachedStartAt, summaryStartAt)) {
+                    eventData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/events/${this.eventId}.json`, 0,3,false,1)
+                }
+            }
+            return eventData;
+        })().finally(() => {
+            if (pendingEventDataLoads.get(loadKey) === task) {
+                pendingEventDataLoads.delete(loadKey);
+            }
+        });
+        pendingEventDataLoads.set(loadKey, task);
+        const eventData = await task;
         this.data = eventData
         //console.log(eventData)
         //eventData["eventCharacterParameterBonus"] = eventData["eventCharacterParameterBonus"] ?? eventCharacterParameterBonusFix[this.eventId.toString()]

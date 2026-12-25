@@ -15,7 +15,7 @@ import { drawAttributeInList } from '@/components/list/attribute'
 import { drawCharacterInList } from '@/components/list/character'
 import { statConfig } from '@/components/list/stat'
 import { drawCardListInList } from '@/components/list/cardIconList'
-import { getPresentGachaList, Gacha } from '@/types/Gacha'
+import { getPresentGachaList, Gacha, getGachaCatalogGeneration } from '@/types/Gacha'
 import { getServerByPriority, Server, serverList } from '@/types/Server';
 import { drawTitle } from '@/components/title'
 import { outputFinalBuffer } from '@/image/output'
@@ -30,10 +30,61 @@ import mainAPI from '@/types/_Main';
 import { drawEventTeamIconBlock } from '@/components/dataBlock/eventTeams';
 import { LRUCacheAny } from '@/LRUCache';
 import { runWithRenderScope } from '@/image/renderScope';
+import { arraysEqual } from '@/api/utils';
+import { stringToNumberArray } from '@/types/utils';
+
+interface CardReleaseFingerprint {
+    rarity: unknown;
+    type: unknown;
+    releasedAt: Array<number | null>;
+}
 
 let endedEventGachaCacheRef: object | null = null;
+let endedEventGachaCatalogGen = -1;
 let endedEventCardsCacheRef: object | null = null;
-const endedEventGachaIdsCache = new LRUCacheAny(2000);
+let endedEventCardsSnapshot = new Map<number, CardReleaseFingerprint>();
+let endedEventCardsCatalogGen = 0;
+let endedEventLastCardsGen = -1;
+const endedEventGachaIdsCache = new LRUCacheAny(3000);
+
+function getEndedEventCardsGeneration(cardsObj: any): number {
+    if (cardsObj === endedEventCardsCacheRef) {
+        return endedEventCardsCatalogGen;
+    }
+    endedEventCardsCacheRef = cardsObj ?? null;
+    if (!cardsObj || typeof cardsObj !== 'object') {
+        if (endedEventCardsSnapshot.size > 0) {
+            endedEventCardsSnapshot = new Map();
+            endedEventCardsCatalogGen++;
+        }
+        return endedEventCardsCatalogGen;
+    }
+    const nextSnapshot = new Map<number, CardReleaseFingerprint>();
+    let changed = false;
+    for (const key of Object.keys(cardsObj)) {
+        const cardId = Number(key);
+        if (!Number.isFinite(cardId)) continue;
+        const raw = cardsObj[key];
+        const fp: CardReleaseFingerprint = {
+            rarity: raw?.['rarity'],
+            type: raw?.['type'],
+            releasedAt: raw?.['releasedAt'] ? stringToNumberArray(raw['releasedAt']) : [],
+        };
+        nextSnapshot.set(cardId, fp);
+        const prev = endedEventCardsSnapshot.get(cardId);
+        if (!prev || prev.rarity !== fp.rarity || prev.type !== fp.type || !arraysEqual(prev.releasedAt, fp.releasedAt)) {
+            changed = true;
+        }
+    }
+    if (!changed && nextSnapshot.size !== endedEventCardsSnapshot.size) {
+        changed = true;
+    }
+    endedEventCardsSnapshot = nextSnapshot;
+    if (changed) {
+        endedEventCardsCatalogGen++;
+    }
+    return endedEventCardsCatalogGen;
+}
 
 export async function drawEventDetail(eventId: number, displayedServerList: Server[] = globalDefaultServer, useEasyBG: boolean, compress: boolean, mainServer?: Server, feverSkill?: SongMetaSkill): Promise<Array<Buffer | string>> {
     return runWithRenderScope(() => drawEventDetailInner(eventId, displayedServerList, useEasyBG, compress, mainServer, feverSkill));
@@ -550,9 +601,15 @@ export async function getEventGachaAndCardList(event: Event, mainServer: Server,
     }
     const gachasObj = mainAPI['gacha'];
     const cardsObj = mainAPI['cards'];
-    if (gachasObj !== endedEventGachaCacheRef || cardsObj !== endedEventCardsCacheRef) {
+    const gachaGen = typeof getGachaCatalogGeneration === 'function' ? getGachaCatalogGeneration() : -1;
+    const cardsGen = getEndedEventCardsGeneration(cardsObj);
+    const gachaChanged = gachaGen >= 0
+        ? gachaGen !== endedEventGachaCatalogGen
+        : gachasObj !== endedEventGachaCacheRef;
+    if (gachaChanged || cardsGen !== endedEventLastCardsGen) {
         endedEventGachaCacheRef = gachasObj ?? null;
-        endedEventCardsCacheRef = cardsObj ?? null;
+        endedEventGachaCatalogGen = gachaGen;
+        endedEventLastCardsGen = cardsGen;
         endedEventGachaIdsCache.clear();
     }
     const endAtMs = Number(event.endAt[mainServer]);

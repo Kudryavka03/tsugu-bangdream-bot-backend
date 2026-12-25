@@ -1,8 +1,10 @@
 import { BestdoriapiPath, Bestdoriurl, StarFx_Url, configPath, gameDataFixPath } from '@/config'
 import { callAPIAndCacheResponse } from '@/api/getApi'
 import { EventCatalog, mergeEventCatalog } from '@/api/eventCatalog'
-import { readExcelFileForOther, readJSON } from '@/types/utils'
+import { readExcelFileForOther, readJSON, stringToNumberArray } from '@/types/utils'
 import { readExcelFile } from '@/types/utils'
+import { arraysEqual } from '@/api/utils'
+import { invalidateCachedEventDetail } from './Event'
 import { logger } from '@/logger'
 import * as path from 'path'
 import { getBandIcon } from './Band'
@@ -28,6 +30,7 @@ if (!isMainThread && parentPort) {
 let mainAPI: object = {}//main对象,用于存放Bestdori和补充源的API数据
 let bestdoriEvents: EventCatalog = {}
 let starFxEvents: EventCatalog = {}
+let lastMergedEventCatalogJson = ''
 let mainAPIRevision = 0
 export function getMainAPIRevision(): number {
     return mainAPIRevision
@@ -49,6 +52,7 @@ export function setMainAPI(data) {
     for (const key in data) {
         mainAPI[key] = data[key];
     }
+    lastMergedEventCatalogJson = ''
     mainAPIRevision++
     manualLoadFuzzyConfig()
     logger('setMainAPI','Set apiData to Worker Successfully.')
@@ -179,30 +183,45 @@ function applyLocalConfigOverlays() {
     }
 }
 
-export async function reloadLocalConfigFiles(syncWorkers: boolean = true): Promise<void> {
+export async function reloadLocalConfigFiles(syncWorkers: boolean = true, skipIfUnchanged: boolean = false): Promise<void> {
     if (!isMainThread) {
         return;
     }
 
+    let anyLocalXlsxChanged = false;
+
     try { //能够实时更新而不重启清空缓存
         const songNicknameData = await readExcelFile(path.join(configPath, fuzzySearchDebug ? 'nickname_song_test.xlsx' : 'nickname_song.xlsx'));
-        if (songNicknameData != null) songNickname = songNicknameData;  // 尽量避免定时更新api的时候无法查询到任何歌曲
+        if (songNicknameData != null) {
+            songNickname = songNicknameData;  // 尽量避免定时更新api的时候无法查询到任何歌曲
+            anyLocalXlsxChanged = true;
+        }
     } catch (e) {
         logger('mainAPI', `读取nickname_song.xlsx失败: ${e}`);
     }
 
     try { //能够实时更新而不重启清空缓存    EventNickname Fix
         const eventNicknameData = await readExcelFileForOther(path.join(configPath, 'nickname_event.xlsx'));
-        if (eventNicknameData != null) eventNickname = eventNicknameData;
+        if (eventNicknameData != null) {
+            eventNickname = eventNicknameData;
+            anyLocalXlsxChanged = true;
+        }
     } catch (e) {
         logger('mainAPI', `读取nickname_event.xlsx失败: ${e}`);
     }
 
     try { //能够实时更新而不重启清空缓存    PlayerNumber Fix
         const playerNumberData = await readExcelFileForOther(path.join(configPath, 'playernumber.xlsx'));
-        if (playerNumberData != null) playerNumber = playerNumberData;
+        if (playerNumberData != null) {
+            playerNumber = playerNumberData;
+            anyLocalXlsxChanged = true;
+        }
     } catch (e) {
         logger('mainAPI', `读取playernumber.xlsx失败: ${e}`);
+    }
+
+    if (skipIfUnchanged && !anyLocalXlsxChanged) {
+        return;
     }
 
     applyLocalConfigOverlays();
@@ -230,15 +249,40 @@ async function loadEventCatalog(url: string, useCache: boolean, timeoutMs?: numb
     }
 }
 
-async function refreshEventCatalog(useCache: boolean): Promise<void> {
+async function refreshEventCatalog(useCache: boolean): Promise<boolean> {
     const [bestdori, starFx] = await Promise.all([
         loadEventCatalog(Bestdoriurl + BestdoriapiPath.events, useCache),
         loadEventCatalog(StarFx_Url + '/api/events', useCache, 8_000),
     ]);
-    if (!bestdori && !starFx) return;
-    bestdoriEvents = bestdori ?? bestdoriEvents;
-    starFxEvents = starFx ?? starFxEvents;
-    mainAPI['events'] = mergeEventCatalog(bestdoriEvents, starFxEvents);
+    if (!bestdori && !starFx) return false;
+    const nextBestdori = bestdori ?? bestdoriEvents;
+    const nextStarFx = starFx ?? starFxEvents;
+    const nextMerged = mergeEventCatalog(nextBestdori, nextStarFx);
+    const nextMergedJson = JSON.stringify(nextMerged);
+    bestdoriEvents = nextBestdori;
+    starFxEvents = nextStarFx;
+    if (nextMergedJson === lastMergedEventCatalogJson && mainAPI['events']) {
+        return false;
+    }
+    const prevEvents = mainAPI['events'];
+    if (prevEvents && typeof prevEvents === 'object' && typeof invalidateCachedEventDetail === 'function') {
+        for (const key of Object.keys(nextMerged)) {
+            const eventId = Number(key);
+            if (!Number.isFinite(eventId)) continue;
+            const prevEntry = prevEvents[key];
+            const nextEntry = nextMerged[key];
+            if (
+                !prevEntry ||
+                !arraysEqual(stringToNumberArray(prevEntry.startAt ?? []), stringToNumberArray(nextEntry?.startAt ?? [])) ||
+                !arraysEqual(stringToNumberArray(prevEntry.endAt ?? []), stringToNumberArray(nextEntry?.endAt ?? []))
+            ) {
+                invalidateCachedEventDetail(eventId);
+            }
+        }
+    }
+    lastMergedEventCatalogJson = nextMergedJson;
+    mainAPI['events'] = nextMerged;
+    return true;
 }
 
 async function loadMainAPI(useCache: boolean = false) {
@@ -248,13 +292,27 @@ async function loadMainAPI(useCache: boolean = false) {
         return
     } 
     logger('mainAPI', 'loading mainAPI...')
+    let anyUpstreamChanged = useCache;
     const promiseAll = Object.keys(BestdoriapiPath).map(async (key) => {
-        if (key === 'events') return refreshEventCatalog(useCache);
+        if (key === 'events') {
+            if (await refreshEventCatalog(useCache)) {
+                anyUpstreamChanged = true;
+            }
+            return;
+        }
         if (useCache) {
-            return mainAPI[key] = await callAPIAndCacheResponse(Bestdoriurl + BestdoriapiPath[key], 1 / 0,3,false);
+            mainAPI[key] = await callAPIAndCacheResponse(Bestdoriurl + BestdoriapiPath[key], 1 / 0,3,false);
+            anyUpstreamChanged = true;
+            return mainAPI[key];
         } else {
             try {
-                return mainAPI[key] = await callAPIAndCacheResponse(Bestdoriurl + BestdoriapiPath[key],0,3,false);
+                const prevRef = mainAPI[key];
+                const nextRef = await callAPIAndCacheResponse(Bestdoriurl + BestdoriapiPath[key],0,3,false);
+                if (nextRef !== prevRef) {
+                    mainAPI[key] = nextRef;
+                    anyUpstreamChanged = true;
+                }
+                return mainAPI[key];
             } catch (e) {
                 logger('mainAPI', `load ${key} failed`)
             }
@@ -269,7 +327,7 @@ async function loadMainAPI(useCache: boolean = false) {
         eventCharacterParameterBonusFix = await readJSON(path.join(gameDataFixPath, 'eventCharacterParameterBonusFix.json'))
     }
 
-    await reloadLocalConfigFiles(true);
+    await reloadLocalConfigFiles(true, !anyUpstreamChanged);
 
     logger('mainAPI', 'mainAPI loaded')
 

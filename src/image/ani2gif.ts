@@ -3,6 +3,11 @@ import * as path from 'path';
 import { Canvas, Image, loadImage } from 'skia-canvas';
 import { cacheRootPath } from '@/config';
 
+const {
+    encodeRgbaFramesToGif: wasmEncodeRgbaFramesToGif,
+    encodeSpriteAtlasToGif: wasmEncodeSpriteAtlasToGif,
+} = require(path.resolve(__dirname, '../../tsugu-wasm-plugin')) as typeof import('../../tsugu-wasm-plugin');
+
 export interface Ani2GifSpriteFrame {
     name: string;
     x: number;
@@ -737,8 +742,9 @@ export class Ani2Gif {
 
             const atlasW = textureImage.width;
             const atlasH = textureImage.height;
-            for (const sprite of sprites) {
-                const frameBuf = new Uint8ClampedArray(outW * outH * 4);
+            const spriteRects = new Int32Array(sprites.length * 6);
+            for (let i = 0; i < sprites.length; i++) {
+                const sprite = sprites[i];
                 const srcX0 = Math.max(0, sprite.x);
                 const srcY0 = Math.max(0, sprite.y);
                 const dstX0 = Math.max(0, sprite.paddingLeft) + (srcX0 - sprite.x);
@@ -753,6 +759,49 @@ export class Ani2Gif {
                     atlasH - srcY0,
                     outH - dstY0,
                 );
+                const base = i * 6;
+                spriteRects[base] = srcX0;
+                spriteRects[base + 1] = srcY0;
+                spriteRects[base + 2] = dstX0;
+                spriteRects[base + 3] = dstY0;
+                spriteRects[base + 4] = copyW;
+                spriteRects[base + 5] = copyH;
+            }
+
+            const alphaThreshold = this.options.alphaThreshold ?? DEFAULT_ALPHA_THRESHOLD;
+            const maxColors = Math.max(2, Math.min(256, Math.trunc(this.options.maxColors ?? DEFAULT_MAX_COLORS)));
+            const delaysCs = Ani2Gif.computeFrameDelays(sprites.length, frameRate);
+            const loopCount = this.options.loopCount === undefined ? 0 : this.options.loopCount;
+            const disposalOverride = this.options.disposal !== undefined
+                ? Math.max(0, Math.min(7, Math.trunc(this.options.disposal)))
+                : -1;
+
+            const wasmGif = wasmEncodeSpriteAtlasToGif({
+                atlasRgba: atlasData,
+                atlasWidth: atlasW,
+                atlasHeight: atlasH,
+                outWidth: outW,
+                outHeight: outH,
+                spriteRects,
+                delaysCs,
+                alphaThreshold,
+                maxColors,
+                loopCount: loopCount === null ? null : Math.max(0, Math.min(65535, Math.trunc(loopCount))),
+                disposalOverride,
+            });
+            if (wasmGif) {
+                return wasmGif;
+            }
+
+            for (let i = 0; i < sprites.length; i++) {
+                const frameBuf = new Uint8ClampedArray(outW * outH * 4);
+                const base = i * 6;
+                const srcX0 = spriteRects[base];
+                const srcY0 = spriteRects[base + 1];
+                const dstX0 = spriteRects[base + 2];
+                const dstY0 = spriteRects[base + 3];
+                const copyW = spriteRects[base + 4];
+                const copyH = spriteRects[base + 5];
 
                 if (copyW > 0 && copyH > 0) {
                     const rowBytes = copyW * 4;
@@ -820,6 +869,31 @@ export class Ani2Gif {
         const maxColors = this.options.maxColors ?? DEFAULT_MAX_COLORS;
         const frameRate = frameRateOverride ?? this.options.frameRate ?? DEFAULT_FRAME_RATE;
         const delays = Ani2Gif.computeFrameDelays(frames.length, frameRate);
+        const resolvedDelays = new Uint16Array(frames.length);
+        for (let i = 0; i < frames.length; i++) {
+            const rawDelay = frames[i].delayCs;
+            resolvedDelays[i] = rawDelay !== undefined && Number.isFinite(rawDelay)
+                ? Math.max(0, Math.min(65535, Math.round(rawDelay)))
+                : delays[i];
+        }
+        const loopCount = this.options.loopCount === undefined ? 0 : this.options.loopCount;
+        const disposalOverride = this.options.disposal !== undefined
+            ? Math.max(0, Math.min(7, Math.trunc(this.options.disposal)))
+            : -1;
+
+        const wasmGif = wasmEncodeRgbaFramesToGif({
+            frames,
+            width: w,
+            height: h,
+            delaysCs: resolvedDelays,
+            alphaThreshold,
+            maxColors: Math.max(2, Math.min(256, Math.trunc(maxColors))),
+            loopCount: loopCount === null ? null : Math.max(0, Math.min(65535, Math.trunc(loopCount))),
+            disposalOverride,
+        });
+        if (wasmGif) {
+            return wasmGif;
+        }
 
         const quantized = quantizeFrames(frames, pixelCount, alphaThreshold, maxColors);
         const indexedFrames = quantized.mapFrames(frames);
@@ -853,7 +927,6 @@ export class Ani2Gif {
         }
 
         // 4. NETSCAPE2.0 Looping Extension
-        const loopCount = this.options.loopCount === undefined ? 0 : this.options.loopCount;
         if (frames.length > 1 && loopCount !== null) {
             const clampedLoop = Math.max(0, Math.min(65535, Math.trunc(loopCount)));
             writer.writeByte(0x21);

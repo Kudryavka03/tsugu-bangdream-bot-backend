@@ -2,7 +2,7 @@ import express from 'express';
 import { body } from 'express-validator';
 import { drawCardDetail } from '@/view/cardDetail';
 import { drawCardList } from '@/view/cardList';
-import { isInteger, listToBase64 } from '@/routers/utils';
+import { isInteger, listToBase64, listToLegacyJsonBuffer } from '@/routers/utils';
 import { isServer, isServerList, Server } from '@/types/Server';
 import { fuzzySearch, FuzzySearchResult, isFuzzySearchResult } from '@/fuzzySearch';
 import { middleware } from '@/routers/middleware';
@@ -30,7 +30,11 @@ router.post(
         const { displayedServerList, mainServer, eventId, useEasyBG, compress } = req.body;
         try {
             const result = await commandEventCards(displayedServerList, useEasyBG, compress, mainServer, true, eventId);
-            res.send(listToBase64(result));
+            if (req.app?.locals?.legacyTsugu === true && typeof listToLegacyJsonBuffer === 'function') {
+                res.type('application/json').send(listToLegacyJsonBuffer(result));
+            } else {
+                res.send(listToBase64(result));
+            }
         } catch (error) {
             next(error);
         }
@@ -65,7 +69,11 @@ router.post(
 
         try {
             const result = await commandCard(displayedServerList, text || fuzzySearchResult || '', useEasyBG, compress, after_training, mainServer);
-            res.send(listToBase64(result));
+            if (req.app?.locals?.legacyTsugu === true && typeof listToLegacyJsonBuffer === 'function') {
+                res.type('application/json').send(listToLegacyJsonBuffer(result));
+            } else {
+                res.send(listToBase64(result));
+            }
         } catch (e) {
             console.log(e);
             res.status(500).send({ status: 'failed', data: '内部错误' });

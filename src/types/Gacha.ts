@@ -11,22 +11,112 @@ import { LRUCache } from '@/LRUCache'
 import { arraysEqual } from '@/api/utils';
 import { stringToNumberArray } from '@/types/utils';
 
-//let gachaDataCache = {}
-const MAX_CACHE_SIZE = 300;  // 设置Event最大缓存量
+const MAX_CACHE_SIZE = 800;  // 设置Gacha详情最大缓存量
 const ENABLE_CACHE = true; // 是否启用缓存
-//var cardDataCache = {}
 const gachaDataCache=new LRUCache(MAX_CACHE_SIZE);
-let gachaObjectSource = undefined
-let gachaObjectCache = new Map<number, Gacha>()
-let gachaRangeCache = new Map<string, Promise<Gacha[]>>()
+const pendingGachaDataLoads = new Map<string, Promise<object>>();
 
-function ensureGachaCacheVersion() {
-    const source = mainAPI['gacha']
-    if (source !== gachaObjectSource) {
-        gachaObjectSource = source
-        gachaObjectCache = new Map()
-        gachaRangeCache = new Map()
+interface GachaSummaryFingerprint {
+    resourceName: unknown;
+    bannerAssetBundleName: unknown;
+    type: unknown;
+    gachaName: unknown;
+    publishedAt: Array<number | null>;
+    closedAt: Array<number | null>;
+    newCards: unknown;
+}
+
+let gachaObjectSource: unknown = undefined;
+let gachaSummarySnapshot = new Map<number, GachaSummaryFingerprint>();
+let gachaCatalogGeneration = 0;
+let gachaObjectCache = new Map<number, Gacha>();
+let gachaRangeCache = new Map<string, Promise<Gacha[]>>();
+
+function buildGachaSummaryFingerprint(raw: any): GachaSummaryFingerprint {
+    return {
+        resourceName: raw?.['resourceName'],
+        bannerAssetBundleName: raw?.['bannerAssetBundleName'],
+        type: raw?.['type'],
+        gachaName: raw?.['gachaName'],
+        publishedAt: raw?.['publishedAt'] ? stringToNumberArray(raw['publishedAt']) : [],
+        closedAt: raw?.['closedAt'] ? stringToNumberArray(raw['closedAt']) : [],
+        newCards: raw?.['newCards'],
+    };
+}
+
+function isSameGachaSummary(a: GachaSummaryFingerprint, b: GachaSummaryFingerprint): boolean {
+    return (
+        a.resourceName === b.resourceName &&
+        a.bannerAssetBundleName === b.bannerAssetBundleName &&
+        a.type === b.type &&
+        arraysEqual(a.gachaName, b.gachaName) &&
+        arraysEqual(a.publishedAt, b.publishedAt) &&
+        arraysEqual(a.closedAt, b.closedAt) &&
+        arraysEqual(a.newCards, b.newCards)
+    );
+}
+
+function ensureGachaCacheVersion(): number {
+    const source = mainAPI['gacha'];
+    if (source === gachaObjectSource) {
+        return gachaCatalogGeneration;
     }
+    const hadPreviousSource = gachaObjectSource !== undefined;
+    gachaObjectSource = source;
+
+    if (!source || typeof source !== 'object') {
+        if (gachaSummarySnapshot.size > 0 || gachaObjectCache.size > 0 || gachaRangeCache.size > 0) {
+            gachaSummarySnapshot = new Map();
+            gachaObjectCache = new Map();
+            gachaRangeCache = new Map();
+            gachaCatalogGeneration++;
+        }
+        return gachaCatalogGeneration;
+    }
+
+    const nextSnapshot = new Map<number, GachaSummaryFingerprint>();
+    let anyChanged = false;
+
+    for (const key of Object.keys(source)) {
+        const gachaId = Number(key);
+        if (!Number.isFinite(gachaId)) continue;
+        const rawEntry = source[key];
+        const nextFp = buildGachaSummaryFingerprint(rawEntry);
+        nextSnapshot.set(gachaId, nextFp);
+
+        const prevFp = gachaSummarySnapshot.get(gachaId);
+        if (!prevFp || !isSameGachaSummary(prevFp, nextFp)) {
+            anyChanged = true;
+            if (hadPreviousSource) {
+                gachaObjectCache.delete(gachaId);
+                gachaDataCache.delete(gachaId);
+            }
+        } else {
+            const existingInstance = gachaObjectCache.get(gachaId);
+            if (existingInstance) {
+                existingInstance.data = rawEntry;
+            }
+        }
+    }
+
+    for (const prevId of gachaSummarySnapshot.keys()) {
+        if (!nextSnapshot.has(prevId)) {
+            anyChanged = true;
+            gachaObjectCache.delete(prevId);
+            gachaDataCache.delete(prevId);
+        }
+    }
+
+    gachaSummarySnapshot = nextSnapshot;
+    if (anyChanged) {
+        gachaRangeCache = new Map();
+        gachaCatalogGeneration++;
+    }
+    return gachaCatalogGeneration;
+}
+
+export function getGachaCatalogGeneration(): number {
+    return ensureGachaCacheVersion();
 }
 
 function getGachaInstance(gachaId: number): Gacha {
@@ -106,6 +196,8 @@ export class Gacha {
     //用于计算
     pickUpCardId: Array<number>;
     isInitFull = false;
+    private _initFullPromise: Promise<void> | null = null;
+    private _initFullUpdate = false;
 
     constructor(gachaId: number) {
         this.gachaId = gachaId
@@ -131,49 +223,78 @@ export class Gacha {
         if (this.isExist == false) {
             return
         }
-        let gachaData: object;
-        if (gachaDataCache.has(this.gachaId) && !useCache) {
-            gachaData = gachaDataCache.get(this.gachaId)
-        }
-        else {
-            gachaData = await this.getData(useCache)
-            if (ENABLE_CACHE) {
-                gachaDataCache.set(this.gachaId, gachaData)
+        if (this._initFullPromise) {
+            if (!useCache || this._initFullUpdate) {
+                return this._initFullPromise
             }
+            await this._initFullPromise
         }
 
-        this.isExist = true;
-        this.resourceName = gachaData['resourceName'];
-        this.bannerAssetBundleName = gachaData['bannerAssetBundleName'];
-        this.gachaName = gachaData['gachaName'];
-        this.publishedAt = gachaData['publishedAt'] ? stringToNumberArray(gachaData['publishedAt']) : [];
-        this.closedAt = gachaData['closedAt'] ? stringToNumberArray(gachaData['closedAt']) : [];
-        this.type = gachaData['type'];
-        this.newCards = gachaData['newCards'];
+        this._initFullUpdate = useCache
+        let currentTask: Promise<void>
+        currentTask = (async () => {
+            let gachaData: object;
+            if (gachaDataCache.has(this.gachaId) && !useCache) {
+                gachaData = gachaDataCache.get(this.gachaId)
+            }
+            else {
+                gachaData = await this.getData(useCache)
+                if (ENABLE_CACHE) {
+                    gachaDataCache.set(this.gachaId, gachaData)
+                }
+            }
 
-        //other
-        this.details = gachaData['details'];
-        this.rates = gachaData['rates'];
-        this.paymentMethods = gachaData['paymentMethods'];
-        this.description = gachaData['description'];
-        this.annotation = gachaData['annotation'];
-        this.gachaPeriod = gachaData['gachaPeriod'];
-        this.gachaType = gachaData['gachaType'];
-        this.information = gachaData['information'];
-        //加载pickUpCardId
-        this.getGachaPickUpCardId()
-        this.isInitFull = true
+            this.isExist = true;
+            this.resourceName = gachaData['resourceName'];
+            this.bannerAssetBundleName = gachaData['bannerAssetBundleName'];
+            this.gachaName = gachaData['gachaName'];
+            this.publishedAt = gachaData['publishedAt'] ? stringToNumberArray(gachaData['publishedAt']) : [];
+            this.closedAt = gachaData['closedAt'] ? stringToNumberArray(gachaData['closedAt']) : [];
+            this.type = gachaData['type'];
+            this.newCards = gachaData['newCards'];
+
+            //other
+            this.details = gachaData['details'];
+            this.rates = gachaData['rates'];
+            this.paymentMethods = gachaData['paymentMethods'];
+            this.description = gachaData['description'];
+            this.annotation = gachaData['annotation'];
+            this.gachaPeriod = gachaData['gachaPeriod'];
+            this.gachaType = gachaData['gachaType'];
+            this.information = gachaData['information'];
+            //加载pickUpCardId
+            this.getGachaPickUpCardId()
+            this.isInitFull = true
+        })().finally(() => {
+            if (this._initFullPromise === currentTask) {
+                this._initFullPromise = null
+            }
+        })
+        this._initFullPromise = currentTask
+        return currentTask
     }
     async getData(update: boolean = true) {
-        var time = update ? 0 : 1 / 0
-        let gachaData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/gacha/${this.gachaId}.json`, time,1,true,0)    // 下一次更新卡尺
-        // 判断卡池信息是否过期
-        //console.log(`${this.gachaId} 来自MainAPI：${this.publishedAt} 来自缓存：${gachaData['publishedAt']} 是否一样：${arraysEqual(gachaData['publishedAt'],this.publishedAt)}`)
-        const cachedPublishedAt = gachaData['publishedAt'] ? stringToNumberArray(gachaData['publishedAt']) : [];
-        if (!arraysEqual(cachedPublishedAt, this.publishedAt)){
-            gachaData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/gacha/${this.gachaId}.json`, 0,1,false,2)
+        const loadKey = `${this.gachaId}:${update ? 1 : 0}`;
+        const existing = pendingGachaDataLoads.get(loadKey);
+        if (existing) {
+            return existing;
         }
-        return gachaData
+        let task: Promise<object>;
+        task = (async () => {
+            var time = update ? 0 : 1 / 0
+            let gachaData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/gacha/${this.gachaId}.json`, time,1,true,0)    // 下一次更新卡尺
+            const cachedPublishedAt = gachaData['publishedAt'] ? stringToNumberArray(gachaData['publishedAt']) : [];
+            if (!arraysEqual(cachedPublishedAt, this.publishedAt)){
+                gachaData = await callAPIAndCacheResponse(`${Bestdoriurl}/api/gacha/${this.gachaId}.json`, 0,1,false,2)
+            }
+            return gachaData
+        })().finally(() => {
+            if (pendingGachaDataLoads.get(loadKey) === task) {
+                pendingGachaDataLoads.delete(loadKey);
+            }
+        });
+        pendingGachaDataLoads.set(loadKey, task);
+        return task;
     }
     async getBannerImage(displayServerList?:Server[]): Promise<Image> {
         var server = getServerByPriority(this.publishedAt,displayServerList)

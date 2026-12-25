@@ -1,0 +1,17 @@
+[package]
+name = "tsugu-wasm-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "WebAssembly SIMD128 acceleration kernels for Tsugu-Backend (Base64, Ani2Gif, Separable Resampling)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
