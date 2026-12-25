@@ -390,3 +390,311 @@ export function formatSpeedAxisTick(value: number, axisMax: number): string {
     }
     return Math.round(value).toLocaleString('en-US');
 }
+
+export interface CutoffIntensityBadge {
+    label: string;
+    ratio: number | null;
+    badgeText: string;
+    bg: string;
+    border: string;
+    text: string;
+    dot?: string;
+}
+
+export interface CutoffRhythmMetrics {
+    count: number;
+    latestEp: number;
+    latestTime: number;
+    speed1h: number | null;
+    speed24h: number | null;
+    speedAll: number | null;
+    refSpeed: number;
+    activeRate: number | null;
+    peak1hSpeed: number | null;
+    peak1hDeltaEp: number | null;
+    peak1hTime: number | null;
+    intensityRatio: number | null;
+}
+
+export function classifyCutoffIntensity(
+    ratio: number | null | undefined,
+    isEnded = false,
+): CutoffIntensityBadge {
+    if (isEnded) {
+        return {
+            label: '已收官',
+            ratio: ratio ?? null,
+            badgeText: '已收官',
+            bg: '#f3f4f6',
+            border: '#d1d5db',
+            text: '#4b5563',
+            dot: '#9ca3af',
+        };
+    }
+    if (ratio == null || !Number.isFinite(ratio) || ratio < 0) {
+        return {
+            label: '采样积累中',
+            ratio: null,
+            badgeText: '采样积累中',
+            bg: '#f3f4f6',
+            border: '#e5e7eb',
+            text: '#6b7280',
+            dot: '#9ca3af',
+        };
+    }
+    const rStr = `${ratio.toFixed(2)}x`;
+    if (ratio < 0.45) {
+        return {
+            label: '低谷休整',
+            ratio,
+            badgeText: `低谷休整 ${rStr}`,
+            bg: '#eff6ff',
+            border: '#bfdbfe',
+            text: '#1d4ed8',
+            dot: '#3b82f6',
+        };
+    }
+    if (ratio < 0.95) {
+        return {
+            label: '平稳巡航',
+            ratio,
+            badgeText: `平稳巡航 ${rStr}`,
+            bg: '#e8f8ee',
+            border: '#b7ebc6',
+            text: '#15803d',
+            dot: '#22c55e',
+        };
+    }
+    if (ratio < 1.30) {
+        return {
+            label: '常态推进',
+            ratio,
+            badgeText: `常态推进 ${rStr}`,
+            bg: '#ecfeff',
+            border: '#a5f3fc',
+            text: '#0e7490',
+            dot: '#06b6d4',
+        };
+    }
+    if (ratio < 1.75) {
+        return {
+            label: '升温加速',
+            ratio,
+            badgeText: `升温加速 ${rStr}`,
+            bg: '#fff7ed',
+            border: '#fed7aa',
+            text: '#c2410c',
+            dot: '#f97316',
+        };
+    }
+    return {
+        label: '激烈冲刺',
+        ratio,
+        badgeText: `激烈冲刺 ${rStr}`,
+        bg: '#fff1f2',
+        border: '#fecdd3',
+        text: '#be123c',
+        dot: '#f43f5e',
+    };
+}
+
+/**
+ * Compute single-tier longitudinal rhythm metrics:
+ * - `peak1hSpeed` / `peak1hDeltaEp` / `peak1hTime`: highest 1-hour burst over [45m, 90m] windows
+ * - `speedAll`: full-span mean speed (pt/h)
+ * - `activeRate`: percentage (0..100) of adjacent sampling intervals with positive score change
+ * - `speed1h`, `speed24h`, `refSpeed`, `intensityRatio`: current vs 24h/overall baseline speed
+ */
+export function computeCutoffRhythmMetrics(
+    cutoffs: readonly CutoffSamplingPoint[] | undefined | null,
+): CutoffRhythmMetrics {
+    const empty: CutoffRhythmMetrics = {
+        count: 0,
+        latestEp: 0,
+        latestTime: 0,
+        speed1h: null,
+        speed24h: null,
+        speedAll: null,
+        refSpeed: 0,
+        activeRate: null,
+        peak1hSpeed: null,
+        peak1hDeltaEp: null,
+        peak1hTime: null,
+        intensityRatio: null,
+    };
+    if (!cutoffs || cutoffs.length === 0) {
+        return empty;
+    }
+
+    const asc = cutoffs
+        .filter(Boolean)
+        .map((p) => ({ time: normalizeTs(p.time), ep: Number(p.ep ?? 0) }))
+        .filter((p) => Number.isFinite(p.time) && Number.isFinite(p.ep))
+        .sort((a, b) => a.time - b.time);
+
+    if (asc.length === 0) {
+        return empty;
+    }
+
+    const first = asc[0];
+    const last = asc[asc.length - 1];
+    if (asc.length < 2) {
+        return {
+            ...empty,
+            count: 1,
+            latestEp: last.ep,
+            latestTime: last.time,
+        };
+    }
+
+    const spanMs = Math.max(0, last.time - first.time);
+    const totalHours = spanMs / 3_600_000;
+    const speedAll = totalHours > 0.01 ? Math.max(0, Math.round((last.ep - first.ep) / totalHours)) : null;
+
+    let speed1h: number | null = null;
+    {
+        const refIdx = findNearestCutoffIndex(asc, last.time - 3_600_000);
+        if (refIdx >= 0 && refIdx < asc.length - 1) {
+            const dt = last.time - asc[refIdx].time;
+            if (dt >= 45 * 60_000 && dt <= 90 * 60_000) {
+                speed1h = Math.max(0, Math.round((last.ep - asc[refIdx].ep) / (dt / 3_600_000)));
+            }
+        }
+        if (speed1h == null) {
+            const fallback = computeCutoffSpeedByTime(asc);
+            if (Number.isFinite(fallback) && fallback >= 0) {
+                speed1h = fallback;
+            }
+        }
+    }
+
+    let speed24h: number | null = null;
+    if (spanMs >= 3_600_000) {
+        if (spanMs >= 20 * 3_600_000) {
+            const ref24 = findNearestCutoffIndex(asc, last.time - 24 * 3_600_000);
+            if (ref24 >= 0 && ref24 < asc.length - 1) {
+                const dt24 = last.time - asc[ref24].time;
+                if (dt24 >= 18 * 3_600_000 && dt24 <= 30 * 3_600_000) {
+                    speed24h = Math.max(0, Math.round((last.ep - asc[ref24].ep) / (dt24 / 3_600_000)));
+                }
+            }
+        }
+        if (speed24h == null) {
+            speed24h = speedAll;
+        }
+    }
+
+    let riseCount = 0;
+    for (let i = 1; i < asc.length; i++) {
+        if (asc[i].ep > asc[i - 1].ep) {
+            riseCount++;
+        }
+    }
+    const activeRate = (riseCount / (asc.length - 1)) * 100;
+
+    let peak1hSpeed: number | null = null;
+    let peak1hDeltaEp: number | null = null;
+    let peak1hTime: number | null = null;
+    {
+        let bestSpeed = -1;
+        let bestDelta = 0;
+        let bestTime = 0;
+        for (let i = 1; i < asc.length; i++) {
+            const refIdx = findNearestCutoffIndex(asc, asc[i].time - 3_600_000);
+            if (refIdx < 0 || refIdx >= i) continue;
+            const dt = asc[i].time - asc[refIdx].time;
+            if (dt < 45 * 60_000 || dt > 90 * 60_000) continue;
+            const delta = asc[i].ep - asc[refIdx].ep;
+            if (delta <= 0) continue;
+            const spd = Math.round(delta / (dt / 3_600_000));
+            if (spd > bestSpeed || (spd === bestSpeed && delta > bestDelta)) {
+                bestSpeed = spd;
+                bestDelta = delta;
+                bestTime = asc[i].time;
+            }
+        }
+        if (bestSpeed > 0) {
+            peak1hSpeed = bestSpeed;
+            peak1hDeltaEp = bestDelta;
+            peak1hTime = bestTime;
+        } else if (spanMs >= 45 * 60_000) {
+            const hourly = sampleCutoffHourlySpeed(asc);
+            for (const pt of hourly) {
+                if (pt.speed > bestSpeed) {
+                    bestSpeed = pt.speed;
+                    bestTime = pt.time;
+                }
+            }
+            if (bestSpeed > 0) {
+                peak1hSpeed = bestSpeed;
+                peak1hTime = bestTime;
+            }
+        }
+    }
+
+    const baseForRatio = speed24h != null && speed24h > 0 ? speed24h : speedAll;
+    const intensityRatio =
+        speed1h != null && baseForRatio != null && baseForRatio > 0 ? speed1h / baseForRatio : null;
+
+    const refSpeed =
+        (speed1h != null && speed1h > 0 ? speed1h : null) ??
+        (speed24h != null && speed24h > 0 ? speed24h : null) ??
+        (speedAll != null && speedAll > 0 ? speedAll : 0);
+
+    return {
+        count: asc.length,
+        latestEp: last.ep,
+        latestTime: last.time,
+        speed1h,
+        speed24h,
+        speedAll,
+        refSpeed,
+        activeRate,
+        peak1hSpeed,
+        peak1hDeltaEp,
+        peak1hTime,
+        intensityRatio,
+    };
+}
+
+export function formatCompactWan(value: number, roundInteger = false): string {
+    if (!Number.isFinite(value)) return '-';
+    const abs = Math.abs(value);
+    if (abs >= 10_000) {
+        const wan = abs / 10_000;
+        if (roundInteger || wan >= 1000) {
+            return `${Math.round(wan)}w`;
+        }
+        return `${wan.toFixed(1).replace(/\.0$/, '')}w`;
+    }
+    return Math.round(abs).toLocaleString('en-US');
+}
+
+export function formatCompactSpeedPerHour(speed: number | null | undefined, roundWan = false): string {
+    if (speed == null || !Number.isFinite(speed) || speed < 0) return '-';
+    if (speed === 0) return '0/h';
+    if (speed >= 10_000) {
+        const wan = speed / 10_000;
+        if (roundWan || wan >= 100) {
+            return `${Math.round(wan)}w/h`;
+        }
+        return `${wan.toFixed(1).replace(/\.0$/, '')}w/h`;
+    }
+    return `${Math.round(speed).toLocaleString('en-US')}/h`;
+}
+
+export function formatActiveRate(rate: number | null | undefined, roundInteger = false): string {
+    if (rate == null || !Number.isFinite(rate) || rate < 0) return '-';
+    const clamped = Math.min(100, Math.max(0, rate));
+    if (roundInteger || clamped >= 99.95) {
+        return `${Math.round(clamped)}%`;
+    }
+    return `${clamped.toFixed(1).replace(/\.0$/, '')}%`;
+}
+
+export function formatGapHours(hours: number | null | undefined): string {
+    if (hours == null || !Number.isFinite(hours) || hours <= 0) return '';
+    if (hours >= 999) return '>999h';
+    if (hours < 0.1) return '<0.1h';
+    return `${hours.toFixed(1).replace(/\.0$/, '')}h`;
+}

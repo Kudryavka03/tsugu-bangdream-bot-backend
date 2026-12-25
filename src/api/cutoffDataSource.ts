@@ -89,6 +89,7 @@ interface FetchFromCutoffDataSourcesOptions<T> {
     freshRetryCount?: number;
     endAt?: number;
     getLatestDataTime?: (data: T) => number;
+    acceptEmptyWhenEnded?: boolean;
     incrementalHooks?: IncrementalMergeHooks<T>;
 }
 
@@ -444,6 +445,8 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
     const isEventEnded = hasEndAt && Boolean(options.getLatestDataTime) && now > options.endAt!;
     const isWithinPostEndWindow = isEventEnded && now - options.endAt! <= POST_END_BACKGROUND_REFRESH_WINDOW_MS;
     const isConfirmedEnded = (data: T) => isEventEnded && options.getLatestDataTime!(data) >= options.endAt!;
+    const isTerminalFreshEnded = (data: T) =>
+        isConfirmedEnded(data) || (Boolean(options.acceptEmptyWhenEnded) && options.getLatestDataTime!(data) === 0);
 
     const updateBestResult = (result: CutoffDataSourceResult<T>) => {
         if (!bestResult) {
@@ -508,7 +511,7 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
                             if (!options.validate || options.validate(freshData, source)) {
                                 const freshResult = { data: freshData, sourceName: source.name };
                                 updateBestResult(freshResult);
-                                if (isConfirmedEnded(freshData)) {
+                                if (isTerminalFreshEnded(freshData)) {
                                     preferredSourcePassed = preferredSourcePassed || source.name == sources[0]?.name;
                                     break;
                                 }
@@ -529,7 +532,7 @@ async function fetchFromCutoffDataSources<T>(options: FetchFromCutoffDataSources
                 const freshData = await requestData(source, options, false, 0, options.retryCount ?? 3);
                 if (!options.validate || options.validate(freshData, source)) {
                     updateBestResult({ data: freshData, sourceName: source.name });
-                    if (isConfirmedEnded(freshData)) {
+                    if (isTerminalFreshEnded(freshData)) {
                         preferredSourcePassed = preferredSourcePassed || source.name == sources[0]?.name;
                         break;
                     }
@@ -621,6 +624,7 @@ export async function getCutoffTrackerData(params: {
     maxStaleMs?: number;
     endAt?: number;
     maxEndLagMs?: number;
+    allowEmptyCutoffs?: boolean;
 }): Promise<CutoffDataSourceResult<CutoffTrackerResponse> | null> {
     const forceReadCache = params.forceReadCache ?? false;
     const maxStaleMs = params.maxStaleMs ?? 2700000;
@@ -641,7 +645,7 @@ export async function getCutoffTrackerData(params: {
         validate: (data, source) => {
             if (data == null || data.result === false) return false;
             if (source.name === 'CutoffManager') {
-                return Array.isArray(data.cutoffs) && data.cutoffs.length > 0;
+                return Array.isArray(data.cutoffs) && (params.allowEmptyCutoffs ? true : data.cutoffs.length > 0);
             }
             return true;
         },
@@ -654,6 +658,7 @@ export async function getCutoffTrackerData(params: {
         selectBetter: (current, next) => getLatestTime(next.data.cutoffs) > getLatestTime(current.data.cutoffs) ? next : current,
         retryFreshWhenProblem: forceReadCache,
         endAt: params.endAt,
+        acceptEmptyWhenEnded: Boolean(params.allowEmptyCutoffs),
         getLatestDataTime: data => getLatestTime(data.cutoffs),
     });
 }

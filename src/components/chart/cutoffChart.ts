@@ -5,7 +5,13 @@ import { Event } from '@/types/Event';
 import { Server } from '@/types/Server';
 import { CutoffEventTop } from '@/types/CutoffEventTop';
 import { getColorFromHex, getPresetColor } from '@/types/Color';
-import { computeNiceSpeedAxis, formatSpeedAxisTick } from '@/types/cutoffCompareHelper';
+import {
+    computeCutoffRhythmMetrics,
+    computeNiceSpeedAxis,
+    formatCompactWan,
+    HourlySpeedPoint,
+} from '@/types/cutoffCompareHelper';
+import { GUIDE_THEME } from '@/image/theme';
 import { getMonthlyRankingDisplayName } from '@/types/monthlyRankingPeriod';
 import { drawList } from '@/components/list'
 import { stackImage } from '@/components/utils'
@@ -15,6 +21,32 @@ const historyColors = ['#008477', '#B66812', '#177891', '#93619C', '#9B4539'];
 function legendNote(...parts: string[]): string {
     const note = parts.filter(Boolean).join('，');
     return note ? `（${note}）` : '';
+}
+
+function getAlignedHourlySpeedSeries(cutoff: Cutoff): HourlySpeedPoint[] {
+    const base = cutoff.getHourlySpeedData().map((p) => ({ ...p }));
+    if (base.length === 0) return base;
+    const m = computeCutoffRhythmMetrics(cutoff.cutoffs);
+    if (m.peak1hSpeed != null && m.peak1hSpeed > 0 && m.peak1hTime != null) {
+        let nearestIdx = -1;
+        let bestDt = Infinity;
+        for (let i = 0; i < base.length; i++) {
+            const dt = Math.abs(base[i].time - m.peak1hTime);
+            if (dt < bestDt) {
+                bestDt = dt;
+                nearestIdx = i;
+            }
+        }
+        if (nearestIdx >= 0 && bestDt <= 35 * 60_000) {
+            if (m.peak1hSpeed > base[nearestIdx].speed) {
+                base[nearestIdx] = { time: m.peak1hTime, speed: m.peak1hSpeed };
+            }
+        } else {
+            base.push({ time: m.peak1hTime, speed: m.peak1hSpeed });
+            base.sort((a, b) => a.time - b.time);
+        }
+    }
+    return base;
 }
 
 export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = false, server: Server = Server['jp'], drawComparison = false, prediction: boolean | 'current' = true, drawSpeed = false) {
@@ -64,7 +96,8 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
             backgroundColor: [tempColor.getRGBA(0.2)],
             pointBackgroundColor: tempColor.getRGBA(1),
             pointBorderColor: tempColor.getRGBA(1),
-            fill: onlyOne
+            fill: onlyOne,
+            order: 2,
         })
         if (scaled) {
             datasets.push({
@@ -77,6 +110,7 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                 pointRadius: 0,
                 pointHoverRadius: 0,
                 borderDash: [3, 7],
+                order: 2,
             }) 
         }
         if (cutoff.canPredict) {
@@ -92,6 +126,7 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                     pointRadius: 0,
                     pointHoverRadius: 0,
                     borderDash: [10, 10],
+                    order: 2,
                 })
             }
             if (prediction === true && (modelHistory.length || hasForecast)) {
@@ -106,7 +141,7 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                         pointRadius: 0,
                         pointHoverRadius: 0,
                         fill: false,
-                        order: 1, // Draw behind the forecast and its history.
+                        order: 3, // Draw behind the forecast and its history.
                     });
                 }
                 // Keep estimates of the final PT on their original issue times.
@@ -135,6 +170,7 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                         pointRadius: history.map((_, j) => j === history.length - 1 ? 5 : 1.6),
                         pointHoverRadius: 0,
                         fill: false,
+                        order: 2,
                     });
                 }
             }
@@ -157,6 +193,7 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                     fill: false,
                     pointRadius: 0,
                     pointHoverRadius: 0,
+                    order: 2,
                 })
 
 
@@ -166,15 +203,16 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
     }
     let rightYAxis: RightYAxisOptions | undefined;
     if (drawSpeed && onlyOne && cutoffList[0].eventType !== 'monthly') {
-        const speedPoints = cutoffList[0].getHourlySpeedData();
+        const speedPoints = getAlignedHourlySpeedSeries(cutoffList[0]);
         if (speedPoints.length > 0) {
             const maxSpeed = speedPoints.reduce((max, pt) => Math.max(max, pt.speed), 0);
             const speedAxis = computeNiceSpeedAxis(maxSpeed);
-            const speedColor = getPresetColor(5);
+            const headroomMax = speedAxis.max * 3.5;
+            const underlayColor = getColorFromHex('#38bdf8');
             const timeOffset = setStartToZero ? cutoffList[0].startAt : 0;
-            const speedLabel = `每小时增速 (峰值 ${maxSpeed} pt/h)`;
+            const speedLabel = `每小时增速（底部脉冲层  峰值 ${formatCompactWan(maxSpeed)}/h）`;
             list.push(await drawList({
-                content: [speedColor.generateColorBlock(0.8, 20), speedLabel],
+                content: [underlayColor.generateColorBlock(0.65, 20), speedLabel],
                 textSize: 20,
             }));
             const speedData = speedPoints.map((point) => ({
@@ -182,25 +220,43 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                 y: point.speed,
             }));
             datasets.push({
+                type: 'bar',
+                label: speedLabel + ' 柱状',
+                yAxisID: 'ySpeed',
+                data: speedData,
+                backgroundColor: 'rgba(56, 189, 248, 0.28)',
+                borderColor: 'rgba(14, 165, 233, 0.45)',
+                borderWidth: 1,
+                borderRadius: 2,
+                barThickness: 3.5,
+                maxBarThickness: 5,
+                order: 10,
+            });
+            datasets.push({
+                type: 'line',
                 label: speedLabel,
                 yAxisID: 'ySpeed',
                 data: speedData,
-                borderWidth: 3,
-                borderColor: [speedColor.getRGBA(0.9)],
-                backgroundColor: [speedColor.getRGBA(0.15)],
-                pointBackgroundColor: speedColor.getRGBA(0.9),
-                pointBorderColor: speedColor.getRGBA(0.9),
-                pointRadius: speedData.length === 1 ? 5 : (speedData.length <= 24 ? 2.5 : 0),
+                borderWidth: 2,
+                borderColor: 'rgba(2, 132, 199, 0.68)',
+                backgroundColor: 'rgba(56, 189, 248, 0.10)',
+                pointBackgroundColor: 'rgba(2, 132, 199, 0.85)',
+                pointBorderColor: 'rgba(2, 132, 199, 0.85)',
+                tension: 0.35,
+                pointRadius: speedData.length === 1 ? 4 : 0,
                 pointHoverRadius: 0,
-                fill: false,
+                fill: true,
+                order: 9,
             });
             rightYAxis = {
-                max: speedAxis.max,
-                stepSize: speedAxis.stepSize,
-                color: 'rgba(0, 114, 224, 0.92)',
-                borderColor: speedColor.getRGBA(0.35),
-                unitLabel: 'pt/h',
-                formatTick: (value) => formatSpeedAxisTick(value, speedAxis.max),
+                max: headroomMax,
+                displayMax: speedAxis.max,
+                tickValues: [0, Math.round(speedAxis.max / 2), speedAxis.max],
+                capLabel: '时速区上限',
+                stepSize: Math.round(speedAxis.max / 2),
+                color: 'rgba(2, 132, 199, 0.88)',
+                borderColor: GUIDE_THEME.border,
+                formatTick: (value) => value === 0 ? '0' : `${formatCompactWan(value)}/h`,
             };
         }
     }
@@ -215,7 +271,8 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
                 fill: false,
                 pointRadius: 10,
                 pointHoverRadius: 15,
-                showLine: false
+                showLine: false,
+                order: 1,
             })
         }
     }
@@ -225,7 +282,8 @@ export async function drawCutoffChart(cutoffList: Cutoff[], setStartToZero = fal
     var data = {
         datasets: datasets
     }
-    all.push(await drawTimeLineChart({ data, start, end, setStartToZero, server: cutoffServer, rightYAxis }))
+    const chartHeight = onlyOne && cutoffList[0].eventType !== 'monthly' ? 760 : 900;
+    all.push(await drawTimeLineChart({ data, start, end, setStartToZero, server: cutoffServer, rightYAxis }, false, 800, chartHeight))
     return stackImage(all)
 
 }

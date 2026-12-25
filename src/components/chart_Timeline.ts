@@ -22,6 +22,9 @@ FontLibrary.use("old", [`${assetsRootPath}/Fonts/old.ttf`]);
 export interface RightYAxisOptions {
   max: number;
   stepSize: number;
+  displayMax?: number;
+  tickValues?: number[];
+  capLabel?: string;
   color?: string;
   borderColor?: string;
   unitLabel?: string;
@@ -269,6 +272,7 @@ export async function drawTimeLineChart(
   if (!setStartToZero){
     xOptions = {
           type: 'time',
+          offset: false,
           time: {
             unit: 'day',
           },
@@ -297,6 +301,7 @@ export async function drawTimeLineChart(
   }else{
     xOptions = {
           type: 'time',
+          offset: false,
           time: {
             unit: 'day',
           },
@@ -354,15 +359,23 @@ export async function drawTimeLineChart(
       max: rightYAxis.max,
       border: { color: rightYAxis.borderColor ?? 'rgba(0, 132, 255, 0.35)' },
       grid: { drawOnChartArea: false, drawTicks: false },
+      ...(rightYAxis.tickValues
+        ? {
+            afterBuildTicks(scale: any) {
+              scale.ticks = rightYAxis.tickValues!.map((value) => ({ value }));
+            },
+          }
+        : {}),
       ticks: {
         stepSize: rightYAxis.stepSize,
         autoSkip: false,
         color: rightYAxis.color ?? 'rgba(0, 114, 224, 0.92)',
-        font: { family: GUIDE_THEME.fontFamily, size: 15 },
+        font: { family: GUIDE_THEME.fontFamily, size: 14 },
         padding: 8,
         callback(value: any) {
           const numeric = Number(value);
           if (!Number.isFinite(numeric)) return '';
+          if (rightYAxis.displayMax != null && numeric > rightYAxis.displayMax) return '';
           return rightYAxis.formatTick ? rightYAxis.formatTick(numeric) : String(numeric);
         },
       },
@@ -430,6 +443,34 @@ export async function drawTimeLineChart(
         const textWidth = drawCtx.measureText(rightYAxis.unitLabel).width;
         const textX = Math.min(area.right + 8, chart.width - 4 - textWidth);
         drawCtx.fillText(rightYAxis.unitLabel, textX, area.top - 10);
+        drawCtx.restore();
+      },
+    });
+  }
+  if (rightYAxis?.capLabel && rightYAxis.displayMax != null) {
+    plugins.push({
+      id: 'rightYAxisUnderlayCap',
+      afterDraw(chart: any) {
+        const area = chart.chartArea;
+        const yScale = chart.scales?.ySpeed;
+        if (!area || !yScale) return;
+        const topY = yScale.getPixelForValue(rightYAxis.displayMax);
+        const drawCtx = chart.ctx;
+        drawCtx.save();
+        drawCtx.setLineDash([4, 4]);
+        drawCtx.beginPath();
+        drawCtx.moveTo(area.left, topY);
+        drawCtx.lineTo(area.right, topY);
+        drawCtx.strokeStyle = 'rgba(14, 165, 233, 0.22)';
+        drawCtx.lineWidth = 1;
+        drawCtx.stroke();
+
+        drawCtx.setLineDash([]);
+        drawCtx.font = `13px ${GUIDE_THEME.fontFamily}`;
+        drawCtx.fillStyle = rightYAxis.color ?? 'rgba(2, 132, 199, 0.80)';
+        drawCtx.textAlign = 'right';
+        drawCtx.textBaseline = 'bottom';
+        drawCtx.fillText(rightYAxis.capLabel, area.right - 6, topY - 4);
         drawCtx.restore();
       },
     });

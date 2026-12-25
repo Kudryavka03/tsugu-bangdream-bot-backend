@@ -127,7 +127,11 @@ function mergeCustomPoints(key: CutoffKey, points: CutoffPoint[]) {
     return custom?.length ? mergeTrackerPoints(points, custom) : points;
 }
 
-export async function readCutoffData(key: CutoffKey, forceReadCache: boolean) {
+export interface ReadCutoffDataOptions {
+    allowEmptyCutoffs?: boolean;
+}
+
+export async function readCutoffData(key: CutoffKey, forceReadCache: boolean, options?: ReadCutoffDataOptions) {
     const cached = getCachedCutoff(key)?.snapshot();
     if (cached) return withCustomPoints(key, cached);
 
@@ -137,17 +141,23 @@ export async function readCutoffData(key: CutoffKey, forceReadCache: boolean) {
         if (!temp.fresh) rememberRemote(getSeries(key), result?.data.cutoffs?.at(-1));
         return result;
     }
-    const result = await readUpstreamCutoffData(key, forceReadCache);
+    const result = await readUpstreamCutoffData(key, forceReadCache, false, options);
     // 等待网络期间可能刚好收到首次推送。
     return getCutoffCacheTemp(key)?.snapshot() ?? result;
 }
 
-export async function readUpstreamCutoffData(key: CutoffKey, forceReadCache: boolean, forceFullRefresh = false) {
+export async function readUpstreamCutoffData(
+    key: CutoffKey,
+    forceReadCache: boolean,
+    forceFullRefresh = false,
+    options?: ReadCutoffDataOptions,
+) {
     let result = await getCutoffTrackerData({
         ...key,
         forceReadCache: forceFullRefresh ? false : forceReadCache,
         validateFreshness: forceFullRefresh ? true : !forceReadCache,
         forceFullRefresh,
+        allowEmptyCutoffs: options?.allowEmptyCutoffs,
     });
     if (!result?.data.cutoffs?.length && series.get(keyOf(key))?.custom.length) {
         result = await getCutoffTrackerData({ ...key, forceReadCache: true, localOnly: true }) ?? result;

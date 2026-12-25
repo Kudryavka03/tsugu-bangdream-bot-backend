@@ -1,12 +1,20 @@
 import { Event } from '@/types/Event';
 import { drawDailyIncrementList, drawList, line, drawListMerge } from '@/components/list';
 import { drawDatablock } from '@/components/dataBlock'
-import { Image, Canvas } from 'skia-canvas'
-import { changeTimePeriodFormat, changeTimefomant, formatCutoffDailyIncrementTitle } from '@/components/list/time';
+import { Image, Canvas, CanvasRenderingContext2D } from 'skia-canvas'
+import {
+    changeTimePeriodFormat,
+    changeTimefomant,
+    formatCutoffDailyIncrementTitle,
+    getDateByServerTimezone,
+    normalizeTimestamp,
+} from '@/components/list/time';
 import { Server } from '@/types/Server';
 import { drawTitle } from '@/components/title'
 import { outputFinalBuffer } from '@/image/output'
-import { drawTextMeasureText } from '@/image/text'
+import { drawTextMeasureText, setFontStyle } from '@/image/text'
+import { roundedRectPath } from '@/image/surfaceShadow';
+import { GUIDE_THEME, guideGradient } from '@/image/theme';
 import { checkCutoffEventIfNeedFallbackToUpperServer, Cutoff, loadCutoff } from "@/types/Cutoff";
 import { drawCutoffChart } from '@/components/chart/cutoffChart'
 import { assetsRootPath, serverNameFullList } from '@/config';
@@ -19,8 +27,227 @@ import mainAPI from '@/types/_Main';
 //import { drawCutoffHistoryChart } from '@/components/chart/cutoffHistoryChart';
 import { CutoffEventTop } from '@/types/CutoffEventTop';
 import { Band } from '@/types/Band';
-import { getCutoffShortSpeed, sampleCutoffAtSameElapsedTime, TimePresentEP } from '@/types/cutoffCompareHelper';
+import {
+    classifyCutoffIntensity,
+    computeCutoffRhythmMetrics,
+    formatCompactWan,
+    getCutoffShortSpeed,
+    sampleCutoffAtSameElapsedTime,
+    TimePresentEP,
+} from '@/types/cutoffCompareHelper';
 export type { TimePresentEP };
+
+function formatPeakTimestamp(ms: number, server: Server): string {
+    const d = getDateByServerTimezone(normalizeTimestamp(ms), server);
+    const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(d.getUTCDate()).padStart(2, '0');
+    const hh = String(d.getUTCHours()).padStart(2, '0');
+    const mi = String(d.getUTCMinutes()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${mi}`;
+}
+
+function drawRhythmHeaderPill(
+    ctx: CanvasRenderingContext2D,
+    rightX: number,
+    centerY: number,
+    opts: {
+        labelPrefix?: string;
+        text: string;
+        bg: string;
+        border: string;
+        color: string;
+        prefixColor?: string;
+        dot?: string;
+    },
+    fontSize = 21,
+    height = 36,
+): number {
+    ctx.save();
+    setFontStyle(ctx, fontSize, 'old');
+    const prefixW = opts.labelPrefix ? ctx.measureText(opts.labelPrefix).width : 0;
+    const textW = ctx.measureText(opts.text).width;
+    const dotSpace = opts.dot ? 18 : 0;
+    const padX = 14;
+    const pillW = Math.round(dotSpace + prefixW + textW + padX * 2);
+    const leftX = Math.round(rightX - pillW);
+    const topY = Math.round(centerY - height / 2);
+
+    roundedRectPath(ctx, leftX, topY, pillW, height, height / 2);
+    ctx.fillStyle = opts.bg;
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = opts.border;
+    ctx.stroke();
+
+    let curX = leftX + padX;
+    if (opts.dot) {
+        ctx.beginPath();
+        ctx.arc(curX + 4.5, centerY, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = opts.dot;
+        ctx.fill();
+        curX += dotSpace;
+    }
+
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    if (opts.labelPrefix) {
+        ctx.fillStyle = opts.prefixColor ?? GUIDE_THEME.muted;
+        ctx.fillText(opts.labelPrefix, curX, centerY + 1);
+        curX += prefixW;
+    }
+    ctx.fillStyle = opts.color;
+    ctx.fillText(opts.text, curX, centerY + 1);
+    ctx.restore();
+    return pillW;
+}
+
+/**
+ * Draw the 1x2 rhythm twin-card panel above the cutoff chart,
+ * placing the `日均增` pill right to the left of the intensity badge in the header bar.
+ */
+function drawCutoffRhythmTwinCards(cutoff: Cutoff): Canvas {
+    const W = 800;
+    const headerH = 44;
+    const cardH = 132;
+    const gap = 18;
+    const cardW = (W - gap) / 2;
+    const H = headerH + 12 + cardH;
+
+    const avgDaily = cutoff.getAvgDailyIncrement();
+    const m = computeCutoffRhythmMetrics(cutoff.cutoffs);
+    const intensity = classifyCutoffIntensity(m.intensityRatio, cutoff.status === 'ended');
+
+    const canvas = new Canvas(W, H);
+    const ctx = canvas.getContext('2d');
+
+    // Header: left pink bar + title, right [日均增 XX万] + [● 升温加速 1.36x]
+    ctx.save();
+    ctx.fillStyle = guideGradient(ctx, 0, 8, 6, 26);
+    roundedRectPath(ctx, 0, 8, 6, 26, 3);
+    ctx.fill();
+    setFontStyle(ctx, 28, 'old');
+    ctx.fillStyle = GUIDE_THEME.text;
+    ctx.textBaseline = 'middle';
+    ctx.fillText('竞争烈度与推进节奏', 18, 21);
+    ctx.restore();
+
+    const intensityW = drawRhythmHeaderPill(
+        ctx,
+        W,
+        21,
+        {
+            text: intensity.badgeText,
+            bg: intensity.bg,
+            border: intensity.border,
+            color: intensity.text,
+            dot: intensity.dot,
+        },
+        21,
+        36,
+    );
+
+    drawRhythmHeaderPill(
+        ctx,
+        W - intensityW - 10,
+        21,
+        {
+            labelPrefix: '日均增 ',
+            text: `${avgDaily}万`,
+            bg: '#fff5f8',
+            border: '#f5cddb',
+            prefixColor: GUIDE_THEME.muted,
+            color: '#d81b60',
+        },
+        21,
+        36,
+    );
+
+    const topY = headerH + 12;
+
+    // Left Card: 单小时最高爆发
+    ctx.save();
+    roundedRectPath(ctx, 0, topY, cardW, cardH, 16);
+    ctx.fillStyle = '#fff7f9';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#fbd5e0';
+    ctx.stroke();
+
+    roundedRectPath(ctx, 14, topY + 18, 4, cardH - 36, 2);
+    ctx.fillStyle = '#ff3b72';
+    ctx.fill();
+
+    setFontStyle(ctx, 22, 'old');
+    ctx.fillStyle = GUIDE_THEME.muted;
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('单小时最高爆发', 30, topY + 36);
+
+    setFontStyle(ctx, 38, 'old');
+    ctx.fillStyle = '#d81b60';
+    const peakMain = m.peak1hSpeed != null && m.peak1hSpeed > 0 ? `${formatCompactWan(m.peak1hSpeed)}/h` : '暂无记录';
+    ctx.fillText(peakMain, 30, topY + 82);
+
+    setFontStyle(ctx, 21, 'old');
+    ctx.fillStyle = GUIDE_THEME.muted;
+    let peakSub = '需满 1 小时连续采样';
+    if (m.peak1hSpeed != null && m.peak1hSpeed > 0 && m.peak1hTime != null) {
+        const tsStr = formatPeakTimestamp(m.peak1hTime, cutoff.server);
+        peakSub = m.peak1hDeltaEp != null && m.peak1hDeltaEp > 0
+            ? `+${m.peak1hDeltaEp.toLocaleString('en-US')}   ${tsStr}`
+            : `峰值时刻   ${tsStr}`;
+    }
+    ctx.fillText(peakSub, 30, topY + 113);
+    ctx.restore();
+
+    // Right Card: 全程均速 / 活跃率
+    const rx = cardW + gap;
+    ctx.save();
+    roundedRectPath(ctx, rx, topY, cardW, cardH, 16);
+    ctx.fillStyle = '#faf8f9';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#e8dde1';
+    ctx.stroke();
+
+    roundedRectPath(ctx, rx + 14, topY + 18, 4, cardH - 36, 2);
+    ctx.fillStyle = '#ff79a9';
+    ctx.fill();
+
+    setFontStyle(ctx, 22, 'old');
+    ctx.fillStyle = GUIDE_THEME.muted;
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText('全程均速 / 活跃率', rx + 30, topY + 36);
+
+    if (m.activeRate != null && Number.isFinite(m.activeRate)) {
+        const barW = 78;
+        const barH = 8;
+        const bx = rx + cardW - barW - 20;
+        const by = topY + 24;
+        roundedRectPath(ctx, bx, by, barW, barH, 4);
+        ctx.fillStyle = 'rgba(255, 59, 114, 0.12)';
+        ctx.fill();
+        const fillW = Math.max(8, Math.min(barW, Math.round(barW * (m.activeRate / 100))));
+        roundedRectPath(ctx, bx, by, fillW, barH, 4);
+        ctx.fillStyle = GUIDE_THEME.primarySoft;
+        ctx.fill();
+    }
+
+    setFontStyle(ctx, 38, 'old');
+    ctx.fillStyle = GUIDE_THEME.text;
+    const avgSpeedMain =
+        m.speedAll != null
+            ? (m.speedAll > 0 ? `${formatCompactWan(m.speedAll)}/h` : '0/h')
+            : '-';
+    ctx.fillText(avgSpeedMain, rx + 30, topY + 82);
+
+    setFontStyle(ctx, 21, 'old');
+    ctx.fillStyle = GUIDE_THEME.muted;
+    const rateSub = m.activeRate != null ? `采样变动率 ${m.activeRate.toFixed(1)}%` : '暂无有效采样区间';
+    ctx.fillText(rateSub, rx + 30, topY + 113);
+    ctx.restore();
+
+    return canvas;
+}
 
 function drawSpeedRows(columns: Canvas[], speed: number, short: ReturnType<typeof getCutoffShortSpeed>) {
     const showBoth = short && Number.isFinite(speed) && short.speed !== speed;
@@ -146,14 +373,6 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
         }))
         list.push(drawListMerge(tempTimeList))
         list.push(line)
-        const tempDayIncrementList = []
-        let CutoffAvgDailyIncrementVal = cutoff.getAvgDailyIncrement()
-        tempDayIncrementList.push(await drawList({
-            key: '日均增',
-            text: `${CutoffAvgDailyIncrementVal}万`
-        }))
-        list.push(drawListMerge(tempDayIncrementList))
-        list.push(line)
         const tempList = []
         tempList.push((await drawDailyIncrementList({
             key: formatCutoffDailyIncrementTitle(cutoff),
@@ -176,6 +395,8 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
                 RoundedRectColor:highestIncrementRate.includes('↑')?'#dc3545':'#59B748'
             }))
         }
+        list.push(line)
+        list.push(drawCutoffRhythmTwinCards(cutoff))
         list.push(line)
 
     }
@@ -202,15 +423,6 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
         }))
         list.push(drawListMerge(Line2List))
         list.push(line)
-        const tempDayIncrementList = []
-        // 由于每个时段不一样，因此日均增应该作为大概数值参考，以w为单位
-        let CutoffAvgDailyIncrementVal = cutoff.getAvgDailyIncrement()
-        tempDayIncrementList.push(await drawList({
-            key: '日均增',
-            text: `${CutoffAvgDailyIncrementVal}万`
-        }))
-        list.push(drawListMerge(tempDayIncrementList))
-        list.push(line)
         const tempList = []
         //console.log(cutoff.dailyIncrement)
         tempList.push((await drawDailyIncrementList({
@@ -219,11 +431,13 @@ export async function drawCutoffDetail(eventId: number, tier: number, mainServer
         })))
         list.push(drawListMerge(tempList))
         list.push(line)
+        list.push(drawCutoffRhythmTwinCards(cutoff))
+        list.push(line)
 
 
     }
     list.pop()
-    list.push(new Canvas(800, 50))
+    list.push(new Canvas(800, 32))
 
     //折线图
     list.push(await drawCutoffChart([cutoff], false, mainServer, false, true, true))

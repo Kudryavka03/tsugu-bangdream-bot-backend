@@ -1,4 +1,4 @@
-import { mergeCutoffPoints, readCutoffData } from './CutoffPoints';
+import { mergeCutoffPoints, readCutoffData, ReadCutoffDataOptions } from './CutoffPoints';
 import mainAPI from '@/types/_Main';
 import { USE_HHWX_SOURCE_PREFER, tierListOfServer } from '@/config';
 import { Server } from '@/types/Server';
@@ -25,6 +25,11 @@ export type ManualCutoffData = {
     dataSourceName?: string;
     dailyIncrementDivisor?: number;
 };
+
+export type CutoffTrackerReader = (
+    key: Parameters<typeof readCutoffData>[0],
+    forceReadCache: boolean,
+) => ReturnType<typeof readCutoffData>;
 
 export class Cutoff {
     eventId: number;
@@ -110,13 +115,20 @@ export class Cutoff {
             this.status = 'in_progress'
         }
     }
-    async getFinalCutoffsData(forceReadCache = false, readTracker = readCutoffData) {
-        const result = await readTracker({
+    async getFinalCutoffsData(
+        forceReadCache = false,
+        readTracker: CutoffTrackerReader = readCutoffData,
+        options?: ReadCutoffDataOptions,
+    ) {
+        const key = {
             server: this.server,
             eventId: this.eventId,
             tier: this.tier,
             endAt: this.endAt,
-        }, forceReadCache)
+        };
+        const result = options !== undefined
+            ? await (readTracker as typeof readCutoffData)(key, forceReadCache, options)
+            : await readTracker(key, forceReadCache);
         if (!result) return null
         this.dataSourceName = result.sourceName
         //this.useHHWX = result.sourceName == 'HHWX'
@@ -150,7 +162,12 @@ export class Cutoff {
         this.endAt = forecast.endAt;
         this.forecast = forecast;
     }
-    async initFull(manualData?: ManualCutoffData, requestedServer: Server = this.server, readTracker = readCutoffData) {
+    async initFull(
+        manualData?: ManualCutoffData,
+        requestedServer: Server = this.server,
+        readTracker: CutoffTrackerReader = readCutoffData,
+        options?: ReadCutoffDataOptions,
+    ) {
         if (manualData != undefined) {
             if (this.isInitfull || this.isExist == false) {
                 return;
@@ -195,7 +212,7 @@ export class Cutoff {
         }
         if (justStarted) this.status = 'in_progress';
         const [cutoffData] = await Promise.all([
-            this.getFinalCutoffsData(ended, readTracker),
+            this.getFinalCutoffsData(ended, readTracker, options),
             this.refreshForecast(requestedServer),
         ]);
         if (!cutoffData || cutoffData.result === false) {
